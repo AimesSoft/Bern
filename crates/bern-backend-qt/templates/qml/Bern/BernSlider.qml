@@ -8,8 +8,21 @@ Slider {
 
     property real hoveredPosValue: value
     property bool isHovered: hoverHandler.hovered
+    property bool hasAccentColor: false
+    property color accentColor: "transparent"
 
     signal hoveredValue(real value, bool hovered)
+
+    Component.onCompleted: _applyColors()
+    onHasAccentColorChanged: _applyColors()
+    onAccentColorChanged: _applyColors()
+
+    function _applyColors() {
+        if (hasAccentColor) {
+            if ("accent" in palette) palette.accent = accentColor
+            palette.highlight = accentColor
+        }
+    }
 
     function _valueForPoint(pt) {
         var frac = 0.0

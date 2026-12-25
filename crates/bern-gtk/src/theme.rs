@@ -271,7 +271,7 @@ pub type Accents = &'static [(u32, (u8, u8, u8), (u8, u8, u8))];
 
 thread_local! {
     static CUSTOM_PALETTE: RefCell<std::collections::BTreeMap<String, Pair>> = const { RefCell::new(std::collections::BTreeMap::new()) };
-    static ACCENT: RefCell<Option<Pair>> = const { RefCell::new(None) };
+    static CHOICE_ACCENT: RefCell<Option<Pair>> = const { RefCell::new(None) };
     static ACCENT_CSS: RefCell<Option<gtk::CssProvider>> = const { RefCell::new(None) };
     static FONT_FAMILY: RefCell<String> = const { RefCell::new(String::new()) };
     static FONT_CSS: RefCell<Option<gtk::CssProvider>> = const { RefCell::new(None) };
@@ -334,12 +334,22 @@ fn colors_sheet(colors: &[(&str, String)], variables: bool) -> String {
     css
 }
 
-fn reload_accent() {
-    let accent = ACCENT.with(|accent| *accent.borrow());
+fn effective_accent(
+    palette: &std::collections::BTreeMap<String, Pair>,
+    choice: Option<Pair>,
+) -> Option<Pair> {
+    palette.get("accent").copied().or(choice)
+}
+
+fn build_accent_css(
+    palette: &std::collections::BTreeMap<String, Pair>,
+    choice: Option<Pair>,
+    night: bool,
+    variables: bool,
+) -> String {
     let rgb = |(r, g, b): (u8, u8, u8)| format!("rgb({r}, {g}, {b})");
     let mut colors: Vec<(&str, String)> = Vec::new();
-    if let Some((light, dark)) = accent {
-        let night = is_dark();
+    if let Some((light, dark)) = effective_accent(palette, choice) {
         let background = if night { dark } else { light };
         // Text in the accent color stays readable on the window: a
         // little darker on light windows, lighter on dark ones.
@@ -356,37 +366,78 @@ fn reload_accent() {
         colors.push(("accent_bg_color", rgb(background)));
         colors.push(("accent_color", rgb(text)));
         colors.push(("accent_fg_color", foreground.to_string()));
+        // Breeze/KDE GTK theme aliases for selection and focus decorations.
+        colors.push(("theme_selected_bg_color", rgb(background)));
+        colors.push(("theme_selected_fg_color", foreground.to_string()));
+        colors.push(("theme_selected_bg_color_breeze", rgb(background)));
+        colors.push(("theme_selected_fg_color_breeze", foreground.to_string()));
+        colors.push(("theme_button_decoration_focus_breeze", rgb(text)));
+        colors.push(("theme_button_decoration_hover_breeze", rgb(text)));
+        colors.push(("theme_button_decoration_focus_backdrop_breeze", rgb(text)));
+        colors.push(("theme_button_decoration_hover_backdrop_breeze", rgb(text)));
+        colors.push(("theme_unfocused_selected_bg_color_breeze", rgb(background)));
+        colors.push((
+            "theme_button_foreground_active_breeze",
+            foreground.to_string(),
+        ));
     }
     let mut css = String::new();
-    CUSTOM_PALETTE.with(|palette| {
-        for (role, (light, dark)) in palette.borrow().iter() {
-            let color = if is_dark() { *dark } else { *light };
-            let token = role.replace('.', "_");
-            css.push_str(&format!(
-                "@define-color bern_palette_{token} {};\n",
-                rgb(color)
-            ));
-            let aliases: &[&str] = match role.as_str() {
-                "surface.canvas" => &["window_bg_color"],
-                "surface.panel" => &["card_bg_color", "view_bg_color"],
-                "surface.raised" => &["popover_bg_color"],
-                "surface.host" => &["headerbar_bg_color"],
-                "accent" => &["accent_bg_color", "accent_color"],
-                "on_accent" => &["accent_fg_color"],
-                "text.primary" => &[
-                    "window_fg_color",
-                    "card_fg_color",
-                    "view_fg_color",
-                    "popover_fg_color",
-                ],
-                _ => &[],
-            };
-            for alias in aliases {
-                colors.push((*alias, rgb(color)));
-            }
+    for (role, (light, dark)) in palette.iter() {
+        let color = if night { *dark } else { *light };
+        let token = role.replace('.', "_");
+        css.push_str(&format!(
+            "@define-color bern_palette_{token} {};\n",
+            rgb(color)
+        ));
+        let aliases: &[&str] = match role.as_str() {
+            "surface.canvas" => &["window_bg_color"],
+            "surface.panel" => &["card_bg_color", "view_bg_color"],
+            "surface.raised" => &["popover_bg_color"],
+            "surface.host" => &["headerbar_bg_color"],
+            "accent" => &[
+                "accent_bg_color",
+                "accent_color",
+                "theme_selected_bg_color",
+                "theme_selected_bg_color_breeze",
+                "theme_unfocused_selected_bg_color_breeze",
+                "theme_button_decoration_focus_breeze",
+                "theme_button_decoration_hover_breeze",
+                "theme_button_decoration_focus_backdrop_breeze",
+                "theme_button_decoration_hover_backdrop_breeze",
+            ],
+            "on_accent" => &[
+                "accent_fg_color",
+                "theme_selected_fg_color",
+                "theme_selected_fg_color_breeze",
+                "theme_button_foreground_active_breeze",
+            ],
+            "text.primary" => &[
+                "window_fg_color",
+                "card_fg_color",
+                "view_fg_color",
+                "popover_fg_color",
+            ],
+            _ => &[],
+        };
+        for alias in aliases {
+            colors.push((*alias, rgb(color)));
         }
+    }
+    css.push_str(&colors_sheet(&colors, variables));
+    css
+}
+
+fn reload_accent() {
+    let css = CUSTOM_PALETTE.with(|palette| {
+        CHOICE_ACCENT.with(|choice| {
+            build_accent_css(
+                &palette.borrow(),
+                *choice.borrow(),
+                is_dark(),
+                gtk::check_version(4, 16, 0).is_none(),
+            )
+        })
     });
-    css.push_str(&named_colors(&colors));
     ACCENT_CSS.with(|provider| {
         let mut provider = provider.borrow_mut();
         let provider = provider.get_or_insert_with(|| {
@@ -395,7 +446,7 @@ fn reload_accent() {
                 gtk::style_context_add_provider_for_display(
                     &display,
                     &provider,
-                    gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
+                    gtk::STYLE_PROVIDER_PRIORITY_USER + 1,
                 );
             }
             provider
@@ -404,17 +455,20 @@ fn reload_accent() {
     });
 }
 
-/// Show the accent of `variant` from `accents`, or the system's.
-pub(crate) fn set_accent(accents: Accents, variant: Option<u32>) {
-    watch();
+fn update_choice_accent(accents: Accents, variant: Option<u32>) -> bool {
     let chosen = variant.and_then(|variant| {
         accents
             .iter()
             .find(|(candidate, _, _)| *candidate == variant)
             .map(|(_, light, dark)| (*light, *dark))
     });
-    let changed = ACCENT.with(|accent| accent.replace(chosen) != chosen);
-    if changed {
+    CHOICE_ACCENT.with(|accent| accent.replace(chosen) != chosen)
+}
+
+/// Show the accent of `variant` from `accents`, or the system's.
+pub(crate) fn set_accent(accents: Accents, variant: Option<u32>) {
+    watch();
+    if update_choice_accent(accents, variant) {
         reload_accent();
         glib::idle_add_local_once(bump);
     }
@@ -1159,15 +1213,109 @@ mod tests {
         assert!(tint.contains(".bern-tint-accent-true { --accent-bg-color: rgb(10, 20, 30);"));
         assert!(!tint.contains(".bern-tint-accent-true button"));
     }
+
+    #[test]
+    fn breeze_aliases_are_emitted_for_active_accent() {
+        let palette = std::collections::BTreeMap::new();
+        let css = build_accent_css(
+            &palette,
+            Some(((0x10, 0x20, 0x30), (0x40, 0x50, 0x60))),
+            false,
+            true,
+        );
+        for alias in [
+            "@define-color accent_bg_color rgb(16, 32, 48);",
+            "@define-color theme_selected_bg_color rgb(16, 32, 48);",
+            "@define-color theme_selected_bg_color_breeze rgb(16, 32, 48);",
+            "@define-color theme_selected_fg_color_breeze #ffffff;",
+            "@define-color theme_button_decoration_focus_breeze ",
+            "@define-color theme_button_decoration_hover_breeze ",
+            "@define-color theme_button_decoration_focus_backdrop_breeze ",
+            "@define-color theme_button_decoration_hover_backdrop_breeze ",
+            "@define-color theme_unfocused_selected_bg_color_breeze rgb(16, 32, 48);",
+            "@define-color theme_button_foreground_active_breeze #ffffff;",
+        ] {
+            assert!(css.contains(alias), "missing `{alias}` in:\n{css}");
+        }
+    }
+
+    #[test]
+    fn clearing_runtime_palette_restores_empty_css_when_no_choice_accent() {
+        CUSTOM_PALETTE.with(|p| p.borrow_mut().clear());
+        CHOICE_ACCENT.with(|a| *a.borrow_mut() = None);
+
+        assert!(update_custom_palette(
+            r##"{"accent":{"light":"#006A60","dark":"#4FDAC8"},"surface.canvas":{"light":"#F4FBF8","dark":"#101815"}}"##
+        ));
+        let active_css = CUSTOM_PALETTE.with(|p| {
+            CHOICE_ACCENT.with(|a| build_accent_css(&p.borrow(), *a.borrow(), false, true))
+        });
+        assert!(active_css.contains("@define-color accent_bg_color rgb(0, 106, 96);"));
+        assert!(active_css.contains("@define-color window_bg_color rgb(244, 251, 248);"));
+
+        assert!(update_custom_palette(""));
+        let cleared_css = CUSTOM_PALETTE.with(|p| {
+            CHOICE_ACCENT.with(|a| build_accent_css(&p.borrow(), *a.borrow(), false, true))
+        });
+        assert_eq!(cleared_css, "");
+    }
+
+    #[test]
+    fn custom_palette_and_choice_accent_stay_isolated_with_priority() {
+        const ACCENTS: Accents = &[(1, (0x12, 0x34, 0x56), (0x78, 0x9A, 0xBC))];
+        CUSTOM_PALETTE.with(|p| p.borrow_mut().clear());
+        CHOICE_ACCENT.with(|a| *a.borrow_mut() = None);
+
+        // 1. Activate WindowSet(accent:).
+        assert!(update_choice_accent(ACCENTS, Some(1)));
+        let choice_only = CUSTOM_PALETTE.with(|p| {
+            CHOICE_ACCENT.with(|a| build_accent_css(&p.borrow(), *a.borrow(), false, false))
+        });
+        assert!(choice_only.contains("@define-color accent_bg_color rgb(18, 52, 86);"));
+
+        // 2. Runtime palette accent overrides WindowSet(accent:).
+        assert!(update_custom_palette(
+            r##"{"accent":{"light":"#AA2233","dark":"#FF6677"}}"##
+        ));
+        let palette_wins = CUSTOM_PALETTE
+            .with(|p| CHOICE_ACCENT.with(|a| effective_accent(&p.borrow(), *a.borrow())));
+        assert_eq!(palette_wins, Some(((0xAA, 0x22, 0x33), (0xFF, 0x66, 0x77))));
+
+        // 3. Clearing runtime palette restores WindowSet(accent:) without wiping it.
+        assert!(update_custom_palette(""));
+        let restored_choice = CUSTOM_PALETTE
+            .with(|p| CHOICE_ACCENT.with(|a| effective_accent(&p.borrow(), *a.borrow())));
+        assert_eq!(
+            restored_choice,
+            Some(((0x12, 0x34, 0x56), (0x78, 0x9A, 0xBC)))
+        );
+
+        // 4. Clearing WindowSet(accent:) while runtime palette is set leaves palette accent intact.
+        assert!(update_custom_palette(
+            r##"{"accent":{"light":"#AA2233","dark":"#FF6677"}}"##
+        ));
+        assert!(update_choice_accent(ACCENTS, None));
+        let palette_survives = CUSTOM_PALETTE
+            .with(|p| CHOICE_ACCENT.with(|a| effective_accent(&p.borrow(), *a.borrow())));
+        assert_eq!(
+            palette_survives,
+            Some(((0xAA, 0x22, 0x33), (0xFF, 0x66, 0x77)))
+        );
+
+        // Cleanup thread-local test state.
+        CUSTOM_PALETTE.with(|p| p.borrow_mut().clear());
+        CHOICE_ACCENT.with(|a| *a.borrow_mut() = None);
+    }
 }
 
-/// Palette values are strict hex pairs; role names cannot inject CSS.
-pub(crate) fn set_palette(value: &str) {
-    let Ok(input) = serde_json::from_str::<
+fn parse_palette_json(value: &str) -> Option<std::collections::BTreeMap<String, Pair>> {
+    if value.trim().is_empty() {
+        return Some(std::collections::BTreeMap::new());
+    }
+    let input = serde_json::from_str::<
         std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
-    >(value) else {
-        return;
-    };
+    >(value)
+    .ok()?;
     fn rgb(value: &str) -> Option<(u8, u8, u8)> {
         if value.len() != 7 || !value.starts_with('#') {
             return None;
@@ -1175,7 +1323,7 @@ pub(crate) fn set_palette(value: &str) {
         let n = u32::from_str_radix(&value[1..], 16).ok()?;
         Some(((n >> 16) as u8, (n >> 8) as u8, n as u8))
     }
-    let colors: std::collections::BTreeMap<_, _> = input
+    let colors = input
         .into_iter()
         .filter_map(|(role, pair)| {
             if !role
@@ -1187,10 +1335,23 @@ pub(crate) fn set_palette(value: &str) {
             Some((role, (rgb(pair.get("light")?)?, rgb(pair.get("dark")?)?)))
         })
         .collect();
-    watch();
-    let accent = colors.get("accent").copied();
+    Some(colors)
+}
+
+fn update_custom_palette(value: &str) -> bool {
+    let Some(colors) = parse_palette_json(value) else {
+        return false;
+    };
     CUSTOM_PALETTE.with(|palette| *palette.borrow_mut() = colors);
-    ACCENT.with(|current| *current.borrow_mut() = accent);
+    true
+}
+
+/// Palette values are strict hex pairs; role names cannot inject CSS.
+pub(crate) fn set_palette(value: &str) {
+    if !update_custom_palette(value) {
+        return;
+    }
+    watch();
     reload_accent();
     crate::style::reload();
     reload_popover_parts();

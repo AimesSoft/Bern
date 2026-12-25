@@ -2343,6 +2343,9 @@ inline QMetaObject::Connection ConnectQml(QObject* sender, char const* signal, Q
 // ---------------------------------------------------------------------------
 // Application entry points defined in generated `app_ui.inl` and runtime `Run`
 
+/// Configure the Qt Quick Controls 2 style (also re-applied after
+/// QApplication construction because desktop platform themes may override it).
+void ConfigureQuickControlsStyle();
 /// Run the Qt 6 visual runtime (called by `bern_main.cpp`).
 int Run(int argc, char** argv);
 /// Alternative entry point accepting an explicit `AppDef` (used when `app_ui.inl` defines `static` entry points).

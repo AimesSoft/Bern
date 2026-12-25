@@ -26,6 +26,8 @@
 
 namespace bern::qt {
 int Run(int argc, char** argv);
+bool HasRuntimePalette();
+void ConfigureQuickControlsStyle();
 }
 
 namespace {
@@ -64,7 +66,7 @@ bool HasKdeDesktopStyle() {
     return false;
 }
 
-void ConfigureQuickControlsStyle() {
+void ConfigureQuickControlsStyleImpl() {
     QString explicitStyle = qEnvironmentVariable("BERN_QT_STYLE").trimmed();
     if (!explicitStyle.isEmpty()) {
         QQuickStyle::setStyle(explicitStyle);
@@ -73,6 +75,15 @@ void ConfigureQuickControlsStyle() {
 
     QString envStyle = qEnvironmentVariable("QT_QUICK_CONTROLS_STYLE").trimmed();
     if (!envStyle.isEmpty()) {
+        return;
+    }
+
+    // KDE's org.kde.desktop style paints switches, sliders and progress bars
+    // from Kirigami.Theme/KColorScheme and ignores both the control palette and
+    // WindowSet(palette:). Applications that drive their colors through a
+    // runtime palette need Fusion, which follows QApplication::palette().
+    if (bern::qt::HasRuntimePalette()) {
+        QQuickStyle::setStyle(QStringLiteral("Fusion"));
         return;
     }
 
@@ -109,11 +120,15 @@ void ConfigureIconThemeFallbacks() {
 
 }  // namespace
 
+namespace bern::qt {
+void ConfigureQuickControlsStyle() { ConfigureQuickControlsStyleImpl(); }
+}
+
 int main(int argc, char** argv) {
 #ifdef BERN_WITH_WEBENGINE
     QtWebEngineQuick::initialize();
 #endif
-    ConfigureQuickControlsStyle();
+    bern::qt::ConfigureQuickControlsStyle();
     ConfigureIconThemeFallbacks();
     bern::Host::SetCommandLine(argc, argv);
     return bern::qt::Run(argc, argv);

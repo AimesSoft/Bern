@@ -120,7 +120,7 @@ target/bern/linux/Tasks/bin/tasks window screenshot --output linux.png
 
 | 维度 | GTK 4（`ui = "gtk"`，默认） | Qt 6 Quick / QML（`ui = "qt"`） |
 | --- | --- | --- |
-| 控件与主题 | GTK 4.14+ + libadwaita 1.5+ | Qt 6.4+ Quick / QML（KDE Plasma 下用 `org.kde.desktop` / Breeze，其余桌面回退 `Fusion` + 系统 `QPalette`） |
+| 控件与主题 | GTK 4.14+ + libadwaita 1.5+ | Qt 6.4+ Quick / QML（KDE Plasma 下默认用 `org.kde.desktop` / Breeze，声明 `WindowSet(palette:)` 时切换为 `Fusion`；其余桌面回退 `Fusion` + 系统 `QPalette`） |
 | `chrome: unified` 与 `MenuBar` | 将原生 `PopoverMenuBar` 放入 `adw::HeaderBar`（页面无自身标题时隐藏重复标题） | 启用 `Qt::FramelessWindowHint`、四边四角 `startSystemResize` 与窗口化 `1px` `control.border` 描边；有 `MenuBar` 时融合成单行 `32px` 菜单/拖拽/三大键顶栏，无 `MenuBar` 时由 `36px` `Header` 承担拖拽与三大键（`immersive` 时自动隐藏） |
 | `Sidebar` 与 `SidebarHeader(role: title)` | 自动省略 `role: title`；外层叠加透明边缘拖拽条（`180–480px`）并将 `persist_width: true` 持久化到 `$XDG_STATE_HOME/bern/<bundle_id>/sidebar-widths.json` | 自动省略 `role: title`；默认 `240px`（或显式 `width:`）侧栏面板，支持 `collapsed` 折叠切换 |
 | `StatusItem` 与自启 | StatusNotifierItem + dbusmenu；XDG autostart `.desktop` 条目 | `QSystemTrayIcon` + `QMenu`；XDG autostart `.desktop` 条目 |
@@ -138,7 +138,7 @@ target/bern/linux/Tasks/bin/tasks window screenshot --output linux.png
 - **文件对话框、文件关联与图标**：两套后端均支持系统原生打开/保存文件对话框（GTK 文件选择门户 / `QFileDialog`）、`Drop`、快捷键与 `ShortcutInput` 录制、`runtime_palette`、`animated_svg`、`app_icons` 与 `vertical_sliders`。`[[app.opens]]` 会向 `.desktop` 写入 `MimeType=` 条目；`[app.icon].linux` 支持 PNG 或完整的 `hicolor` 图标主题目录。
 - **原生视图**：可通过 `NativeView(gtk: "...")` 挂载同仓 GTK 4 控件，通过 `NativeView(qt: "...")` 挂载同仓 Qt 6 Quick 视图——同时支持 `.qt.cpp`（`QQuickItem* build(Props const&, Actions const&, Theme const&)`）与 `.qt.qml`（经 `B::QmlNativeHost` 注入 `bernProps` / `bernActions` / `bernTheme`）。详见 [原生视图](../Topics/Native-Views.md)。
 - **优先使用 OpenGL 渲染器（`prefer_gl_renderer = true`）**：`[targets.<name>]` 下的可选配置，适用于嵌入 OpenGL 绘制表面（例如在 `NativeView` 中使用 `gtk::GLArea`）的 Linux GTK 目标。开启后，Bern 会在 GTK 初始化之前的纯单线程启动阶段设置 `GSK_RENDERER=gl`，且仅在 Wayland + 硬件 GPU + GTK >= 4.16 环境下生效；显式设置的 `GSK_RENDERER` 环境变量始终优先。
-- **Qt 6 样式与图标**：在 KDE Plasma 下若安装了 `org.kde.desktop`（Breeze）会自动启用；在 GNOME 等桌面下自动回落到 `Fusion` 并继承系统 `QPalette`。系统符号图标通过 `QIcon::fromTheme` 加载，并内置 `breeze` / `Adwaita` 回落与 SVG 路径兜底。
+- **Qt 6 样式与图标**：在 KDE Plasma 下若安装了 `org.kde.desktop`（Breeze）会自动启用；当应用声明了运行时调色板（`WindowSet(palette:)`）时，Bern 在 KDE 下也会启用 `Fusion` 样式，以确保原生控件响应运行时调色板与强调色更新，而非被 KDE 的 `Kirigami.Theme` / `KColorScheme` 固定。在 GNOME 等其他桌面下自动回落到 `Fusion` 并继承系统 `QPalette`。系统符号图标通过 `QIcon::fromTheme` 加载，并内置 `breeze` / `Adwaita` 回落与 SVG 路径兜底。
 
 ### 从 Qt 系统托盘退出
 

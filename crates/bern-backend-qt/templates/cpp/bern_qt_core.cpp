@@ -407,12 +407,37 @@ void EnsurePaletteParsed(Win const* win) {
     }
 }
 
+bool HasParsedRuntimePalette(Win const* win) {
+    if (!win || win->paletteJson.empty()) return false;
+    EnsurePaletteParsed(win);
+    auto const& entry = PaletteCache()[win];
+    return !entry.light.empty() || !entry.dark.empty();
+}
+
+bool HasChoiceAccent(Win const* win, bool dark) {
+    if (!win || !app || win->accentIndex < 0 ||
+        static_cast<size_t>(win->accentIndex) >= app->accents.size()) {
+        return false;
+    }
+    auto [l, d] = app->accents[static_cast<size_t>(win->accentIndex)];
+    return (dark ? d : l) != 0;
+}
+
 QColor ResolveAccent(Win const* win, bool dark) {
     if (win && app && win->accentIndex >= 0 &&
         static_cast<size_t>(win->accentIndex) < app->accents.size()) {
         auto [l, d] = app->accents[static_cast<size_t>(win->accentIndex)];
         uint32_t chosen = dark ? d : l;
         if (chosen != 0) return FromRgb24(chosen);
+    }
+    // A parsed runtime palette (`WindowSet(palette:)`) or an explicit accent
+    // takes precedence while present. Without one, `[theme].dynamic_color`
+    // follows the desktop's system accent.
+    bool follows_system = !HasParsedRuntimePalette(win) &&
+                          app && app->catalog.dynamicColor;
+    if (follows_system && qApp) {
+        QColor sys = InitialSystemPalette().color(QPalette::Highlight);
+        if (sys.isValid()) return sys;
     }
     if (app && app->catalog.brandSeed) {
         auto s = *app->catalog.brandSeed;
@@ -421,15 +446,15 @@ QColor ResolveAccent(Win const* win, bool dark) {
         return seed;
     }
     if (qApp) {
-        QColor sys = QGuiApplication::palette().color(QPalette::Highlight);
+        QColor sys = InitialSystemPalette().color(QPalette::Highlight);
         if (sys.isValid()) return sys;
     }
     return dark ? QColor(0x52, 0x94, 0xE2) : QColor(0x2F, 0x6F, 0xE4);
 }
 
 QColor ResolveRole(Win const* win, bool dark, std::string_view role) {
-    if (win && !win->paletteJson.empty()) {
-        EnsurePaletteParsed(win);
+    bool hasRuntimePalette = HasParsedRuntimePalette(win);
+    if (hasRuntimePalette) {
         auto const& entry = PaletteCache()[win];
         auto const& map = dark ? entry.dark : entry.light;
         if (auto it = map.find(std::string(role)); it != map.end()) return it->second;
@@ -437,25 +462,35 @@ QColor ResolveRole(Win const* win, bool dark, std::string_view role) {
 
     QPalette const& sysPal = InitialSystemPalette();
     bool sysPalDark = PaletteLooksDark(sysPal);
+    // Roles not named by a runtime palette keep the platform default so partial
+    // palettes (for example only overriding `accent`) do not discard desktop
+    // surfaces and text colors.
     bool useSysPalette = qApp && (sysPalDark == dark);
     QPalette pal = useSysPalette ? sysPal : QPalette();
+    bool hasPaletteAccent = false;
     QColor accent;
-    if (win && !win->paletteJson.empty()) {
+    if (hasRuntimePalette) {
         auto const& entry = PaletteCache()[win];
         auto const& map = dark ? entry.dark : entry.light;
-        if (auto it = map.find("accent"); it != map.end()) accent = it->second;
+        if (auto it = map.find("accent"); it != map.end()) {
+            accent = it->second;
+            hasPaletteAccent = true;
+        }
     }
     if (!accent.isValid()) accent = ResolveAccent(win, dark);
+    bool followsSystemAccent = !hasRuntimePalette && app && app->catalog.dynamicColor;
+    bool hasExplicitAccent = hasPaletteAccent || HasChoiceAccent(win, dark) ||
+                             (!followsSystemAccent && app && app->catalog.brandSeed.has_value());
 
     if (role == "accent") return accent;
     if (role == "on_accent") return ContrastOn(accent);
     if (role == "focus.indicator") return accent;
     if (role == "selection.background") {
-        if (useSysPalette) return pal.color(QPalette::Highlight);
+        if (useSysPalette && !hasExplicitAccent) return pal.color(QPalette::Highlight);
         return accent;
     }
     if (role == "selection.foreground") {
-        if (useSysPalette) return pal.color(QPalette::HighlightedText);
+        if (useSysPalette && !hasExplicitAccent) return pal.color(QPalette::HighlightedText);
         return ContrastOn(accent);
     }
 
@@ -658,13 +693,17 @@ void SyncApplicationPalette(Win const* win, bool dark) {
 
     static bool hasLast = false;
     static bool lastDark = false;
+    static bool lastHasRuntimePalette = false;
     static QRgb lastWin = 0, lastPanel = 0, lastText = 0, lastAccent = 0;
+    bool hasRuntimePalette = HasParsedRuntimePalette(win);
     bool changed = !hasLast || lastDark != dark ||
+                   lastHasRuntimePalette != hasRuntimePalette ||
                    lastWin != windowBg.rgba() || lastPanel != panelBg.rgba() ||
                    lastText != textFg.rgba() || lastAccent != accent.rgba();
     if (changed) {
         hasLast = true;
         lastDark = dark;
+        lastHasRuntimePalette = hasRuntimePalette;
         lastWin = windowBg.rgba();
         lastPanel = panelBg.rgba();
         lastText = textFg.rgba();

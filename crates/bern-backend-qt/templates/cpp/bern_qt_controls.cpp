@@ -1523,8 +1523,12 @@ void Slider(Parent const& p, Ctx const& c, SliderProps props) {
 
     auto syncing = std::make_shared<bool>(false);
     QPointer<QQuickItem> weak(sl);
-    Reactive::Run([weak, syncing, readVal] {
-        if (!weak || weak->property("pressed").toBool()) return;
+    Reactive::Run([weak, syncing, readVal, c] {
+        if (!weak) return;
+        bool dark = IsDark(c);
+        weak->setProperty("hasAccentColor", true);
+        weak->setProperty("accentColor", ColorOf(c.win, dark, Paint("accent")));
+        if (weak->property("pressed").toBool()) return;
         double v = readVal();
         if (std::abs(weak->property("value").toDouble() - v) > 1e-6) {
             *syncing = true;
