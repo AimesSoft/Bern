@@ -1,7 +1,7 @@
 [package]
 name = "bern-gpui-md3e"
 description = "Material 3 Expressive (`GpuiKit`) visual kit for Bern's GPUI target"
-version = "0.7.3"
+version = "0.7.4"
 edition = "2024"
 license = "MIT"
 rust-version = "1.100"
