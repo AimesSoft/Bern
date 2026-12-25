@@ -28,12 +28,14 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
+      # rustup installs the toolchain rust-toolchain.toml names.
+      - run: rustup toolchain install
+      - name: Check formatting across all crates
+        run: ./scripts/fmt.sh --check
       - name: Install GTK 4 and libadwaita
         run: |
           sudo apt-get update
           sudo apt-get install -y libgtk-4-dev libadwaita-1-dev libsoup-3.0-dev libdbus-1-dev
-      # rustup installs the toolchain rust-toolchain.toml names.
-      - run: rustup toolchain install
       - uses: actions/cache@v4
         with:
           path: |
@@ -42,7 +44,6 @@ jobs:
             target
           key: workspace-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
           restore-keys: workspace-${{ runner.os }}-
-      - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo clippy -p bern-script --features quickjs --all-targets -- -D warnings
       - run: cargo test --workspace --no-fail-fast
@@ -55,7 +56,16 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: agent-windows-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          restore-keys: agent-windows-${{ runner.os }}-
       - run: cargo test -p bern-agent --features javascript,bern-script/quickjs
 
   gpui-windows:
@@ -71,7 +81,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             crates/bern-gpui/target
-          key: gpui-windows-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'crates/bern-gpui/Cargo.toml', 'crates/bern-gpui/Cargo.lock') }}
+          key: gpui-windows-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'crates/bern-gpui/Cargo.toml') }}
           restore-keys: gpui-windows-${{ runner.os }}-
       - name: Check shared GPUI core (Windows)
         working-directory: crates/bern-gpui/vendor/gpui-pre
@@ -82,7 +92,7 @@ jobs:
   javascript:
     name: JavaScript runtimes
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
         with:
@@ -99,14 +109,33 @@ jobs:
             --range "${{ github.event.pull_request.base.sha }}...${{ github.event.pull_request.head.sha }}" \
             --no-record \
             --fail-on-critical >> "$GITHUB_STEP_SUMMARY"
+      - name: Cache Playwright browsers
+        id: playwright-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/bern-playwright-npm
+            ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-1.58.2
       - name: Install browser test dependencies
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
         run: |
-          npm install --prefix "$RUNNER_TEMP/bern-playwright" playwright@1.58.2
-          "$RUNNER_TEMP/bern-playwright/node_modules/.bin/playwright" install --with-deps chromium webkit
+          export PLAYWRIGHT_BROWSERS_PATH="$HOME/.cache/ms-playwright"
+          npm install --prefix "$HOME/.cache/bern-playwright-npm" playwright@1.58.2 || \
+            (sleep 5 && npm install --prefix "$HOME/.cache/bern-playwright-npm" playwright@1.58.2)
+          "$HOME/.cache/bern-playwright-npm/node_modules/.bin/playwright" install --with-deps chromium webkit || \
+            (sleep 5 && "$HOME/.cache/bern-playwright-npm/node_modules/.bin/playwright" install --with-deps chromium webkit)
+      - name: Install Playwright system packages (cached browsers)
+        if: steps.playwright-cache.outputs.cache-hit == 'true'
+        run: |
+          export PLAYWRIGHT_BROWSERS_PATH="$HOME/.cache/ms-playwright"
+          "$HOME/.cache/bern-playwright-npm/node_modules/.bin/playwright" install-deps chromium webkit || \
+            (sleep 5 && "$HOME/.cache/bern-playwright-npm/node_modules/.bin/playwright" install-deps chromium webkit)
       - name: Test JavaScript runtimes and browser hit testing
-        env:
-          PLAYWRIGHT_MODULE: ${{ runner.temp }}/bern-playwright/node_modules/playwright/index.mjs
-        run: node --test crates/bern-backend-web/tests/*.test.mjs crates/bern-script/tests/*.test.mjs
+        run: |
+          export PLAYWRIGHT_BROWSERS_PATH="$HOME/.cache/ms-playwright"
+          export PLAYWRIGHT_MODULE="$HOME/.cache/bern-playwright-npm/node_modules/playwright/index.mjs"
+          node --test crates/bern-backend-web/tests/*.test.mjs crates/bern-script/tests/*.test.mjs
       - name: Test WebUI control bridge
         run: python3 crates/bern-backend-web/tests/control-bridge.test.py
 
@@ -130,7 +159,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             crates/bern-gtk/target
-          key: gtk-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'crates/bern-gtk/Cargo.toml') }}
+          key: gtk-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'crates/bern-gtk/Cargo.toml') }}
           restore-keys: gtk-${{ runner.os }}-
       - run: cargo fmt --check
       - run: cargo clippy --all-features --all-targets -- -D warnings
@@ -157,7 +186,7 @@ jobs:
             ~/.cargo/git
             crates/bern-gpui/target
             crates/bern-gpui-md3e/target
-          key: gpui-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'crates/bern-gpui/Cargo.toml', 'crates/bern-gpui/Cargo.lock', 'crates/bern-gpui-md3e/Cargo.toml') }}
+          key: gpui-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'crates/bern-gpui/Cargo.toml', 'crates/bern-gpui-md3e/Cargo.toml') }}
           restore-keys: gpui-${{ runner.os }}-
       - run: cargo fmt --check
       - run: cargo clippy --features linux --all-targets -- -D warnings
@@ -190,14 +219,22 @@ jobs:
             fi
             cargo test "${args[@]}" "$filter"
           done
-      - name: Test bern-gpui-md3e (linux)
+      - name: Check and test bern-gpui-md3e (linux)
         working-directory: crates/bern-gpui-md3e
-        run: cargo test --features linux,test-support --lib
+        run: |
+          cargo clippy --features linux,test-support --all-targets -- -D warnings
+          cargo test --features linux,test-support --lib
 
   gpui-macos:
     name: bern-gpui (macOS compile)
-    runs-on: macos-latest
-    timeout-minutes: 30
+    if: github.event_name == 'pull_request'
+    runs-on: >-
+      ${{
+        github.repository == 'AimesSoft/Bern' &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        'warp-macos-26-arm64-6x' || 'macos-15'
+      }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
       - name: Ensure rustup
@@ -218,7 +255,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             crates/bern-gpui/target
-          key: gpui-macos-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'crates/bern-gpui/Cargo.toml', 'crates/bern-gpui/Cargo.lock') }}
+          key: gpui-macos-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'crates/bern-gpui/Cargo.toml') }}
           restore-keys: gpui-macos-${{ runner.arch }}-
       - name: Check bern-gpui (macOS)
         working-directory: crates/bern-gpui
@@ -252,7 +289,7 @@ jobs:
             ~/.cargo/git
             target
             crates/bern-gpui/target
-          key: macos-26-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'crates/bern-gpui/Cargo.lock') }}
+          key: macos-26-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'crates/bern-gpui/Cargo.toml') }}
           restore-keys: macos-26-${{ runner.arch }}-
       - name: Test SwiftUI backend with Xcode SDKs
         run: cargo test -p bern-backend-swiftui --no-fail-fast
