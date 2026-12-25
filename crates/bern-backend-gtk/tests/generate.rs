@@ -3075,7 +3075,32 @@ pub fn app(app: stage::Client, windows: AppWindows) -> impl View {
     )
     .unwrap();
     assert!(
+        branded_ui.contains("brand_seed: None,"),
+        "dynamic_color-bound apps must not emit static AppDef.brand_seed:\n{branded_ui}"
+    );
+    assert!(
+        !branded_ui.contains("brand_seed: Some((16, 128, 96)),"),
+        "static brand_seed would permanently override system accent when dynamic_color is true:\n{branded_ui}"
+    );
+    assert!(
         branded_ui.contains("fallback_accent: ((16, 128, 96), (16, 128, 96)),"),
         "brand_seed should override fallback_accent:\n{branded_ui}"
+    );
+
+    let mut static_branded = branded;
+    static_branded.windows.dynamic_color = None;
+    let static_files = GtkLinux.generate(&static_branded, &context).unwrap();
+    let static_ui = String::from_utf8(
+        static_files
+            .iter()
+            .find(|f| f.path == Path::new("app/src/ui.rs"))
+            .unwrap()
+            .contents
+            .clone(),
+    )
+    .unwrap();
+    assert!(
+        static_ui.contains("brand_seed: Some((16, 128, 96)),"),
+        "apps without dynamic_color binding should keep static AppDef.brand_seed:\n{static_ui}"
     );
 }

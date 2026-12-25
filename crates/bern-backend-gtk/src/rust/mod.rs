@@ -711,14 +711,14 @@ impl<'a> Generator<'a> {
                     .map(float)
             )
         ));
-        out.line(format!(
-            "brand_seed: {},",
-            some(
-                app.theme
-                    .brand_seed
-                    .map(|seed| format!("({}, {}, {})", seed.red, seed.green, seed.blue))
-            )
-        ));
+        let static_brand_seed = if app.windows.dynamic_color.is_some() {
+            None
+        } else {
+            app.theme
+                .brand_seed
+                .map(|seed| format!("({}, {}, {})", seed.red, seed.green, seed.blue))
+        };
+        out.line(format!("brand_seed: {},", some(static_brand_seed)));
         out.line("styles: STYLES,");
         out.line("app_icons: APP_ICONS,");
         let text_styles: Vec<String> = app

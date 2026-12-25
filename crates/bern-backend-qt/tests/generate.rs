@@ -897,6 +897,20 @@ fn qt_window_set_dynamic_color_generates_runtime_toggle_without_highlight_leak()
 
     let core_cpp = include_str!("../templates/cpp/bern_qt_core.cpp");
     assert!(
+        core_cpp.contains("bool HasParsedPaletteRole(Win const* win, bool dark, char const* role)"),
+        "Qt core must expose HasParsedPaletteRole for per-role runtime palette checks"
+    );
+    assert!(
+        core_cpp.contains(
+            "bool follows_system = !HasParsedPaletteRole(win, dark, \"accent\") && dynamicEnabled;"
+        ),
+        "ResolveAccent must only suppress system dynamic accent when runtime palette declares \"accent\""
+    );
+    assert!(
+        core_cpp.contains("bool followsSystemAccent = !hasPaletteAccent && dynamicEnabled;"),
+        "ResolveRole must follow system accent when partial runtime palette omits \"accent\""
+    );
+    assert!(
         core_cpp.contains("if (!dynamicDisabled && qApp)"),
         "ResolveAccent must not leak QPalette::Highlight when dynamic_color is explicitly false"
     );

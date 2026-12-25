@@ -414,6 +414,14 @@ bool HasParsedRuntimePalette(Win const* win) {
     return !entry.light.empty() || !entry.dark.empty();
 }
 
+bool HasParsedPaletteRole(Win const* win, bool dark, char const* role) {
+    if (!win || win->paletteJson.empty() || !role) return false;
+    EnsurePaletteParsed(win);
+    auto const& entry = PaletteCache()[win];
+    auto const& map = dark ? entry.dark : entry.light;
+    return map.find(role) != map.end();
+}
+
 bool HasChoiceAccent(Win const* win, bool dark) {
     if (!win || !app || win->accentIndex < 0 ||
         static_cast<size_t>(win->accentIndex) >= app->accents.size()) {
@@ -430,7 +438,7 @@ QColor ResolveAccent(Win const* win, bool dark) {
         uint32_t chosen = dark ? d : l;
         if (chosen != 0) return FromRgb24(chosen);
     }
-    // A parsed runtime palette (`WindowSet(palette:)`) or an explicit accent
+    // A parsed runtime palette `"accent"` role or an explicit accent
     // takes precedence while present. Otherwise `WindowSet(dynamic_color:)`
     // (when bound) or `[theme].dynamic_color` decides whether the desktop's
     // system accent is followed; when explicitly disabled, never fall back to
@@ -439,7 +447,7 @@ QColor ResolveAccent(Win const* win, bool dark) {
     bool dynamicEnabled = win && win->dynamicColorBound
         ? win->dynamicColorActive
         : (app && app->catalog.dynamicColor);
-    bool follows_system = !HasParsedRuntimePalette(win) && dynamicEnabled;
+    bool follows_system = !HasParsedPaletteRole(win, dark, "accent") && dynamicEnabled;
     if (follows_system && qApp) {
         QColor sys = InitialSystemPalette().color(QPalette::Highlight);
         if (sys.isValid()) return sys;
@@ -488,7 +496,7 @@ QColor ResolveRole(Win const* win, bool dark, std::string_view role) {
         }
     }
     if (!accent.isValid()) accent = ResolveAccent(win, dark);
-    bool followsSystemAccent = !hasRuntimePalette && dynamicEnabled;
+    bool followsSystemAccent = !hasPaletteAccent && dynamicEnabled;
     bool hasExplicitAccent = hasPaletteAccent || HasChoiceAccent(win, dark) ||
                              dynamicDisabled ||
                              (!followsSystemAccent && app && app->catalog.brandSeed.has_value());
