@@ -1436,9 +1436,9 @@ pub fn lazy_grid(
                         .take_while(|&line| {
                             let line_start = line * columns;
                             let line_end = ((line + 1) * columns).min(count);
-                            state.key_hashes[line_start..line_end].iter().all(|h| {
-                                matches!(state.heights.get(h), Some(&height) if height <= 0.0)
-                            })
+                            state.key_hashes[line_start..line_end].iter().all(
+                                |h| matches!(state.heights.get(h), Some(&height) if height <= 0.0),
+                            )
                         })
                         .count();
                     (0, rows.min(zero_rows + batch))
