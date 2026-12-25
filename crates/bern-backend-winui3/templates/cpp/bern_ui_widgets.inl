@@ -10999,9 +10999,14 @@ inline void SplitPane(Parent const& p, Ctx const& ctx, SplitPaneProps props, Bui
         double eff = clamped;
         if (std::isfinite(total) && total > 8.0) {
             double usable = (std::max)(1.0, total - 8.0);
-            double lo = (std::min)(0.9, (std::max)(0.05, *minFirstCell / usable));
-            double hi = (std::max)(lo, (std::min)(0.95, 1.0 - (*minSecondCell / usable)));
-            eff = (std::clamp)(clamped, lo, hi);
+            double minSum = *minFirstCell + *minSecondCell;
+            if (usable <= minSum && minSum > 0.0) {
+                eff = (std::clamp)(*minFirstCell / minSum, 0.05, 0.95);
+            } else {
+                double lo = (std::min)(0.9, (std::max)(0.05, *minFirstCell / usable));
+                double hi = (std::max)(lo, (std::min)(0.95, 1.0 - (*minSecondCell / usable)));
+                eff = (std::clamp)(clamped, lo, hi);
+            }
         }
         if (*lastAppliedEff >= 0.0 && std::abs(eff - *lastAppliedEff) <= 1e-4) return;
         *lastAppliedEff = eff;
@@ -11092,9 +11097,14 @@ inline void SplitPane(Parent const& p, Ctx const& ctx, SplitPaneProps props, Bui
         double total = vertical ? g.ActualHeight() : g.ActualWidth();
         double usable = (std::max)(1.0, total - 8.0);
         double pos = (vertical ? pt.Y : pt.X) - 4.0;
-        double lo = (std::min)(0.9, (std::max)(0.05, *minFirstCell / usable));
-        double hi = (std::max)(lo, (std::min)(0.95, 1.0 - (*minSecondCell / usable)));
-        writeRatio((std::clamp)(pos / usable, lo, hi));
+        double minSum = *minFirstCell + *minSecondCell;
+        if (usable <= minSum && minSum > 0.0) {
+            writeRatio((std::clamp)(*minFirstCell / minSum, 0.05, 0.95));
+        } else {
+            double lo = (std::min)(0.9, (std::max)(0.05, *minFirstCell / usable));
+            double hi = (std::max)(lo, (std::min)(0.95, 1.0 - (*minSecondCell / usable)));
+            writeRatio((std::clamp)(pos / usable, lo, hi));
+        }
         args.Handled(true);
     });
     splitter.PointerReleased([drag, weakSplitter, finishDrag](IInspectable const&, xaml::Input::PointerRoutedEventArgs const& args) {

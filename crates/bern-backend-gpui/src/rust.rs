@@ -2476,7 +2476,13 @@ pub fn app() -> b::AppDef {{
             | "WindowDragArea" | "Pinch" | "Swipe" => {
                 self.children_greed(&element.children, Axis::Column)
             }
-            "Row" | "Flow" => self.children_greed(&element.children, Axis::Row),
+            // A wrapping `Flow` fills its container's width so enclosing
+            // `Column`s stretch to the available width instead of shrink-wrapping.
+            "Flow" => Greed {
+                width: true,
+                height: false,
+            },
+            "Row" => self.children_greed(&element.children, Axis::Row),
             // Along its axis it fills; across, as much as what stands on it.
             "Rail" => {
                 let vertical = element.keyword("axis") == Some("vertical");

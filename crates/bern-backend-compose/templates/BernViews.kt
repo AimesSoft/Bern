@@ -4214,8 +4214,15 @@ fun BernSplitPane(
     ) {
         val totalDp = if (vertical) maxHeight else maxWidth
         val usableDp = (totalDp - 8.dp).coerceAtLeast(1.dp)
-        val lo = (minFirst / usableDp).toDouble().coerceIn(0.05, 0.90)
-        val hi = (1.0 - (minSecond / usableDp).toDouble()).coerceIn(lo, 0.95)
+        val minSum = minFirst + minSecond
+        val (lo, hi) = if (usableDp <= minSum && minSum > 0.dp) {
+            val share = (minFirst / minSum).toDouble().coerceIn(0.05, 0.95)
+            share to share
+        } else {
+            val l = (minFirst / usableDp).toDouble().coerceIn(0.05, 0.90)
+            val h = (1.0 - (minSecond / usableDp).toDouble()).coerceIn(l, 0.95)
+            l to h
+        }
         val frac = ratio.coerceIn(lo, hi).toFloat()
         val latestRatio by rememberUpdatedState(ratio)
         val latestWriteRatio by rememberUpdatedState(writeRatio)

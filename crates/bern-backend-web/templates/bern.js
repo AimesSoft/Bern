@@ -9728,9 +9728,16 @@ export function SplitPane(p, ctx, { id, axis = "horizontal", ratio, minFirst = 1
     let hi = 0.95;
     const minA = Math.max(0, Number(readValue(minFirst) ?? 120));
     const minB = Math.max(0, Number(readValue(minSecond) ?? 120));
-    if (total > minA + minB && total > 0) {
-      lo = Math.max(lo, minA / total);
-      hi = Math.min(hi, 1 - minB / total);
+    const minSum = minA + minB;
+    if (total > 0) {
+      if (total > minSum) {
+        lo = Math.min(0.90, Math.max(lo, minA / total));
+        hi = Math.max(lo, Math.min(hi, 1 - minB / total));
+      } else if (minSum > 0) {
+        const share = Math.min(0.95, Math.max(0.05, minA / minSum));
+        lo = share;
+        hi = share;
+      }
     }
     return Math.min(hi, Math.max(lo, r));
   };
@@ -9749,18 +9756,34 @@ export function SplitPane(p, ctx, { id, axis = "horizontal", ratio, minFirst = 1
   second(paneB, ctx);
   root.append(paneA, handle, paneB);
 
+  const usableExtent = cell(0);
+  if (typeof ResizeObserver !== "undefined" && typeof root.getClientRects === "function") {
+    const observer = new ResizeObserver(() => {
+      if (!root.getClientRects().length) return;
+      const extent = vertical ? root.clientHeight : root.clientWidth;
+      if (extent > 0) usableExtent.set(Math.max(1, extent - 8));
+    });
+    observer.observe(root);
+    onCleanup(() => observer.disconnect());
+  }
+
   effect(() => {
-    const r = clampRatio(ratioField.get(), 0);
+    const r = clampRatio(ratioField.get(), usableExtent.get());
     paneA.style.flex = `${r.toFixed(4)} 1 0%`;
     paneB.style.flex = `${(1 - r).toFixed(4)} 1 0%`;
     const minA = Math.max(0, Number(readValue(minFirst) ?? 120));
     const minB = Math.max(0, Number(readValue(minSecond) ?? 120));
+    const minSum = minA + minB;
+    const shareA = minSum > 0 ? minA / minSum : 0.5;
+    const shareB = 1 - shareA;
+    const boundA = minA > 0 ? `min(${minA}px, calc((100% - 8px) * ${shareA.toFixed(4)}))` : "0px";
+    const boundB = minB > 0 ? `min(${minB}px, calc((100% - 8px) * ${shareB.toFixed(4)}))` : "0px";
     if (vertical) {
-      paneA.style.minHeight = `${minA}px`;
-      paneB.style.minHeight = `${minB}px`;
+      paneA.style.minHeight = boundA;
+      paneB.style.minHeight = boundB;
     } else {
-      paneA.style.minWidth = `${minA}px`;
-      paneB.style.minWidth = `${minB}px`;
+      paneA.style.minWidth = boundA;
+      paneB.style.minWidth = boundB;
     }
     handle.setAttribute("aria-valuenow", String(Math.round(r * 100)));
   });

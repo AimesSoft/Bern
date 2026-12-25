@@ -689,6 +689,20 @@ fn split_pane_js_uses_shrinkable_flex_half_handle_offset_and_lostpointercapture(
         !split_body.contains("paneA.style.flex = `0 0 "),
         "Web SplitPane must not use non-shrinking flex: 0 0 on paneA"
     );
+    assert!(
+        split_body.contains("const r = clampRatio(ratioField.get(), usableExtent.get());"),
+        "Web SplitPane must clamp ratio against measured usableExtent"
+    );
+    assert!(
+        split_body.contains("min(${minA}px, calc((100% - 8px) *"),
+        "Web SplitPane must scale min bounds proportionally when narrower than minFirst + minSecond"
+    );
+
+    let features = include_str!("../templates/features.css");
+    assert!(
+        features.contains("> .bern-layers:is(.bern-fill-width, .bern-layout-width):not(.bern-sized-width) {\n  grid-template-columns: minmax(0, 100%);\n}"),
+        "width-filling Stack (including fixed-height strips) must constrain grid-template-columns"
+    );
 }
 
 #[test]

@@ -41,14 +41,39 @@ SplitView {
         return orientation === Qt.Horizontal ? width : height
     }
 
+    function _effectiveFirstMin() {
+        var total = _totalExtent()
+        var handleSize = 5
+        var usable = total - handleSize
+        var minSum = Math.max(0, firstMinSize) + Math.max(0, secondMinSize)
+        if (total > handleSize && usable < minSum && minSum > 0) {
+            return Math.max(0, usable * (Math.max(0, firstMinSize) / minSum))
+        }
+        return Math.max(0, firstMinSize)
+    }
+
+    function _effectiveSecondMin() {
+        var total = _totalExtent()
+        var handleSize = 5
+        var usable = total - handleSize
+        var minSum = Math.max(0, firstMinSize) + Math.max(0, secondMinSize)
+        if (total > handleSize && usable < minSum && minSum > 0) {
+            return Math.max(0, usable * (Math.max(0, secondMinSize) / minSum))
+        }
+        return Math.max(0, secondMinSize)
+    }
+
     function _applyRatio() {
         var total = _totalExtent()
         if (total <= 1 || firstCollapsed || secondCollapsed) return
         var clamped = Math.max(0.05, Math.min(0.95, ratio))
-        var target = total * clamped
         var handleSize = 5
-        if (secondMinSize > 0) target = Math.min(target, Math.max(firstMinSize, total - secondMinSize - handleSize))
-        if (firstMinSize > 0) target = Math.max(firstMinSize, target)
+        var usable = Math.max(1, total - handleSize)
+        var effMinA = _effectiveFirstMin()
+        var effMinB = _effectiveSecondMin()
+        var target = usable * clamped
+        if (effMinB > 0) target = Math.min(target, Math.max(effMinA, usable - effMinB))
+        if (effMinA > 0) target = Math.max(effMinA, target)
         if (firstMaxSize > 0) target = Math.min(firstMaxSize, target)
         _applyingRatio = true
         if (orientation === Qt.Horizontal) {
@@ -68,8 +93,8 @@ SplitView {
         id: paneFirst
         visible: !root.firstCollapsed
         clip: true
-        SplitView.minimumWidth: root.orientation === Qt.Horizontal ? (root.firstCollapsed ? 0 : root.firstMinSize) : 0
-        SplitView.minimumHeight: root.orientation === Qt.Vertical ? (root.firstCollapsed ? 0 : root.firstMinSize) : 0
+        SplitView.minimumWidth: root.orientation === Qt.Horizontal ? (root.firstCollapsed ? 0 : root._effectiveFirstMin()) : 0
+        SplitView.minimumHeight: root.orientation === Qt.Vertical ? (root.firstCollapsed ? 0 : root._effectiveFirstMin()) : 0
         SplitView.maximumWidth: (root.orientation === Qt.Horizontal && root.firstMaxSize > 0) ? root.firstMaxSize : Number.POSITIVE_INFINITY
         SplitView.maximumHeight: (root.orientation === Qt.Vertical && root.firstMaxSize > 0) ? root.firstMaxSize : Number.POSITIVE_INFINITY
         SplitView.preferredWidth: root.orientation === Qt.Horizontal ? Math.max(root.firstMinSize, root.width * root.ratio) : root.width
@@ -103,8 +128,8 @@ SplitView {
         clip: true
         SplitView.fillWidth: root.orientation === Qt.Horizontal
         SplitView.fillHeight: root.orientation === Qt.Vertical
-        SplitView.minimumWidth: root.orientation === Qt.Horizontal ? (root.secondCollapsed ? 0 : root.secondMinSize) : 0
-        SplitView.minimumHeight: root.orientation === Qt.Vertical ? (root.secondCollapsed ? 0 : root.secondMinSize) : 0
+        SplitView.minimumWidth: root.orientation === Qt.Horizontal ? (root.secondCollapsed ? 0 : root._effectiveSecondMin()) : 0
+        SplitView.minimumHeight: root.orientation === Qt.Vertical ? (root.secondCollapsed ? 0 : root._effectiveSecondMin()) : 0
         SplitView.maximumWidth: (root.orientation === Qt.Horizontal && root.secondMaxSize > 0) ? root.secondMaxSize : Number.POSITIVE_INFINITY
         SplitView.maximumHeight: (root.orientation === Qt.Vertical && root.secondMaxSize > 0) ? root.secondMaxSize : Number.POSITIVE_INFINITY
     }

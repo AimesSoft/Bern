@@ -1078,6 +1078,7 @@ fun BernAccordion(
 @Composable
 fun BernFlow(gap: Dp, align: Alignment.Horizontal = Alignment.Start, content: @Composable FlowRowScope.() -> Unit) {
     FlowRow(
+        modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(gap, align),
         verticalArrangement = Arrangement.spacedBy(gap),
         itemVerticalAlignment = Alignment.CenterVertically,

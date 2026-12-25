@@ -3440,3 +3440,23 @@ fn gpui_window_set_dynamic_color_generates_binding_and_starts_watcher() {
         );
     }
 }
+
+#[test]
+fn flow_fills_width_and_split_pane_scales_min_bounds_in_narrow_containers() {
+    let root = workspace();
+    let rust_gen =
+        std::fs::read_to_string(root.join("crates/bern-backend-gpui/src/rust.rs")).unwrap();
+    assert!(
+        rust_gen.contains("\"Flow\" => Greed {\n                width: true,\n                height: false,\n            }"),
+        "GPUI Flow must carry horizontal width greed so enclosing Columns stretch to available width"
+    );
+    let extra_rs = std::fs::read_to_string(root.join("crates/bern-gpui/src/extra.rs")).unwrap();
+    assert!(
+        extra_rs.contains("clamp_ratio(crate::value::as_f64(&c.read(f)), measured_usable)"),
+        "GPUI SplitPane must clamp ratio against measured usable extent"
+    );
+    assert!(
+        extra_rs.contains("eff_min_first") && extra_rs.contains("eff_min_second"),
+        "GPUI SplitPane must scale pane min bounds proportionally when narrower than min_first + min_second"
+    );
+}
