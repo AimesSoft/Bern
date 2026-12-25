@@ -106,6 +106,13 @@
   grid-template-columns: minmax(0, 100%);
 }
 
+/* Any width-filling stack (including fixed-height strips containing a horizontal
+   ScrollView or Spacer row) must bind its column track to 100% of its box so
+   overflowing content scrolls or truncates instead of widening an implicit auto track. */
+:is(.bern-vstack, .bern-hstack, .bern-detail-body, .bern-detail-footer, .bern-nav-page, .bern-tabpanels, .bern-keepalive-slot, .bern-adaptive, .bern-window-content, .bern-modal-content, .bern-layers, .bern-query, .bern-query-content, .bern-drop, .bern-gesture, .bern-refreshable, .bern-refreshable-body, .bern-inspector, .bern-popover-panel, .bern-popover-body, .bern-search-results, .bern-split-first, .bern-split-second) > .bern-layers:is(.bern-fill-width, .bern-layout-width):not(.bern-sized-width) {
+  grid-template-columns: minmax(0, 100%);
+}
+
 /* A stack with a backdrop (a drawing without a size) fills across the
    column or grid cell it stands in, as a block does, and keeps the height
    its other layers give. */

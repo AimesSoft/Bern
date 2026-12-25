@@ -590,22 +590,27 @@ void BernBoxItem::LayoutGrid() {
 void BernBoxItem::LayoutFlow() {
     double availW = std::max(0.0, (width() > 0.0 ? width() : 400.0) - padLeft - padRight);
     double x = 0.0, y = 0.0, lineH = 0.0;
-    struct RowItem { QQuickItem* item; double w; double h; };
+    struct RowItem { QQuickItem* item; double w; double h; bool spacer; };
     std::vector<RowItem> line;
 
     auto flushLine = [&] {
         if (line.empty()) return;
         double used = 0.0;
+        int spacers = 0;
         for (size_t i = 0; i < line.size(); ++i) {
             if (i > 0) used += gap;
             used += line[i].w;
+            if (line[i].spacer) ++spacers;
         }
-        double startX = padLeft + std::max(0.0, (availW - used) * static_cast<double>(flowAlign));
+        double share = spacers > 0 ? (std::max(0.0, availW - used) / static_cast<double>(spacers)) : 0.0;
+        double startX = padLeft + (spacers == 0 ? std::max(0.0, (availW - used) * static_cast<double>(flowAlign)) : 0.0);
         double cur = startX;
         for (auto const& it : line) {
-            double offY = (lineH - it.h) * 0.5;
-            SetGeomEpsilon(it.item, cur, padTop + y + offY, it.w, it.h);
-            cur += it.w + gap;
+            double w = it.spacer ? share : it.w;
+            double h = it.spacer ? lineH : it.h;
+            double offY = (lineH - h) * 0.5;
+            SetGeomEpsilon(it.item, cur, padTop + y + offY, w, h);
+            cur += w + gap;
         }
         y += lineH + gap;
         line.clear();
@@ -615,12 +620,13 @@ void BernBoxItem::LayoutFlow() {
 
     for (auto const& ch : orderedChildren) {
         if (!ch || !ch->isVisible()) continue;
-        double cw = DesiredWidth(ch);
-        double chh = DesiredHeight(ch);
+        bool spacer = IsSpacerItem(ch);
+        double cw = spacer ? 0.0 : DesiredWidth(ch);
+        double chh = spacer ? 0.0 : DesiredHeight(ch);
         if (!line.empty() && x + cw > availW) {
             flushLine();
         }
-        line.push_back(RowItem{ch.data(), cw, chh});
+        line.push_back(RowItem{ch.data(), cw, chh, spacer});
         x += cw + gap;
         lineH = std::max(lineH, chh);
     }

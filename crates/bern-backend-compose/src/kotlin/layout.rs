@@ -125,7 +125,8 @@ impl Generator<'_> {
             return true;
         }
         match element.kind.as_str() {
-            "TextInput" | "Search" | "ScrollView" | "Table" | "ShortcutInput" | "SplitPane" => true,
+            "TextInput" | "Search" | "ScrollView" | "Table" | "ShortcutInput" | "SplitPane"
+            | "Flow" | "Grid" => true,
             "Slider" => element.keyword("axis") != Some("vertical"),
             "Picker" => element.keyword("style") == Some("segmented"),
             "Rail" => element.keyword("axis") != Some("vertical"),

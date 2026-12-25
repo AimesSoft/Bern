@@ -1716,18 +1716,41 @@ pub(crate) fn default_split_pane(
         let mut hi = 0.95_f64;
         let min_a = f64::from(props.min_first.max(0.0));
         let min_b = f64::from(props.min_second.max(0.0));
-        if total > min_a + min_b && total > 0.0 {
-            lo = (min_a / total).clamp(0.05, 0.90);
-            hi = (1.0 - min_b / total).clamp(0.05, 0.95).max(lo);
+        let min_sum = min_a + min_b;
+        if total > 0.0 {
+            if total > min_sum {
+                lo = (min_a / total).clamp(0.05, 0.90);
+                hi = (1.0 - min_b / total).clamp(0.05, 0.95).max(lo);
+            } else if min_sum > 0.0 {
+                let share = (min_a / min_sum).clamp(0.05, 0.95);
+                lo = share;
+                hi = share;
+            }
         }
         r = r.clamp(lo, hi);
         r
     };
+    let measured_usable = SPLIT_BOUNDS
+        .with(|m| {
+            m.borrow().get(&store_key).map(|b| {
+                let total = if props.vertical {
+                    f64::from(b.size.height)
+                } else {
+                    f64::from(b.size.width)
+                };
+                if total > 1.0 {
+                    (total - 8.0).max(1.0)
+                } else {
+                    0.0
+                }
+            })
+        })
+        .unwrap_or(0.0);
     let current = match props.ratio {
-        Some(f) => clamp_ratio(crate::value::as_f64(&c.read(f)), 0.0),
+        Some(f) => clamp_ratio(crate::value::as_f64(&c.read(f)), measured_usable),
         None => clamp_ratio(
             SPLIT_RATIO.with(|m| m.borrow().get(&store_key).copied().unwrap_or(0.5)),
-            0.0,
+            measured_usable,
         ),
     };
     let write_ratio: Rc<dyn Fn(f64)> = {
@@ -1795,10 +1818,14 @@ pub(crate) fn default_split_pane(
         }) - 4.0;
         let min_a = f64::from(min_first.max(0.0));
         let min_b = f64::from(min_second.max(0.0));
-        let (lo, hi) = if usable > min_a + min_b {
+        let min_sum = min_a + min_b;
+        let (lo, hi) = if usable > min_sum {
             let lo = (min_a / usable).clamp(0.05, 0.90);
             let hi = (1.0 - min_b / usable).clamp(0.05, 0.95).max(lo);
             (lo, hi)
+        } else if min_sum > 0.0 {
+            let share = (min_a / min_sum).clamp(0.05, 0.95);
+            (share, share)
         } else {
             (0.05, 0.95)
         };
@@ -1832,6 +1859,19 @@ pub(crate) fn default_split_pane(
 
     let ratio_a = (current as f32).clamp(0.05, 0.95);
     let ratio_b = 1.0 - ratio_a;
+    let raw_min_a = props.min_first.max(0.0);
+    let raw_min_b = props.min_second.max(0.0);
+    let raw_min_sum = raw_min_a + raw_min_b;
+    let (eff_min_first, eff_min_second) =
+        if measured_usable > 0.0 && (measured_usable as f32) < raw_min_sum && raw_min_sum > 0.0 {
+            let u = measured_usable as f32;
+            (
+                (u * (raw_min_a / raw_min_sum)).max(0.0),
+                (u * (raw_min_b / raw_min_sum)).max(0.0),
+            )
+        } else {
+            (raw_min_a, raw_min_b)
+        };
 
     let mut pane_a = div()
         .flex()
@@ -1840,14 +1880,10 @@ pub(crate) fn default_split_pane(
         .flex_shrink(1.0)
         .overflow_hidden()
         .when(vertical, |el| {
-            el.w_full()
-                .min_w(px(0.0))
-                .min_h(px(props.min_first.max(0.0)))
+            el.w_full().min_w(px(0.0)).min_h(px(eff_min_first))
         })
         .when(!vertical, |el| {
-            el.h_full()
-                .min_h(px(0.0))
-                .min_w(px(props.min_first.max(0.0)))
+            el.h_full().min_h(px(0.0)).min_w(px(eff_min_first))
         })
         .child(first);
     pane_a.style().flex_grow = Some(ratio_a);
@@ -1859,14 +1895,10 @@ pub(crate) fn default_split_pane(
         .flex_shrink(1.0)
         .overflow_hidden()
         .when(vertical, |el| {
-            el.w_full()
-                .min_w(px(0.0))
-                .min_h(px(props.min_second.max(0.0)))
+            el.w_full().min_w(px(0.0)).min_h(px(eff_min_second))
         })
         .when(!vertical, |el| {
-            el.h_full()
-                .min_h(px(0.0))
-                .min_w(px(props.min_second.max(0.0)))
+            el.h_full().min_h(px(0.0)).min_w(px(eff_min_second))
         })
         .child(second);
     pane_b.style().flex_grow = Some(ratio_b);
@@ -1883,9 +1915,28 @@ pub(crate) fn default_split_pane(
         .child(
             canvas(
                 move |b, _, _| {
-                    SPLIT_BOUNDS.with(|m| {
-                        m.borrow_mut().insert(key_measure.clone(), b);
+                    let changed = SPLIT_BOUNDS.with(|m| {
+                        let prev = m.borrow_mut().insert(key_measure.clone(), b);
+                        match prev {
+                            Some(old) => {
+                                let old_len = if vertical {
+                                    f32::from(old.size.height)
+                                } else {
+                                    f32::from(old.size.width)
+                                };
+                                let new_len = if vertical {
+                                    f32::from(b.size.height)
+                                } else {
+                                    f32::from(b.size.width)
+                                };
+                                (new_len - old_len).abs() > 0.5
+                            }
+                            None => true,
+                        }
                     });
+                    if changed {
+                        crate::host::redraw();
+                    }
                 },
                 |_, _, _, _| {},
             )

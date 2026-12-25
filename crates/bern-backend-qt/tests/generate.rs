@@ -905,3 +905,19 @@ fn qt_window_set_dynamic_color_generates_runtime_toggle_without_highlight_leak()
         "ResolveRole must mark selection accent explicit when dynamic_color is disabled"
     );
 }
+
+#[test]
+fn qt_flow_spacer_and_narrow_split_pane_bounds_stay_proportional() {
+    let layout_cpp = include_str!("../templates/cpp/bern_qt_layout.cpp");
+    assert!(
+        layout_cpp.contains("bool spacer = IsSpacerItem(ch);")
+            && layout_cpp.contains("double share = spacers > 0"),
+        "Qt LayoutFlow must give Spacer zero line-break width and share remaining line width"
+    );
+    let split_qml = include_str!("../templates/qml/Bern/BernSplitPane.qml");
+    assert!(
+        split_qml.contains("function _effectiveFirstMin()")
+            && split_qml.contains("function _effectiveSecondMin()"),
+        "Qt BernSplitPane must scale minimum pane sizes proportionally when total < firstMinSize + secondMinSize"
+    );
+}

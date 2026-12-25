@@ -14655,6 +14655,10 @@ struct BernSplitPane<First: View, Second: View>: View {
 
     private func effectiveRatio(total: CGFloat) -> CGFloat {
         let usable = max(1, total - 8)
+        let minSum = minFirst + minSecond
+        if usable <= minSum, minSum > 0 {
+            return min(max(minFirst / minSum, 0.05), 0.95)
+        }
         let lo = min(0.9, max(0.05, minFirst / usable))
         let hi = max(lo, min(0.95, 1.0 - (minSecond / usable)))
         return min(max(CGFloat(currentRatio), lo), hi)
@@ -14726,9 +14730,14 @@ struct BernSplitPane<First: View, Second: View>: View {
                     let base = dragStartRatio ?? Double(effectiveRatio(total: total))
                     let delta = vertical ? value.translation.height : value.translation.width
                     let raw = base + Double(delta / usable)
-                    let lo = Double(min(0.9, max(0.05, minFirst / usable)))
-                    let hi = Double(max(CGFloat(lo), min(0.95, 1.0 - (minSecond / usable))))
-                    writeRatio(min(max(raw, lo), hi))
+                    let minSum = minFirst + minSecond
+                    if usable <= minSum, minSum > 0 {
+                        writeRatio(Double(min(max(minFirst / minSum, 0.05), 0.95)))
+                    } else {
+                        let lo = Double(min(0.9, max(0.05, minFirst / usable)))
+                        let hi = Double(max(CGFloat(lo), min(0.95, 1.0 - (minSecond / usable))))
+                        writeRatio(min(max(raw, lo), hi))
+                    }
                 }
                 .onEnded { _ in
                     dragStartRatio = nil
