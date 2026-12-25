@@ -187,6 +187,14 @@ impl Generator<'_> {
                 seed.red, seed.green, seed.blue
             ));
         }
+        out.line(format!(
+            "c.dynamicColor = {};",
+            if app.theme.dynamic_color {
+                "true"
+            } else {
+                "false"
+            }
+        ));
         out.line("return c;");
         out.close("}");
         out.line("");

@@ -2352,6 +2352,9 @@ public:
 
 int Run(int argc, char** argv, AppDef appDef) {
     QApplication qapp(argc, argv);
+    // The KDE platform theme rewrites QQuickStyle during QApplication
+    // construction; re-apply the selected style before the QML engine loads.
+    ConfigureQuickControlsStyle();
     qapp.setStyle(new BernNoAutoMnemonicStyle(qapp.style()));
     qapp.setQuitOnLastWindowClosed(!appDef.statusItem.has_value());
 

@@ -779,3 +779,84 @@ ui = "qt"
     assert!(controls.contains("Qt::WindowFullScreen"), "{controls}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn qt_runtime_palette_wires_fusion_style_slider_accent_and_partial_role_fallback() {
+    let (_, compiled) = compile_example("hello");
+    let ui_without_palette = Generator::new(&compiled.app).ui_unit();
+    assert!(
+        ui_without_palette.contains("bool HasRuntimePalette() { return false; }"),
+        "{ui_without_palette}"
+    );
+
+    let mut with_palette = compiled.app.clone();
+    with_palette.windows.palette = Some(bern_ir::Expr {
+        kind: bern_ir::ExprKind::Literal {
+            value: bern_protocol::Value::Text(
+                r##"{"accent":{"light":"#006A60","dark":"#4FDAC8"}}"##.into(),
+            ),
+        },
+        ty: bern_protocol::Type::Text,
+    });
+    let ui_with_palette = Generator::new(&with_palette).ui_unit();
+    assert!(
+        ui_with_palette.contains("bool HasRuntimePalette() { return true; }"),
+        "{ui_with_palette}"
+    );
+    let sharded = Generator::new(&with_palette).ui_sharded();
+    let sharded_main = sharded
+        .iter()
+        .find(|(name, _)| name == "app_ui.cpp")
+        .map(|(_, content)| content.as_str())
+        .unwrap();
+    assert!(
+        sharded_main.contains("bool HasRuntimePalette() { return true; }"),
+        "{sharded_main}"
+    );
+
+    let main_cpp = include_str!("../templates/cpp/bern_main.cpp");
+    assert!(
+        main_cpp.contains("if (bern::qt::HasRuntimePalette())"),
+        "{main_cpp}"
+    );
+    assert!(
+        main_cpp.contains("QQuickStyle::setStyle(QStringLiteral(\"Fusion\"))"),
+        "{main_cpp}"
+    );
+
+    let slider_qml = include_str!("../templates/qml/Bern/BernSlider.qml");
+    assert!(
+        slider_qml.contains("property bool hasAccentColor: false"),
+        "{slider_qml}"
+    );
+    assert!(
+        slider_qml.contains("property color accentColor: \"transparent\""),
+        "{slider_qml}"
+    );
+    assert!(
+        slider_qml.contains("palette.highlight = accentColor"),
+        "{slider_qml}"
+    );
+
+    let core_cpp = include_str!("../templates/cpp/bern_qt_core.cpp");
+    assert!(
+        core_cpp.contains("bool HasParsedRuntimePalette(Win const* win)"),
+        "{core_cpp}"
+    );
+    assert!(
+        core_cpp.contains("bool useSysPalette = qApp && (sysPalDark == dark);"),
+        "{core_cpp}"
+    );
+    assert!(
+        core_cpp.contains(
+            "if (useSysPalette && !hasExplicitAccent) return pal.color(QPalette::Highlight);"
+        ),
+        "{core_cpp}"
+    );
+    assert!(
+        core_cpp.contains(
+            "if (useSysPalette && !hasExplicitAccent) return pal.color(QPalette::HighlightedText);"
+        ),
+        "{core_cpp}"
+    );
+}

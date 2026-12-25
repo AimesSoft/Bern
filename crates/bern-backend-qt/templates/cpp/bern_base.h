@@ -599,6 +599,8 @@ struct Catalog {
     std::optional<double> mediumBelow;
     std::optional<double> expandedBelow;
     std::optional<std::array<uint8_t, 3>> brandSeed;
+    /// `[theme].dynamic_color`: follow the system accent/colors.
+    bool dynamicColor = false;
     /// Extensions of each file kind `files:` names, such as `video`.
     std::vector<std::pair<std::string, std::vector<std::string>>> fileKinds;
     /// The kinds of `[[app.opens]]`: what no drop area takes goes to the engine.
