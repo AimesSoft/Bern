@@ -883,6 +883,7 @@ fn close_dialog_overlay(
     win: &Rc<Win>,
     pending: &PendingClose,
 ) -> gpui::AnyElement {
+    crate::controls::mark_modal_open();
     let win_rc = Rc::clone(win);
     let confirmation = pending.id.clone();
     let decide: crate::kit::CloseDecisionFn = Rc::new(move |decision, window, cx| {
@@ -991,6 +992,9 @@ pub(crate) fn default_close_dialog_overlay(
 
     div()
         .id("bern-close-backdrop")
+        // Modal backdrop must block hit-testing beneath it so hover, scroll,
+        // and custom cursors do not leak through to the window content.
+        .occlude()
         .absolute()
         .inset_0()
         .flex()
@@ -2861,5 +2865,661 @@ mod gpui_close_target_tests {
         });
 
         assert_eq!(closed_count.get(), 1);
+    }
+}
+
+#[cfg(all(test, feature = "test-support"))]
+mod modal_occlusion_tests {
+    use super::*;
+    use gpui::{
+        Bounds, Context, HitboxBehavior, InputEvent as _, InteractiveElement, IntoElement,
+        Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement,
+        Pixels, Point, Render, ScrollDelta, ScrollEvent, StatefulInteractiveElement, Styled,
+        TestAppContext, Window, canvas, div, point, px, size,
+    };
+    use std::cell::Cell;
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum OverlayKind {
+        None,
+        CloseDialog,
+        Modal,
+        Alert,
+        BottomSheet,
+    }
+
+    struct OcclusionState {
+        overlay: Cell<OverlayKind>,
+        underlying_hover_enter: Cell<usize>,
+        underlying_scroll: Cell<usize>,
+        underlying_left_down: Cell<usize>,
+        underlying_right_down: Cell<usize>,
+        dialog_decision: Cell<Option<u32>>,
+        inner_button_clicks: Cell<usize>,
+        dismiss_count: Cell<usize>,
+        inner_button_bounds: Cell<Option<Bounds<Pixels>>>,
+    }
+
+    impl OcclusionState {
+        fn new() -> Rc<Self> {
+            Rc::new(Self {
+                overlay: Cell::new(OverlayKind::None),
+                underlying_hover_enter: Cell::new(0),
+                underlying_scroll: Cell::new(0),
+                underlying_left_down: Cell::new(0),
+                underlying_right_down: Cell::new(0),
+                dialog_decision: Cell::new(None),
+                inner_button_clicks: Cell::new(0),
+                dismiss_count: Cell::new(0),
+                inner_button_bounds: Cell::new(None),
+            })
+        }
+
+        fn reset_counters(&self) {
+            self.underlying_hover_enter.set(0);
+            self.underlying_scroll.set(0);
+            self.underlying_left_down.set(0);
+            self.underlying_right_down.set(0);
+            self.dialog_decision.set(None);
+            self.inner_button_clicks.set(0);
+            self.dismiss_count.set(0);
+            self.inner_button_bounds.set(None);
+        }
+    }
+
+    struct ModalOcclusionHarness {
+        win: Rc<Win>,
+        state: Rc<OcclusionState>,
+    }
+
+    impl Render for ModalOcclusionHarness {
+        fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let viewport = window.viewport_size();
+            self.win.width.set(f32::from(viewport.width));
+            self.win.height.set(f32::from(viewport.height));
+            crate::controls::clear_shortcuts();
+
+            let ctx = Ctx::root(
+                theme::of(false, None),
+                (None, None),
+                Rc::clone(&self.win),
+                "main",
+                None,
+            );
+
+            let s_hover = Rc::clone(&self.state);
+            let s_scroll = Rc::clone(&self.state);
+            let s_left = Rc::clone(&self.state);
+            let s_right = Rc::clone(&self.state);
+
+            let hidden_cursor_layer = canvas(
+                |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+                |_, hitbox, window, _| window.set_cursor_hidden(&hitbox),
+            )
+            .absolute()
+            .inset_0();
+
+            let underlying = div()
+                .id("underlying-content")
+                .relative()
+                .size_full()
+                .child(hidden_cursor_layer)
+                .on_hover(move |hovered, _, _| {
+                    if *hovered {
+                        s_hover
+                            .underlying_hover_enter
+                            .set(s_hover.underlying_hover_enter.get() + 1);
+                    }
+                })
+                .on_scroll(move |_, _, _| {
+                    s_scroll
+                        .underlying_scroll
+                        .set(s_scroll.underlying_scroll.get() + 1);
+                })
+                .on_mouse_down(MouseButton::Left, move |_, _, _| {
+                    s_left
+                        .underlying_left_down
+                        .set(s_left.underlying_left_down.get() + 1);
+                })
+                .on_mouse_down(MouseButton::Right, move |_, _, _| {
+                    s_right
+                        .underlying_right_down
+                        .set(s_right.underlying_right_down.get() + 1);
+                });
+
+            let overlay_el = match self.state.overlay.get() {
+                OverlayKind::None => None,
+                OverlayKind::CloseDialog => {
+                    crate::controls::mark_modal_open();
+                    let s_dec = Rc::clone(&self.state);
+                    Some(default_close_dialog_overlay(
+                        &ctx,
+                        "Unsaved changes".into(),
+                        false,
+                        Rc::new(move |decision, _, _| {
+                            s_dec.dialog_decision.set(Some(decision));
+                        }),
+                    ))
+                }
+                OverlayKind::Modal => {
+                    let s_btn = Rc::clone(&self.state);
+                    let s_bounds = Rc::clone(&self.state);
+                    let s_dismiss = Rc::clone(&self.state);
+                    let button = div()
+                        .id("modal-inner-button")
+                        .relative()
+                        .w(px(160.0))
+                        .h(px(40.0))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            s_btn
+                                .inner_button_clicks
+                                .set(s_btn.inner_button_clicks.get() + 1);
+                        })
+                        .child(
+                            canvas(
+                                move |bounds, _, _| s_bounds.inner_button_bounds.set(Some(bounds)),
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .inset_0(),
+                        )
+                        .into_any_element();
+                    Some(crate::overlay::modal(
+                        &ctx,
+                        crate::overlay::ModalProps {
+                            width: Some(360.0),
+                            height: Some(200.0),
+                            dismiss: Some(crate::ctx::act(move |_: &Ctx| {
+                                s_dismiss
+                                    .dismiss_count
+                                    .set(s_dismiss.dismiss_count.get() + 1);
+                            })),
+                            ..crate::overlay::ModalProps::default()
+                        },
+                        vec![button],
+                    ))
+                }
+                OverlayKind::Alert => {
+                    let s_btn = Rc::clone(&self.state);
+                    let s_dismiss = Rc::clone(&self.state);
+                    Some(crate::extra::alert(
+                        &ctx,
+                        "Confirm".into(),
+                        Some("Proceed with action?".into()),
+                        vec![crate::extra::AlertActionSpec {
+                            id: "alert-ok",
+                            label: "OK".into(),
+                            role: "normal",
+                            enabled: true,
+                            action: Some(crate::ctx::act(move |_: &Ctx| {
+                                s_btn
+                                    .inner_button_clicks
+                                    .set(s_btn.inner_button_clicks.get() + 1);
+                            })),
+                        }],
+                        Some(crate::ctx::act(move |_: &Ctx| {
+                            s_dismiss
+                                .dismiss_count
+                                .set(s_dismiss.dismiss_count.get() + 1);
+                        })),
+                    ))
+                }
+                OverlayKind::BottomSheet => {
+                    let s_btn = Rc::clone(&self.state);
+                    let s_bounds = Rc::clone(&self.state);
+                    let s_dismiss = Rc::clone(&self.state);
+                    let button = div()
+                        .id("sheet-inner-button")
+                        .relative()
+                        .w(px(180.0))
+                        .h(px(40.0))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            s_btn
+                                .inner_button_clicks
+                                .set(s_btn.inner_button_clicks.get() + 1);
+                        })
+                        .child(
+                            canvas(
+                                move |bounds, _, _| s_bounds.inner_button_bounds.set(Some(bounds)),
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .inset_0(),
+                        )
+                        .into_any_element();
+                    Some(crate::extra::bottom_sheet(
+                        &ctx,
+                        crate::extra::BottomSheetProps {
+                            detents: "medium",
+                            drag_indicator: true,
+                        },
+                        vec![button],
+                        Some(crate::ctx::act(move |_: &Ctx| {
+                            s_dismiss
+                                .dismiss_count
+                                .set(s_dismiss.dismiss_count.get() + 1);
+                        })),
+                    ))
+                }
+            };
+
+            div()
+                .relative()
+                .size_full()
+                .child(underlying)
+                .children(overlay_el)
+        }
+    }
+
+    fn open_harness(cx: &mut TestAppContext) -> (AnyWindowHandle, Rc<Win>, Rc<OcclusionState>) {
+        crate::host::install_test_host(Vec::new());
+        crate::text::install(crate::host::TEST_STRINGS, &["en", "ja"], "en");
+        let win = Win::new(0, 1, Rc::from("main#1"), Vec::new(), (800.0, 600.0), None);
+        let state = OcclusionState::new();
+        let window = cx.open_window(size(px(800.0), px(600.0)), {
+            let win = Rc::clone(&win);
+            let state = Rc::clone(&state);
+            move |_, _| ModalOcclusionHarness { win, state }
+        });
+        let handle = AnyWindowHandle::from(window);
+        cx.simulate_window_active_status_change(handle, true);
+        cx.simulate_window_hover_status_change(handle, true);
+        (handle, win, state)
+    }
+
+    fn redraw(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+        cx.update_window(handle, |_, window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+
+    fn dispatch_move(cx: &mut TestAppContext, handle: AnyWindowHandle, pos: Point<Pixels>) {
+        cx.update_window(handle, |_, window, cx| {
+            window.dispatch_event(
+                MouseMoveEvent {
+                    position: pos,
+                    pressed_button: None,
+                    modifiers: Modifiers::default(),
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.refresh();
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+
+    fn dispatch_scroll(cx: &mut TestAppContext, handle: AnyWindowHandle, pos: Point<Pixels>) {
+        cx.update_window(handle, |_, window, cx| {
+            window.dispatch_event(
+                ScrollEvent {
+                    position: pos,
+                    delta: ScrollDelta::Lines(point(0.0, -3.0)),
+                    ..ScrollEvent::default()
+                }
+                .to_platform_input(),
+                cx,
+            );
+        })
+        .unwrap();
+    }
+
+    fn dispatch_click(
+        cx: &mut TestAppContext,
+        handle: AnyWindowHandle,
+        pos: Point<Pixels>,
+        button: MouseButton,
+    ) {
+        cx.update_window(handle, |_, window, cx| {
+            window.dispatch_event(
+                MouseDownEvent {
+                    button,
+                    position: pos,
+                    modifiers: Modifiers::default(),
+                    click_count: 1,
+                    first_mouse: false,
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.dispatch_event(
+                MouseUpEvent {
+                    button,
+                    position: pos,
+                    modifiers: Modifiers::default(),
+                    click_count: 1,
+                }
+                .to_platform_input(),
+                cx,
+            );
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+
+    fn assert_scrim_blocks_underlying(
+        cx: &mut TestAppContext,
+        handle: AnyWindowHandle,
+        state: &OcclusionState,
+        scrim_pos: Point<Pixels>,
+        label: &str,
+    ) {
+        // Move over scrim blank space: underlying hidden cursor and hover must be blocked.
+        dispatch_move(cx, handle, scrim_pos);
+        cx.update(|cx| {
+            assert!(
+                cx.is_cursor_visible(),
+                "{label}: scrim must block underlying cursor_hidden"
+            );
+        });
+        assert_eq!(
+            state.underlying_hover_enter.get(),
+            0,
+            "{label}: scrim must block underlying on_hover"
+        );
+
+        // Scroll over scrim blank space must not leak to underlying content.
+        dispatch_scroll(cx, handle, scrim_pos);
+        assert_eq!(
+            state.underlying_scroll.get(),
+            0,
+            "{label}: scrim must block underlying on_scroll_wheel"
+        );
+
+        // Right-click over scrim blank space must not leak to underlying content.
+        dispatch_click(cx, handle, scrim_pos, MouseButton::Right);
+        assert_eq!(
+            state.underlying_right_down.get(),
+            0,
+            "{label}: scrim must block underlying right mouse_down"
+        );
+    }
+
+    #[gpui::test]
+    fn close_dialog_backdrop_occludes_underlying_and_fires_dialog_button(cx: &mut TestAppContext) {
+        let (handle, _win, state) = open_harness(cx);
+        let scrim_pos = point(px(20.0), px(20.0));
+
+        // Baseline: without overlay, underlying cursor_hidden and hover are active.
+        redraw(cx, handle);
+        dispatch_move(cx, handle, scrim_pos);
+        cx.update(|cx| {
+            assert!(
+                !cx.is_cursor_visible(),
+                "baseline: underlying canvas should hide cursor without overlay"
+            );
+        });
+        assert!(state.underlying_hover_enter.get() > 0);
+
+        // Show close confirmation dialog and verify scrim blocks all underlying interactions.
+        state.overlay.set(OverlayKind::CloseDialog);
+        state.reset_counters();
+        redraw(cx, handle);
+        assert!(crate::controls::is_modal_open());
+
+        assert_scrim_blocks_underlying(cx, handle, &state, scrim_pos, "CloseDialog");
+
+        // Left-click on scrim blank space must not leak to underlying content.
+        dispatch_click(cx, handle, scrim_pos, MouseButton::Left);
+        assert_eq!(
+            state.underlying_left_down.get(),
+            0,
+            "CloseDialog: scrim must block underlying left mouse_down"
+        );
+        assert_eq!(state.dialog_decision.get(), None);
+
+        // Click inside the dialog's rightmost button (bern-close-discard) inside the
+        // centered 380px card in the 800x600 viewport.
+        let mut fired = false;
+        for y in (310..=360).step_by(8) {
+            for x in [540, 520, 500] {
+                dispatch_click(
+                    cx,
+                    handle,
+                    point(px(x as f32), px(y as f32)),
+                    MouseButton::Left,
+                );
+                if state.dialog_decision.get().is_some() {
+                    fired = true;
+                    break;
+                }
+            }
+            if fired {
+                break;
+            }
+        }
+        assert_eq!(
+            state.dialog_decision.get(),
+            Some(1),
+            "CloseDialog: clicking inner discard button must invoke decision callback"
+        );
+        assert_eq!(
+            state.underlying_left_down.get(),
+            0,
+            "CloseDialog: clicking dialog button must not pass through to underlying content"
+        );
+
+        crate::controls::clear_shortcuts();
+    }
+
+    #[gpui::test]
+    fn modal_alert_and_bottom_sheet_scrims_occlude_and_dismiss(cx: &mut TestAppContext) {
+        let (handle, _win, state) = open_harness(cx);
+        let scrim_pos = point(px(20.0), px(20.0));
+
+        // 1. Modal
+        state.overlay.set(OverlayKind::Modal);
+        state.reset_counters();
+        redraw(cx, handle);
+        assert!(crate::controls::is_modal_open());
+
+        let modal_btn_center = state
+            .inner_button_bounds
+            .get()
+            .expect("Modal inner button should be laid out")
+            .center();
+        dispatch_click(cx, handle, modal_btn_center, MouseButton::Left);
+        assert_eq!(
+            state.inner_button_clicks.get(),
+            1,
+            "Modal: inner button click must fire"
+        );
+        assert_eq!(
+            state.dismiss_count.get(),
+            0,
+            "Modal: clicking inner button must not dismiss"
+        );
+        assert_eq!(state.underlying_left_down.get(), 0);
+
+        assert_scrim_blocks_underlying(cx, handle, &state, scrim_pos, "Modal");
+        state.dismiss_count.set(0);
+
+        dispatch_click(cx, handle, scrim_pos, MouseButton::Left);
+        assert_eq!(
+            state.dismiss_count.get(),
+            1,
+            "Modal: clicking scrim blank space must trigger dismiss"
+        );
+        assert_eq!(
+            state.underlying_left_down.get(),
+            0,
+            "Modal: scrim dismiss click must not pass through to underlying content"
+        );
+
+        // 2. Alert
+        state.overlay.set(OverlayKind::Alert);
+        state.reset_counters();
+        redraw(cx, handle);
+        assert!(crate::controls::is_modal_open());
+        assert_scrim_blocks_underlying(cx, handle, &state, scrim_pos, "Alert");
+
+        let mut alert_clicked = false;
+        for y in (310..=365).step_by(8) {
+            for x in [550, 535, 515] {
+                dispatch_click(
+                    cx,
+                    handle,
+                    point(px(x as f32), px(y as f32)),
+                    MouseButton::Left,
+                );
+                if state.inner_button_clicks.get() > 0 {
+                    alert_clicked = true;
+                    break;
+                }
+            }
+            if alert_clicked {
+                break;
+            }
+        }
+        assert_eq!(
+            state.inner_button_clicks.get(),
+            1,
+            "Alert: clicking inner action button must fire"
+        );
+        assert_eq!(
+            state.dismiss_count.get(),
+            0,
+            "Alert: clicking inside alert card must not dismiss"
+        );
+        assert_eq!(state.underlying_left_down.get(), 0);
+
+        dispatch_click(cx, handle, scrim_pos, MouseButton::Left);
+        assert_eq!(
+            state.dismiss_count.get(),
+            1,
+            "Alert: clicking scrim blank space must trigger dismiss"
+        );
+        assert_eq!(
+            state.underlying_left_down.get(),
+            0,
+            "Alert: scrim dismiss click must not pass through to underlying content"
+        );
+
+        // 3. BottomSheet
+        state.overlay.set(OverlayKind::BottomSheet);
+        state.reset_counters();
+        redraw(cx, handle);
+        assert!(
+            crate::controls::is_modal_open(),
+            "BottomSheet must mark modal open"
+        );
+        assert_scrim_blocks_underlying(cx, handle, &state, scrim_pos, "BottomSheet");
+
+        let sheet_btn_center = state
+            .inner_button_bounds
+            .get()
+            .expect("BottomSheet inner button should be laid out")
+            .center();
+        dispatch_click(cx, handle, sheet_btn_center, MouseButton::Left);
+        assert_eq!(
+            state.inner_button_clicks.get(),
+            1,
+            "BottomSheet: inner button click must fire"
+        );
+        assert_eq!(
+            state.dismiss_count.get(),
+            0,
+            "BottomSheet: clicking inner button must not dismiss"
+        );
+        assert_eq!(state.underlying_left_down.get(), 0);
+
+        dispatch_click(cx, handle, scrim_pos, MouseButton::Left);
+        assert_eq!(
+            state.dismiss_count.get(),
+            1,
+            "BottomSheet: clicking scrim blank space must trigger dismiss"
+        );
+        assert_eq!(
+            state.underlying_left_down.get(),
+            0,
+            "BottomSheet: scrim dismiss click must not pass through to underlying content"
+        );
+
+        crate::controls::clear_shortcuts();
+    }
+
+    #[gpui::test]
+    fn win_idle_stays_false_while_close_dialog_or_modal_is_open(_cx: &mut TestAppContext) {
+        crate::host::install_test_host(Vec::new());
+        crate::text::install(crate::host::TEST_STRINGS, &["en", "ja"], "en");
+        crate::controls::clear_shortcuts();
+        let win = Win::new(
+            0,
+            1,
+            Rc::from("idle-modal#1"),
+            Vec::new(),
+            (800.0, 600.0),
+            Some(0.0),
+        );
+        win.last_input
+            .set(std::time::Instant::now() - std::time::Duration::from_secs(10));
+
+        assert!(
+            win.idle(),
+            "window past idle_after with no modal or pending close should be idle"
+        );
+
+        // Close confirmation dialog pending must suppress idle.
+        *win.pending_close.borrow_mut() = Some(PendingClose {
+            id: "confirm-1".into(),
+            message: "Save changes?".into(),
+            can_save: true,
+            draft_revision: 1,
+        });
+        assert!(
+            !win.idle(),
+            "Win::idle() must return false while pending_close is active"
+        );
+        win.pending_close.borrow_mut().take();
+        assert!(win.idle());
+
+        // Modal / Alert / BottomSheet open must suppress idle.
+        let ctx = Ctx::root(
+            theme::of(false, None),
+            (None, None),
+            Rc::clone(&win),
+            "main",
+            None,
+        );
+
+        let _ = crate::overlay::modal(&ctx, crate::overlay::ModalProps::default(), Vec::new());
+        assert!(
+            !win.idle(),
+            "Win::idle() must return false while Modal is open"
+        );
+        crate::controls::clear_shortcuts();
+        assert!(win.idle());
+
+        let _ = crate::extra::alert(&ctx, "Title".into(), None, Vec::new(), None);
+        assert!(
+            !win.idle(),
+            "Win::idle() must return false while Alert is open"
+        );
+        crate::controls::clear_shortcuts();
+        assert!(win.idle());
+
+        let _ = crate::extra::bottom_sheet(
+            &ctx,
+            crate::extra::BottomSheetProps {
+                detents: "medium",
+                drag_indicator: false,
+            },
+            Vec::new(),
+            None,
+        );
+        assert!(
+            !win.idle(),
+            "Win::idle() must return false while BottomSheet is open"
+        );
+        crate::controls::clear_shortcuts();
+        assert!(win.idle());
     }
 }

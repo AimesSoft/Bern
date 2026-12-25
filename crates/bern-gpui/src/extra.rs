@@ -895,6 +895,7 @@ pub(crate) fn default_alert(
     let c_dismiss = c.clone();
     let mut scrim = div()
         .id("bern-alert-scrim")
+        .occlude()
         .w(px(window_width))
         .h(px(window_height + top))
         .pt(px(top))
@@ -2217,6 +2218,7 @@ pub fn bottom_sheet(
     children: Vec<El>,
     dismiss: Option<Act>,
 ) -> El {
+    crate::controls::mark_modal_open();
     crate::kit::active().bottom_sheet(c, props, children, dismiss)
 }
 
@@ -2251,6 +2253,7 @@ pub(crate) fn default_bottom_sheet(
     let c_dismiss = c.clone();
     let mut scrim = div()
         .id("bern-bottom-sheet-scrim")
+        .occlude()
         .w(px(window_width))
         .h(px(window_height + top))
         .pt(px(top))

@@ -616,6 +616,7 @@ fn palette(
                                 div()
                                     .absolute()
                                     .size_full()
+                                    .when(!closing, |el| el.occlude())
                                     .bg(c.slot("dialog", "open", "scrim"))
                                     .opacity(grown.clamp(0.0, 1.0)),
                             )

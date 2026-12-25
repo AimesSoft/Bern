@@ -790,6 +790,7 @@ pub(crate) fn default_modal(c: &Ctx, props: ModalProps, content: Vec<El>) -> El 
             .position(point(px(inset), px(inset)))
             .child(
                 div()
+                    .occlude()
                     .w(px(window_width))
                     .h(px(window_height + top))
                     .pt(px(top))

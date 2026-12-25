@@ -406,6 +406,7 @@ fn palette_md3e(
                                 div()
                                     .absolute()
                                     .size_full()
+                                    .when(!closing, |el| el.occlude())
                                     .bg(scrim)
                                     .opacity(grown.clamp(0.0, 1.0)),
                             )
