@@ -399,22 +399,16 @@ fn build_accent_css(
             "@define-color bern_palette_{token} {};\n",
             rgb(color)
         ));
+        if role == "accent" {
+            // `effective_accent()` already emitted the contrast-adjusted
+            // `accent_color` and Breeze decoration aliases above.
+            continue;
+        }
         let aliases: &[&str] = match role.as_str() {
             "surface.canvas" => &["window_bg_color"],
             "surface.panel" => &["card_bg_color", "view_bg_color"],
             "surface.raised" => &["popover_bg_color"],
             "surface.host" => &["headerbar_bg_color"],
-            "accent" => &[
-                "accent_bg_color",
-                "accent_color",
-                "theme_selected_bg_color",
-                "theme_selected_bg_color_breeze",
-                "theme_unfocused_selected_bg_color_breeze",
-                "theme_button_decoration_focus_breeze",
-                "theme_button_decoration_hover_breeze",
-                "theme_button_decoration_focus_backdrop_breeze",
-                "theme_button_decoration_hover_backdrop_breeze",
-            ],
             "on_accent" => &[
                 "accent_fg_color",
                 "theme_selected_fg_color",
@@ -1405,6 +1399,63 @@ mod tests {
         );
 
         // Cleanup thread-local test state.
+        CUSTOM_PALETTE.with(|p| p.borrow_mut().clear());
+        CHOICE_ACCENT.with(|a| *a.borrow_mut() = None);
+    }
+
+    #[test]
+    fn runtime_palette_accent_emits_single_contrast_adjusted_definitions() {
+        CUSTOM_PALETTE.with(|p| p.borrow_mut().clear());
+        CHOICE_ACCENT.with(|a| *a.borrow_mut() = None);
+
+        assert!(update_custom_palette(
+            r##"{"accent":{"light":"#3366CC","dark":"#6699FF"}}"##
+        ));
+
+        let light_css = CUSTOM_PALETTE.with(|p| {
+            CHOICE_ACCENT
+                .with(|a| build_accent_css(&p.borrow(), *a.borrow(), true, None, false, true))
+        });
+        let (lr, lg, lb) = mix((0x33, 0x66, 0xCC), 0.0, 0.2);
+        assert_eq!(
+            light_css.matches("@define-color accent_bg_color ").count(),
+            1,
+            "duplicate accent_bg_color in light CSS:\n{light_css}"
+        );
+        assert_eq!(
+            light_css.matches("@define-color accent_color ").count(),
+            1,
+            "duplicate accent_color in light CSS:\n{light_css}"
+        );
+        assert!(
+            light_css.contains(&format!(
+                "@define-color accent_color rgb({lr}, {lg}, {lb});"
+            )),
+            "light accent_color lost mix() contrast adjustment:\n{light_css}"
+        );
+
+        let dark_css = CUSTOM_PALETTE.with(|p| {
+            CHOICE_ACCENT
+                .with(|a| build_accent_css(&p.borrow(), *a.borrow(), true, None, true, true))
+        });
+        let (dr, dg, db) = mix((0x66, 0x99, 0xFF), 1.0, 0.3);
+        assert_eq!(
+            dark_css.matches("@define-color accent_bg_color ").count(),
+            1,
+            "duplicate accent_bg_color in dark CSS:\n{dark_css}"
+        );
+        assert_eq!(
+            dark_css.matches("@define-color accent_color ").count(),
+            1,
+            "duplicate accent_color in dark CSS:\n{dark_css}"
+        );
+        assert!(
+            dark_css.contains(&format!(
+                "@define-color accent_color rgb({dr}, {dg}, {db});"
+            )),
+            "dark accent_color lost mix() contrast adjustment:\n{dark_css}"
+        );
+
         CUSTOM_PALETTE.with(|p| p.borrow_mut().clear());
         CHOICE_ACCENT.with(|a| *a.borrow_mut() = None);
     }

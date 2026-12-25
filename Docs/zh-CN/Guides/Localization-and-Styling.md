@@ -37,13 +37,13 @@ Text(content: tr! {
 [theme]
 mode = "system"          # "system"（默认）、"light" 或 "dark"
 brand_seed = "#2F6FE4"   # 可选品牌强调色
-dynamic_color = true     # 可选：默认跟随系统动态配色种子
+dynamic_color = true     # 可选：在 Linux gpui / gpui-md3e / qt 上默认跟随桌面系统动态取色
 ```
 
 - 在 **SwiftUI、WinUI 3、GTK 4、Qt 6 与 Compose** 上，颜色直接取自系统主题（Qt 6 继承系统 `QPalette`，在 KDE Plasma 下采用 KDE Breeze 风格），`brand_seed` 映射为系统强调色。
 - 在 **Web 与 `ui = "gpui"`** 上，`bern-theme` 根据 `brand_seed` 推导整套通过对比度校验的浅色、深色与高对比度配色（经 `bern-surface` 渲染）。
 - 在 **`ui = "gpui-md3e"`** 上，`gpui-kit-material` 通过 Material HCT 动态取色（`Spec2025`、`TonalSpot`，未设置时回退 Material Baseline）从 `brand_seed` 生成 Material 3 Expressive 深浅色角色，并可在其上叠加 `WindowSet(palette:)` 运行时 JSON 色板覆写。
-- 开启 `[theme].dynamic_color = true`，或通过 `WindowSet(dynamic_color: <bool>)` 在运行时切换（绑定后直接作为权威开关覆盖编译期默认值）：Linux 下的 `gpui` / `gpui-md3e` 会跟随系统动态配色种子（优先读取 DankMaterialShell 的 `dms-colors.json` `colors.{light,dark}.source_color`，其次回退至 XDG 桌面门户 `org.freedesktop.appearance accent-color`）并在种子变化时自动重绘窗口；Linux GTK 4 与 Qt 6 会在跟随桌面强调色与回退 `brand_seed`（未配置时使用标准 Adwaita 蓝 / 中性蓝）之间切换；Android 12+ 与 Wear OS Compose 会在系统 Material You 动态配色与 `brand_seed` / 标准 Material 3 配色之间切换。显式 `WindowSet(palette:)` 强调色与 `WindowSet(accent:)` 始终优先于系统动态配色。
+- **编译期 `[theme].dynamic_color = true`** 适用于 Linux `gpui` / `gpui-md3e` 与 `qt`（桌面系统取色）：`gpui` / `gpui-md3e` 会跟随系统动态配色种子（优先读取 DankMaterialShell 的 `dms-colors.json` `colors.{light,dark}.source_color`，其次回退至 XDG 桌面门户 `org.freedesktop.appearance accent-color`）并在种子变化时自动重绘窗口，`qt` 会优先跟随桌面强调色而非 `brand_seed`。**运行时 `WindowSet(dynamic_color: <bool>)`** 绑定后直接作为权威开关覆盖编译期默认值，可在 Linux `gpui` / `gpui-md3e`、`gtk`、`qt` 及 Android 12+ / Wear OS `compose` 上即时启停系统动态配色（在系统动态配色 / 桌面强调色 / Material You 与 `brand_seed` 或未配置时的标准 Adwaita 蓝 / 中性蓝 / Material 3 之间切换）。显式 `WindowSet(palette:)` 强调色与 `WindowSet(accent:)` 始终优先于系统动态配色。
 - 需要局部固定外观（例如浅色窗口内的深色视频画框）时，使用 `Stack(appearance: dark) { ... }`；需要运行时切换主题、强调色、动态配色开关或完整语义色板时，在 `WindowSet(appearance:, accent:, dynamic_color:, palette:)` 上绑定状态。
 - 开发调试时可用环境变量 `BERN_APPEARANCE=dark` 或 `BERN_APPEARANCE=light` 临时覆盖系统外观。
 

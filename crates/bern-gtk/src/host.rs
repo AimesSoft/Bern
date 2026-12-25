@@ -1253,7 +1253,14 @@ pub fn run(def: AppDef, start: StartEngine) -> glib::ExitCode {
         install_icon(host().def.bundle_id);
         crate::icons::install(host().def.id, host().def.fingerprint, host().def.app_icons);
         crate::style::install(host().def.styles, host().def.text_styles);
-        if let Some((red, green, blue)) = host().def.brand_seed {
+        if host()
+            .def
+            .theme
+            .as_ref()
+            .and_then(|t| t.dynamic_color)
+            .is_none()
+            && let Some((red, green, blue)) = host().def.brand_seed
+        {
             let provider = gtk::CssProvider::new();
             provider.load_from_string(&brand_css(red, green, blue));
             if let Some(display) = gtk::gdk::Display::default() {
