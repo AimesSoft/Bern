@@ -136,13 +136,7 @@ fn effective_snapshot() -> Vec<ParsedBinding> {
     }
 }
 
-/// Replace the active set of global shortcuts. Passing an empty slice
-/// unregisters every active global shortcut.
-///
-/// Captures the caller's engine waker (when available) so triggered hotkeys
-/// wake the engine automatically. Returns any bindings that could not be
-/// registered; valid, non-conflicting bindings remain active.
-pub fn set_bindings(bindings: &[Binding]) -> Vec<RegisterError> {
+fn prepare_bindings(bindings: &[Binding]) -> (Vec<ParsedBinding>, Vec<RegisterError>) {
     let mut errors = Vec::new();
     let mut parsed = Vec::with_capacity(bindings.len());
     for binding in bindings {
@@ -154,10 +148,33 @@ pub fn set_bindings(bindings: &[Binding]) -> Vec<RegisterError> {
             Err(err) => errors.push(err),
         }
     }
+    (parsed, errors)
+}
 
+fn capture_waker() {
     if let Some(waker) = crate::wake::waker() {
         *WAKER.lock().unwrap_or_else(|e| e.into_inner()) = Some(waker);
     }
+}
+
+/// Replace the active set of global shortcuts and wait for the operating
+/// system to finish registering them. Passing an empty slice unregisters
+/// every active global shortcut synchronously.
+///
+/// Captures the caller's engine waker (when available) so triggered hotkeys
+/// wake the engine automatically. Returns any bindings that could not be
+/// registered (including [`RegisterError::Taken`] conflicts); valid,
+/// non-conflicting bindings remain active.
+///
+/// On macOS, operating-system registration dispatches synchronously onto the
+/// main queue. Do not call `set_bindings` from the engine thread while the UI
+/// main thread may be waiting on the engine (such as during startup,
+/// `Engine::wake`, or synchronous command dispatch); call [`queue_bindings`]
+/// on the engine thread instead, and use `set_bindings` from a background
+/// worker thread when interactive conflict feedback is needed.
+pub fn set_bindings(bindings: &[Binding]) -> Vec<RegisterError> {
+    let (parsed, mut errors) = prepare_bindings(bindings);
+    capture_waker();
 
     let is_suspended = {
         let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
@@ -172,9 +189,38 @@ pub fn set_bindings(bindings: &[Binding]) -> Vec<RegisterError> {
     errors
 }
 
-/// Unregister every active global shortcut.
+/// Queue a replacement of the active global shortcuts without waiting for
+/// the operating system to finish registering them.
+///
+/// Like [`set_bindings`], this captures the caller's engine waker (when
+/// available) and validates shortcut syntax immediately, returning any
+/// [`RegisterError::Invalid`] entries without touching the recording
+/// suspension flag. Operating-system registration runs asynchronously, so
+/// this function is safe to call from the engine thread during startup,
+/// `Engine::wake`, or `Drop` even while the UI main thread is waiting on the
+/// engine. OS-level conflicts such as [`RegisterError::Taken`] are not
+/// reported.
+pub fn queue_bindings(bindings: &[Binding]) -> Vec<RegisterError> {
+    let (parsed, errors) = prepare_bindings(bindings);
+    capture_waker();
+
+    let should_sync = {
+        let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        let had_desired = !guard.desired.is_empty();
+        let has_desired = !parsed.is_empty();
+        guard.desired = parsed;
+        !guard.suspended && (had_desired || has_desired)
+    };
+
+    if should_sync && platform::supported() {
+        platform::sync_nonblocking();
+    }
+    errors
+}
+
+/// Unregister every active global shortcut without blocking the caller.
 pub fn clear() {
-    let _ = set_bindings(&[]);
+    let _ = queue_bindings(&[]);
 }
 
 /// Temporarily suspend or resume active global shortcuts.
@@ -1356,8 +1402,11 @@ mod tests {
         assert_eq!(parsed.key, "space");
     }
 
+    static TEST_LOCK: Mutex<()> = Mutex::new(());
+
     #[test]
     fn push_triggered_respects_suspension_and_drains_cleanly() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _ = take_triggered();
         SUSPENDED.store(false, Ordering::Release);
         push_triggered("a".into());
@@ -1369,5 +1418,71 @@ mod tests {
         push_triggered("ignored".into());
         assert!(take_triggered().is_empty());
         SUSPENDED.store(false, Ordering::Release);
+    }
+
+    #[test]
+    fn queue_bindings_validates_syntax_and_preserves_suspension() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        set_suspended(true);
+        assert!(is_suspended());
+
+        let errors = queue_bindings(&[
+            Binding {
+                id: "play".into(),
+                keys: "cmd+alt+p".into(),
+            },
+            Binding {
+                id: "bad".into(),
+                keys: "space".into(),
+            },
+        ]);
+        assert_eq!(errors.len(), 1);
+        assert!(matches!(
+            &errors[0],
+            RegisterError::Invalid { id, .. } if id == "bad"
+        ));
+        assert!(is_suspended());
+        assert!(effective_snapshot().is_empty());
+
+        {
+            let state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+            assert_eq!(state.desired.len(), 1);
+            assert_eq!(state.desired[0].id, "play");
+            assert_eq!(state.desired[0].keys, "cmd+alt+p");
+        }
+
+        clear();
+        assert!(is_suspended());
+        assert!(
+            STATE
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .desired
+                .is_empty()
+        );
+
+        set_suspended(false);
+        assert!(!is_suspended());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn queue_bindings_and_clear_never_wait_for_main_queue() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        set_suspended(false);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let errors = queue_bindings(&[Binding {
+                id: "play".into(),
+                keys: "cmd+alt+p".into(),
+            }]);
+            clear();
+            let _ = tx.send((errors.is_empty(), is_suspended()));
+        });
+        let (no_errors, suspended) = rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("queue_bindings or clear blocked waiting for main queue");
+        assert!(no_errors);
+        assert!(!suspended);
     }
 }
