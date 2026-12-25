@@ -724,6 +724,7 @@ pub(crate) fn alert_md3e(
     let c_dismiss = c.clone();
     let mut scrim = div()
         .id("bern-alert-scrim")
+        .occlude()
         .w(px(window_width))
         .h(px(window_height + top))
         .pt(px(top))
@@ -2389,6 +2390,7 @@ pub(crate) fn bottom_sheet_md3e(
     let c_dismiss = c.clone();
     let mut scrim = div()
         .id("bern-bottom-sheet-scrim")
+        .occlude()
         .w(px(window_width))
         .h(px(window_height + top))
         .pt(px(top))

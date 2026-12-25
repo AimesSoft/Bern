@@ -936,6 +936,7 @@ pub(crate) fn bar_strip(c: &Ctx, inline_in_titlebar: Option<(f32, f32, f32)>) ->
                 .child(
                     div()
                         .id("bern-menu-bar-backdrop")
+                        .occlude()
                         .w(px(win_width))
                         .h(px(backdrop_h))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| {

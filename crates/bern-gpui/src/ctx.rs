@@ -216,7 +216,10 @@ impl Win {
     /// Whether the window has gone without input for its `idle_after` (or the
     /// hovered `idle_area`'s timeout while the pointer is inside the window).
     pub fn idle(&self) -> bool {
-        if self.paused.get() {
+        if self.paused.get()
+            || self.pending_close.borrow().is_some()
+            || crate::controls::is_modal_open()
+        {
             return false;
         }
         let after = if self.has_idle_areas.get() && self.pointer_inside.get() {
