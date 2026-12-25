@@ -1485,4 +1485,40 @@ mod tests {
         assert!(no_errors);
         assert!(!suspended);
     }
+
+    #[test]
+    fn worker_updates_preserve_waker_captured_on_engine_thread() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = take_triggered();
+        set_suspended(true);
+
+        let woken = std::sync::Arc::new(AtomicBool::new(false));
+        let woken_flag = std::sync::Arc::clone(&woken);
+        let engine_waker = crate::wake::Waker::new(move || {
+            woken_flag.store(true, Ordering::Release);
+            true
+        });
+        {
+            let _entered = crate::wake::enter(&engine_waker);
+            let _ = queue_bindings(&[]);
+        }
+
+        // Subsequent updates on a worker thread (without a thread-local waker)
+        // must keep the engine waker intact so triggered hotkeys still wake it.
+        std::thread::spawn(|| {
+            let _ = set_bindings(&[Binding {
+                id: "play".into(),
+                keys: "cmd+alt+p".into(),
+            }]);
+            clear();
+        })
+        .join()
+        .expect("worker thread panicked");
+
+        set_suspended(false);
+        push_triggered("play".into());
+        assert_eq!(take_triggered(), vec!["play"]);
+        assert!(woken.load(Ordering::Acquire));
+        *WAKER.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
 }
