@@ -16,6 +16,7 @@ fn idle_ignores_fullscreen_helpers_but_keeps_popovers_awake() {
     let shortcuts_end =
         style[shortcuts_start..].find("\nextension View {").unwrap() + shortcuts_start;
     let stubs = r#"
+func bern_global_shortcut_set_suspended(_ suspended: UInt8) {}
 enum BernText { static func string(_ key: String) -> String { key } }
 @MainActor final class Platform { var nsWindow: NSWindow? }
 @MainActor final class BernWindowContext {
