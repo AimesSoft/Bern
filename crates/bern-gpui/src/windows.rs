@@ -991,6 +991,9 @@ pub(crate) fn default_close_dialog_overlay(
 
     div()
         .id("bern-close-backdrop")
+        // Modal backdrop must block hit-testing beneath it so hover, scroll,
+        // and custom cursors do not leak through to the window content.
+        .occlude()
         .absolute()
         .inset_0()
         .flex()
