@@ -39,9 +39,13 @@ fun BernScheme(dark: Boolean, content: @Composable () -> Unit) {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
     val paletteRoles = BernRuntimePalette.roles
-    val accent = paletteRoles["accent"] ?: BernThemeState.accent
-    val colors = remember(configuration, dark, accent, paletteRoles) {
-        val base = dynamicColorScheme(context) ?: ColorScheme()
+    val dynamicColor = BernThemeState.dynamicColor
+    val useDynamic = dynamicColor != false
+    val accent = paletteRoles["accent"]
+        ?: BernThemeState.accent
+        ?: if (dynamicColor == false) BernThemeState.brandAccent else null
+    val colors = remember(configuration, dark, accent, paletteRoles, useDynamic) {
+        val base = if (useDynamic) dynamicColorScheme(context) ?: ColorScheme() else ColorScheme()
         val appearance = if (dark) base else base.copy(
             background = Color(0xFFFAFAFA), onBackground = Color(0xFF171717),
             surfaceContainerLow = Color(0xFFF2F2F2), surfaceContainer = Color(0xFFE9E9E9),

@@ -5153,6 +5153,51 @@ fn runtime_palette_requires_text_and_is_optional() {
 }
 
 #[test]
+fn runtime_dynamic_color_requires_bool_and_is_optional() {
+    let plain = wrap("Spacer");
+    assert!(
+        compile_ui(&plain)
+            .unwrap()
+            .app
+            .windows
+            .dynamic_color
+            .is_none()
+    );
+    let source = |binding: &str| {
+        plain.replace(
+            "WindowSet(handle: AppWindows, primary: main)",
+            &format!("WindowSet(handle: AppWindows, primary: main, dynamic_color: {binding})"),
+        )
+    };
+    let compiled = compile_ui(&source("app.count > 0")).unwrap();
+    assert_eq!(
+        compiled.app.windows.dynamic_color.as_ref().unwrap().ty,
+        Type::Bool
+    );
+    let count_field = compiled
+        .app
+        .protocol
+        .state
+        .iter()
+        .position(|field| field.name == "count")
+        .unwrap();
+    assert!(
+        compiled
+            .app
+            .window_engine_fields("main")
+            .contains(&count_field),
+        "window_engine_fields should track engine fields read by WindowSet(dynamic_color:)"
+    );
+    let errors = compile_ui(&source("app.title")).err().unwrap();
+    assert_eq!(
+        errors.len(),
+        1,
+        "non-bool dynamic_color must emit a single diagnostic without duplicates: {errors:?}"
+    );
+    assert!(errors[0].to_string().contains("must be bool"), "{errors:?}");
+}
+
+#[test]
 fn window_set_font_family_accepts_static_and_dynamic_text() {
     let plain = wrap("Spacer");
     assert!(

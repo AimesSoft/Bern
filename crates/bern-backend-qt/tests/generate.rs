@@ -785,7 +785,7 @@ fn qt_runtime_palette_wires_fusion_style_slider_accent_and_partial_role_fallback
     let (_, compiled) = compile_example("hello");
     let ui_without_palette = Generator::new(&compiled.app).ui_unit();
     assert!(
-        ui_without_palette.contains("bool HasRuntimePalette() { return false; }"),
+        ui_without_palette.contains("bool HasRuntimeTheme() { return false; }"),
         "{ui_without_palette}"
     );
 
@@ -800,7 +800,7 @@ fn qt_runtime_palette_wires_fusion_style_slider_accent_and_partial_role_fallback
     });
     let ui_with_palette = Generator::new(&with_palette).ui_unit();
     assert!(
-        ui_with_palette.contains("bool HasRuntimePalette() { return true; }"),
+        ui_with_palette.contains("bool HasRuntimeTheme() { return true; }"),
         "{ui_with_palette}"
     );
     let sharded = Generator::new(&with_palette).ui_sharded();
@@ -810,13 +810,13 @@ fn qt_runtime_palette_wires_fusion_style_slider_accent_and_partial_role_fallback
         .map(|(_, content)| content.as_str())
         .unwrap();
     assert!(
-        sharded_main.contains("bool HasRuntimePalette() { return true; }"),
+        sharded_main.contains("bool HasRuntimeTheme() { return true; }"),
         "{sharded_main}"
     );
 
     let main_cpp = include_str!("../templates/cpp/bern_main.cpp");
     assert!(
-        main_cpp.contains("if (bern::qt::HasRuntimePalette())"),
+        main_cpp.contains("if (bern::qt::HasRuntimeTheme())"),
         "{main_cpp}"
     );
     assert!(
@@ -844,7 +844,7 @@ fn qt_runtime_palette_wires_fusion_style_slider_accent_and_partial_role_fallback
         "{core_cpp}"
     );
     assert!(
-        core_cpp.contains("bool useSysPalette = qApp && (sysPalDark == dark);"),
+        core_cpp.contains("bool useSysPalette = qApp && !dynamicDisabled && (sysPalDark == dark);"),
         "{core_cpp}"
     );
     assert!(
@@ -858,5 +858,50 @@ fn qt_runtime_palette_wires_fusion_style_slider_accent_and_partial_role_fallback
             "if (useSysPalette && !hasExplicitAccent) return pal.color(QPalette::HighlightedText);"
         ),
         "{core_cpp}"
+    );
+}
+
+#[test]
+fn qt_window_set_dynamic_color_generates_runtime_toggle_without_highlight_leak() {
+    let (_, compiled) = compile_example("hello");
+    let mut with_dynamic = compiled.app.clone();
+    with_dynamic.windows.dynamic_color = Some(bern_ir::Expr {
+        kind: bern_ir::ExprKind::Literal {
+            value: bern_protocol::Value::Bool(false),
+        },
+        ty: bern_protocol::Type::Bool,
+    });
+
+    let ui_unit = Generator::new(&with_dynamic).ui_unit();
+    assert!(
+        ui_unit.contains("bool HasRuntimeTheme() { return true; }"),
+        "{ui_unit}"
+    );
+    let ui_inl = Generator::new(&with_dynamic).interface();
+    assert!(
+        ui_inl.contains(
+            "w.dynamicColor = [](Ctx const& c) { return R::Truthy(Value::Bool(false)); };"
+        ),
+        "{ui_inl}"
+    );
+
+    let windows_cpp = include_str!("../templates/cpp/bern_qt_windows.cpp");
+    assert!(
+        windows_cpp.contains("bool nextActive = d.dynamicColor(rootCtx);"),
+        "WindowSet(dynamic_color:) must take direct authority without && catalog.dynamicColor"
+    );
+    assert!(
+        !windows_cpp.contains("app->catalog.dynamicColor && d.dynamicColor(rootCtx)"),
+        "must not gate WindowSet(dynamic_color:) behind [theme].dynamic_color"
+    );
+
+    let core_cpp = include_str!("../templates/cpp/bern_qt_core.cpp");
+    assert!(
+        core_cpp.contains("if (!dynamicDisabled && qApp)"),
+        "ResolveAccent must not leak QPalette::Highlight when dynamic_color is explicitly false"
+    );
+    assert!(
+        core_cpp.contains("dynamicDisabled ||"),
+        "ResolveRole must mark selection accent explicit when dynamic_color is disabled"
     );
 }

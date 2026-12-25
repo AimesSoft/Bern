@@ -270,6 +270,10 @@ pub struct WindowDef {
 /// The accent and appearance of `WindowSet`, chosen at run time.
 pub struct ThemeDef {
     pub palette: Option<fn(&Ctx) -> protocol::Value>,
+    /// `WindowSet(dynamic_color:)`: runtime toggle for following the system accent.
+    pub dynamic_color: Option<fn(&Ctx) -> protocol::Value>,
+    /// Fallback accent used when dynamic color is disabled and no explicit accent is set.
+    pub fallback_accent: ((u8, u8, u8), (u8, u8, u8)),
     /// The accent enum value; its variant names an accent of `style!`.
     pub accent: Option<fn(&Ctx) -> protocol::Value>,
     pub accents: theme::Accents,

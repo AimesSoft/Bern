@@ -4529,3 +4529,52 @@ fn sidebar_search_switches_to_palette_button_in_navigation_rail() {
         "wide sidebar branch must keep BernSearchField unchanged:\n{snippet}"
     );
 }
+
+#[test]
+fn compose_window_set_dynamic_color_generates_toggle_and_brand_fallback() {
+    let (config, compiled) = compile("hello");
+    let mut app = compiled.app.clone();
+    app.windows.dynamic_color = Some(bern_ir::Expr {
+        kind: bern_ir::ExprKind::Literal {
+            value: bern_protocol::Value::Bool(false),
+        },
+        ty: bern_protocol::Type::Bool,
+    });
+
+    let android_target = android(&config);
+    let problems = ComposeAndroid.check(&app, &android_target);
+    assert!(problems.is_empty(), "{problems:?}");
+
+    let kotlin = bern_backend_compose::Generator::new(&app).generate("dev.bern.hello", 0);
+    assert!(
+        kotlin.contains("BernThemeChoice(null, null, dynamicColor = false)"),
+        "expected dynamicColor arg in BernThemeChoice:\n{kotlin}"
+    );
+
+    let mut branded = app.clone();
+    branded.theme.brand_seed = Some(bern_ir::Srgb {
+        red: 0x2F,
+        green: 0x6F,
+        blue: 0xE4,
+    });
+    let branded_kotlin =
+        bern_backend_compose::Generator::new(&branded).generate("dev.bern.hello", 0);
+    assert!(
+        branded_kotlin.contains(
+            "BernThemeChoice(null, null, dynamicColor = false, brandAccent = BernColor.Fixed("
+        ),
+        "expected brandAccent fallback beside dynamicColor:\n{branded_kotlin}"
+    );
+
+    let features = include_str!("../templates/BernFeatures.kt");
+    assert!(features.contains("var dynamicColor by mutableStateOf<Boolean?>(null)"));
+    assert!(features.contains("var brandAccent by mutableStateOf<BernColor?>(null)"));
+    assert!(features.contains("if (dynamicColor && Build.VERSION.SDK_INT >= 31)"));
+    assert!(features.contains("private data class Key(val dark: Boolean, val accent: BernColor?, val dynamicColor: Boolean)"));
+
+    let wear_root = include_str!("../templates/wear/BernWearRoot.kt");
+    assert!(wear_root.contains("val useDynamic = dynamicColor != false"));
+    assert!(wear_root.contains(
+        "val base = if (useDynamic) dynamicColorScheme(context) ?: ColorScheme() else ColorScheme()"
+    ));
+}

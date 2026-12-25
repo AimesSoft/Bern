@@ -892,6 +892,7 @@ fn window_catalog(
         windows,
         accent: root.expr("accent").cloned(),
         palette: root.expr("palette").cloned(),
+        dynamic_color: root.expr("dynamic_color").cloned(),
         appearance: root.expr("appearance").cloned(),
         icon: root.expr("icon").cloned(),
         font_family: root.expr("font_family").cloned(),

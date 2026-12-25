@@ -431,10 +431,15 @@ QColor ResolveAccent(Win const* win, bool dark) {
         if (chosen != 0) return FromRgb24(chosen);
     }
     // A parsed runtime palette (`WindowSet(palette:)`) or an explicit accent
-    // takes precedence while present. Without one, `[theme].dynamic_color`
-    // follows the desktop's system accent.
-    bool follows_system = !HasParsedRuntimePalette(win) &&
-                          app && app->catalog.dynamicColor;
+    // takes precedence while present. Otherwise `WindowSet(dynamic_color:)`
+    // (when bound) or `[theme].dynamic_color` decides whether the desktop's
+    // system accent is followed; when explicitly disabled, never fall back to
+    // the desktop highlight color.
+    bool dynamicDisabled = win && win->dynamicColorBound && !win->dynamicColorActive;
+    bool dynamicEnabled = win && win->dynamicColorBound
+        ? win->dynamicColorActive
+        : (app && app->catalog.dynamicColor);
+    bool follows_system = !HasParsedRuntimePalette(win) && dynamicEnabled;
     if (follows_system && qApp) {
         QColor sys = InitialSystemPalette().color(QPalette::Highlight);
         if (sys.isValid()) return sys;
@@ -445,7 +450,7 @@ QColor ResolveAccent(Win const* win, bool dark) {
         if (dark) return seed.lighter(115);
         return seed;
     }
-    if (qApp) {
+    if (!dynamicDisabled && qApp) {
         QColor sys = InitialSystemPalette().color(QPalette::Highlight);
         if (sys.isValid()) return sys;
     }
@@ -462,10 +467,15 @@ QColor ResolveRole(Win const* win, bool dark, std::string_view role) {
 
     QPalette const& sysPal = InitialSystemPalette();
     bool sysPalDark = PaletteLooksDark(sysPal);
+    bool dynamicDisabled = win && win->dynamicColorBound && !win->dynamicColorActive;
+    bool dynamicEnabled = win && win->dynamicColorBound
+        ? win->dynamicColorActive
+        : (app && app->catalog.dynamicColor);
     // Roles not named by a runtime palette keep the platform default so partial
     // palettes (for example only overriding `accent`) do not discard desktop
-    // surfaces and text colors.
-    bool useSysPalette = qApp && (sysPalDark == dark);
+    // surfaces and text colors. When `WindowSet(dynamic_color:)` is explicitly
+    // disabled, fall back to neutral surfaces and never leak desktop highlight.
+    bool useSysPalette = qApp && !dynamicDisabled && (sysPalDark == dark);
     QPalette pal = useSysPalette ? sysPal : QPalette();
     bool hasPaletteAccent = false;
     QColor accent;
@@ -478,8 +488,9 @@ QColor ResolveRole(Win const* win, bool dark, std::string_view role) {
         }
     }
     if (!accent.isValid()) accent = ResolveAccent(win, dark);
-    bool followsSystemAccent = !hasRuntimePalette && app && app->catalog.dynamicColor;
+    bool followsSystemAccent = !hasRuntimePalette && dynamicEnabled;
     bool hasExplicitAccent = hasPaletteAccent || HasChoiceAccent(win, dark) ||
+                             dynamicDisabled ||
                              (!followsSystemAccent && app && app->catalog.brandSeed.has_value());
 
     if (role == "accent") return accent;
@@ -694,16 +705,22 @@ void SyncApplicationPalette(Win const* win, bool dark) {
     static bool hasLast = false;
     static bool lastDark = false;
     static bool lastHasRuntimePalette = false;
+    static bool lastDynamicActive = true;
     static QRgb lastWin = 0, lastPanel = 0, lastText = 0, lastAccent = 0;
     bool hasRuntimePalette = HasParsedRuntimePalette(win);
+    bool dynamicActive = win && win->dynamicColorBound
+        ? win->dynamicColorActive
+        : (app && app->catalog.dynamicColor);
     bool changed = !hasLast || lastDark != dark ||
                    lastHasRuntimePalette != hasRuntimePalette ||
+                   lastDynamicActive != dynamicActive ||
                    lastWin != windowBg.rgba() || lastPanel != panelBg.rgba() ||
                    lastText != textFg.rgba() || lastAccent != accent.rgba();
     if (changed) {
         hasLast = true;
         lastDark = dark;
         lastHasRuntimePalette = hasRuntimePalette;
+        lastDynamicActive = dynamicActive;
         lastWin = windowBg.rgba();
         lastPanel = panelBg.rgba();
         lastText = textFg.rgba();

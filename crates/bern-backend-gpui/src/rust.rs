@@ -1427,6 +1427,12 @@ impl<'a> Generator<'a> {
                 self.expr(expr, None),
             ));
         }
+        if let Some(expr) = &catalog.dynamic_color {
+            out.push_str(&format!(
+                "fn window_dynamic_color(c: &b::Ctx) -> bool {{\n    rt::truthy(&{})\n}}\n",
+                self.expr(expr, None),
+            ));
+        }
         if let Some(expr) = &catalog.font_family {
             out.push_str(&format!(
                 "fn window_font_family(c: &b::Ctx) -> String {{\n    rt::plain(&{})\n}}\n",
@@ -1644,6 +1650,11 @@ impl<'a> Generator<'a> {
             None => "None".into(),
         };
         let dynamic_color = app.theme.dynamic_color;
+        let dynamic_color_binding = if app.windows.dynamic_color.is_some() {
+            "Some(window_dynamic_color)"
+        } else {
+            "None"
+        };
         let layouts = app.layouts;
         format!(
             "/// The application, as the runtime sees it.
@@ -1671,6 +1682,7 @@ pub fn app() -> b::AppDef {{
         expanded_below: {expanded},
         brand_seed: {brand},
         dynamic_color: {dynamic_color},
+        dynamic_color_binding: {dynamic_color_binding},
         accent: {accent},
         palette: {palette},
         font_family: {font_family},
@@ -6395,6 +6407,7 @@ mod tests {
                 windows: vec![],
                 accent: None,
                 palette: None,
+                dynamic_color: None,
                 appearance: None,
                 icon: None,
                 font_family: None,

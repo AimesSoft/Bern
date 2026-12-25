@@ -6004,6 +6004,7 @@ fn borderless_floating_window_attached_strip_hover_and_text_effect_generate_corr
             windows: vec![mini, strip],
             accent: None,
             palette: None,
+            dynamic_color: None,
             appearance: None,
             icon: None,
             font_family: None,

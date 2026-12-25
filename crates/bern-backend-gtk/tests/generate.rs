@@ -3010,3 +3010,72 @@ pub fn app(app: stage::Client, windows: AppWindows, #[session] draft: Draft) -> 
     assert!(ui.contains("window_drag: Some("), "{ui}");
     assert!(ui.contains("window_drag: None"), "{ui}");
 }
+
+#[test]
+fn gtk_window_set_dynamic_color_generates_binding_and_adwaita_fallback_accent() {
+    let root = workspace();
+    let ui_src = r#"
+use bern::prelude::*;
+
+#[component]
+pub fn app(app: stage::Client, windows: AppWindows) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main, dynamic_color: app.count > 0) {
+            Window(id: main, title: tr! { "en" => "DynamicColor" }, initial: open) {
+                Text(content: tr! { "en" => "Hello" })
+            }
+        }
+    }
+}
+"#;
+    let (config, compiled) = stage_project(
+        &root.join("target/bern-test/gtk-dynamic-color-project"),
+        ui_src,
+    );
+    let problems = GtkLinux.check(&compiled.app, &linux_target(&config));
+    assert!(problems.is_empty(), "{problems:?}");
+
+    let output = root.join("target/bern-test/gtk-dynamic-color");
+    let _ = std::fs::remove_dir_all(&output);
+    let context = stage_context(&config, &compiled, &output);
+    let files = GtkLinux.generate(&compiled.app, &context).unwrap();
+    let ui = String::from_utf8(
+        files
+            .iter()
+            .find(|f| f.path == Path::new("app/src/ui.rs"))
+            .unwrap()
+            .contents
+            .clone(),
+    )
+    .unwrap();
+    assert!(ui.contains("dynamic_color: Some(|c: &b::Ctx|"), "{ui}");
+    assert!(
+        ui.contains("fallback_accent: ((53, 132, 228), (120, 174, 237)),"),
+        "missing default Adwaita Blue fallback_accent:\n{ui}"
+    );
+    assert!(
+        !ui.contains("(234, 234, 234)"),
+        "fallback_accent must not use low-contrast #EAEAEA:\n{ui}"
+    );
+
+    let mut branded = compiled.app.clone();
+    branded.theme.brand_seed = Some(bern_ir::Srgb {
+        red: 0x10,
+        green: 0x80,
+        blue: 0x60,
+    });
+    let branded_files = GtkLinux.generate(&branded, &context).unwrap();
+    let branded_ui = String::from_utf8(
+        branded_files
+            .iter()
+            .find(|f| f.path == Path::new("app/src/ui.rs"))
+            .unwrap()
+            .contents
+            .clone(),
+    )
+    .unwrap();
+    assert!(
+        branded_ui.contains("fallback_accent: ((16, 128, 96), (16, 128, 96)),"),
+        "brand_seed should override fallback_accent:\n{branded_ui}"
+    );
+}

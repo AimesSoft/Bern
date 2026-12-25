@@ -848,7 +848,7 @@ pub(crate) fn run(def: &'static AppDef, start: StartEngine) {
     let shared = install(def);
     let (sender, mut events) = unbounded();
     let _ = EVENTS.set(Mutex::new(sender));
-    if def.dynamic_color {
+    if def.dynamic_color || def.dynamic_color_binding.is_some() {
         crate::dynamic_color::start();
     }
     let start = RefCell::new(Some(start));
@@ -1083,6 +1083,7 @@ pub(crate) fn install_test_host(engine: Vec<Value>) {
         expanded_below: None,
         brand_seed: None,
         dynamic_color: false,
+        dynamic_color_binding: None,
         accent: None,
         palette: None,
         font_family: None,

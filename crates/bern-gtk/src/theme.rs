@@ -272,6 +272,8 @@ pub type Accents = &'static [(u32, (u8, u8, u8), (u8, u8, u8))];
 thread_local! {
     static CUSTOM_PALETTE: RefCell<std::collections::BTreeMap<String, Pair>> = const { RefCell::new(std::collections::BTreeMap::new()) };
     static CHOICE_ACCENT: RefCell<Option<Pair>> = const { RefCell::new(None) };
+    static DYNAMIC_COLOR: Cell<bool> = const { Cell::new(true) };
+    static FALLBACK_ACCENT: Cell<Option<Pair>> = const { Cell::new(None) };
     static ACCENT_CSS: RefCell<Option<gtk::CssProvider>> = const { RefCell::new(None) };
     static FONT_FAMILY: RefCell<String> = const { RefCell::new(String::new()) };
     static FONT_CSS: RefCell<Option<gtk::CssProvider>> = const { RefCell::new(None) };
@@ -337,19 +339,27 @@ fn colors_sheet(colors: &[(&str, String)], variables: bool) -> String {
 fn effective_accent(
     palette: &std::collections::BTreeMap<String, Pair>,
     choice: Option<Pair>,
+    dynamic_color: bool,
+    fallback: Option<Pair>,
 ) -> Option<Pair> {
-    palette.get("accent").copied().or(choice)
+    palette
+        .get("accent")
+        .copied()
+        .or(choice)
+        .or(if dynamic_color { None } else { fallback })
 }
 
 fn build_accent_css(
     palette: &std::collections::BTreeMap<String, Pair>,
     choice: Option<Pair>,
+    dynamic_color: bool,
+    fallback: Option<Pair>,
     night: bool,
     variables: bool,
 ) -> String {
     let rgb = |(r, g, b): (u8, u8, u8)| format!("rgb({r}, {g}, {b})");
     let mut colors: Vec<(&str, String)> = Vec::new();
-    if let Some((light, dark)) = effective_accent(palette, choice) {
+    if let Some((light, dark)) = effective_accent(palette, choice, dynamic_color, fallback) {
         let background = if night { dark } else { light };
         // Text in the accent color stays readable on the window: a
         // little darker on light windows, lighter on dark ones.
@@ -428,11 +438,15 @@ fn build_accent_css(
 }
 
 fn reload_accent() {
+    let dynamic_color = DYNAMIC_COLOR.with(|value| value.get());
+    let fallback = FALLBACK_ACCENT.with(|accent| accent.get());
     let css = CUSTOM_PALETTE.with(|palette| {
         CHOICE_ACCENT.with(|choice| {
             build_accent_css(
                 &palette.borrow(),
                 *choice.borrow(),
+                dynamic_color,
+                fallback,
                 is_dark(),
                 gtk::check_version(4, 16, 0).is_none(),
             )
@@ -453,6 +467,29 @@ fn reload_accent() {
         });
         provider.load_from_string(&css);
     });
+}
+
+/// Follow the system accent at runtime (`WindowSet(dynamic_color:)`), or
+/// fall back to the application's configured brand/Adwaita accent when disabled.
+pub(crate) fn set_dynamic_color(enabled: bool) {
+    watch();
+    let changed = DYNAMIC_COLOR.with(|value| value.replace(enabled) != enabled);
+    if changed {
+        reload_accent();
+        crate::style::reload();
+        reload_popover_parts();
+        glib::idle_add_local_once(bump);
+    }
+}
+
+pub(crate) fn set_fallback_accent(accent: Pair) {
+    let changed = FALLBACK_ACCENT.with(|value| value.replace(Some(accent)) != Some(accent));
+    if changed && !DYNAMIC_COLOR.with(|value| value.get()) {
+        reload_accent();
+        crate::style::reload();
+        reload_popover_parts();
+        glib::idle_add_local_once(bump);
+    }
 }
 
 fn update_choice_accent(accents: Accents, variant: Option<u32>) -> bool {
@@ -1220,6 +1257,8 @@ mod tests {
         let css = build_accent_css(
             &palette,
             Some(((0x10, 0x20, 0x30), (0x40, 0x50, 0x60))),
+            true,
+            None,
             false,
             true,
         );
@@ -1248,55 +1287,118 @@ mod tests {
             r##"{"accent":{"light":"#006A60","dark":"#4FDAC8"},"surface.canvas":{"light":"#F4FBF8","dark":"#101815"}}"##
         ));
         let active_css = CUSTOM_PALETTE.with(|p| {
-            CHOICE_ACCENT.with(|a| build_accent_css(&p.borrow(), *a.borrow(), false, true))
+            CHOICE_ACCENT
+                .with(|a| build_accent_css(&p.borrow(), *a.borrow(), true, None, false, true))
         });
         assert!(active_css.contains("@define-color accent_bg_color rgb(0, 106, 96);"));
         assert!(active_css.contains("@define-color window_bg_color rgb(244, 251, 248);"));
 
         assert!(update_custom_palette(""));
         let cleared_css = CUSTOM_PALETTE.with(|p| {
-            CHOICE_ACCENT.with(|a| build_accent_css(&p.borrow(), *a.borrow(), false, true))
+            CHOICE_ACCENT
+                .with(|a| build_accent_css(&p.borrow(), *a.borrow(), true, None, false, true))
         });
         assert_eq!(cleared_css, "");
     }
 
     #[test]
-    fn custom_palette_and_choice_accent_stay_isolated_with_priority() {
+    fn custom_palette_choice_accent_and_dynamic_color_priority_matrix() {
         const ACCENTS: Accents = &[(1, (0x12, 0x34, 0x56), (0x78, 0x9A, 0xBC))];
+        const ADWAITA_BLUE: Pair = ((0x35, 0x84, 0xE4), (0x78, 0xAE, 0xED));
         CUSTOM_PALETTE.with(|p| p.borrow_mut().clear());
         CHOICE_ACCENT.with(|a| *a.borrow_mut() = None);
 
-        // 1. Activate WindowSet(accent:).
-        assert!(update_choice_accent(ACCENTS, Some(1)));
-        let choice_only = CUSTOM_PALETTE.with(|p| {
-            CHOICE_ACCENT.with(|a| build_accent_css(&p.borrow(), *a.borrow(), false, false))
+        // 1. Dynamic color enabled with no palette or choice leaves accent to system (None / empty CSS).
+        let system_effective = CUSTOM_PALETTE.with(|p| {
+            CHOICE_ACCENT
+                .with(|a| effective_accent(&p.borrow(), *a.borrow(), true, Some(ADWAITA_BLUE)))
         });
-        assert!(choice_only.contains("@define-color accent_bg_color rgb(18, 52, 86);"));
+        assert_eq!(system_effective, None);
+        let system_css = CUSTOM_PALETTE.with(|p| {
+            CHOICE_ACCENT.with(|a| {
+                build_accent_css(
+                    &p.borrow(),
+                    *a.borrow(),
+                    true,
+                    Some(ADWAITA_BLUE),
+                    false,
+                    true,
+                )
+            })
+        });
+        assert_eq!(system_css, "");
 
-        // 2. Runtime palette accent overrides WindowSet(accent:).
+        // 2. Dynamic color disabled falls back to Adwaita Blue (light and dark).
+        let fallback_effective = CUSTOM_PALETTE.with(|p| {
+            CHOICE_ACCENT
+                .with(|a| effective_accent(&p.borrow(), *a.borrow(), false, Some(ADWAITA_BLUE)))
+        });
+        assert_eq!(fallback_effective, Some(ADWAITA_BLUE));
+        let fallback_light = CUSTOM_PALETTE.with(|p| {
+            CHOICE_ACCENT.with(|a| {
+                build_accent_css(
+                    &p.borrow(),
+                    *a.borrow(),
+                    false,
+                    Some(ADWAITA_BLUE),
+                    false,
+                    false,
+                )
+            })
+        });
+        assert!(fallback_light.contains("@define-color accent_bg_color rgb(53, 132, 228);"));
+        let fallback_dark = CUSTOM_PALETTE.with(|p| {
+            CHOICE_ACCENT.with(|a| {
+                build_accent_css(
+                    &p.borrow(),
+                    *a.borrow(),
+                    false,
+                    Some(ADWAITA_BLUE),
+                    true,
+                    false,
+                )
+            })
+        });
+        assert!(fallback_dark.contains("@define-color accent_bg_color rgb(120, 174, 237);"));
+
+        // 3. WindowSet(accent:) overrides disabled-dynamic fallback.
+        assert!(update_choice_accent(ACCENTS, Some(1)));
+        let choice_wins = CUSTOM_PALETTE.with(|p| {
+            CHOICE_ACCENT
+                .with(|a| effective_accent(&p.borrow(), *a.borrow(), false, Some(ADWAITA_BLUE)))
+        });
+        assert_eq!(choice_wins, Some(((0x12, 0x34, 0x56), (0x78, 0x9A, 0xBC))));
+
+        // 4. Runtime palette accent overrides both WindowSet(accent:) and fallback.
         assert!(update_custom_palette(
             r##"{"accent":{"light":"#AA2233","dark":"#FF6677"}}"##
         ));
-        let palette_wins = CUSTOM_PALETTE
-            .with(|p| CHOICE_ACCENT.with(|a| effective_accent(&p.borrow(), *a.borrow())));
+        let palette_wins = CUSTOM_PALETTE.with(|p| {
+            CHOICE_ACCENT
+                .with(|a| effective_accent(&p.borrow(), *a.borrow(), false, Some(ADWAITA_BLUE)))
+        });
         assert_eq!(palette_wins, Some(((0xAA, 0x22, 0x33), (0xFF, 0x66, 0x77))));
 
-        // 3. Clearing runtime palette restores WindowSet(accent:) without wiping it.
+        // 5. Clearing runtime palette restores WindowSet(accent:) without wiping it.
         assert!(update_custom_palette(""));
-        let restored_choice = CUSTOM_PALETTE
-            .with(|p| CHOICE_ACCENT.with(|a| effective_accent(&p.borrow(), *a.borrow())));
+        let restored_choice = CUSTOM_PALETTE.with(|p| {
+            CHOICE_ACCENT
+                .with(|a| effective_accent(&p.borrow(), *a.borrow(), false, Some(ADWAITA_BLUE)))
+        });
         assert_eq!(
             restored_choice,
             Some(((0x12, 0x34, 0x56), (0x78, 0x9A, 0xBC)))
         );
 
-        // 4. Clearing WindowSet(accent:) while runtime palette is set leaves palette accent intact.
+        // 6. Clearing WindowSet(accent:) while runtime palette is set leaves palette accent intact.
         assert!(update_custom_palette(
             r##"{"accent":{"light":"#AA2233","dark":"#FF6677"}}"##
         ));
         assert!(update_choice_accent(ACCENTS, None));
-        let palette_survives = CUSTOM_PALETTE
-            .with(|p| CHOICE_ACCENT.with(|a| effective_accent(&p.borrow(), *a.borrow())));
+        let palette_survives = CUSTOM_PALETTE.with(|p| {
+            CHOICE_ACCENT
+                .with(|a| effective_accent(&p.borrow(), *a.borrow(), false, Some(ADWAITA_BLUE)))
+        });
         assert_eq!(
             palette_survives,
             Some(((0xAA, 0x22, 0x33), (0xFF, 0x66, 0x77)))

@@ -26,7 +26,7 @@
 
 namespace bern::qt {
 int Run(int argc, char** argv);
-bool HasRuntimePalette();
+bool HasRuntimeTheme();
 void ConfigureQuickControlsStyle();
 }
 
@@ -82,7 +82,7 @@ void ConfigureQuickControlsStyleImpl() {
     // from Kirigami.Theme/KColorScheme and ignores both the control palette and
     // WindowSet(palette:). Applications that drive their colors through a
     // runtime palette need Fusion, which follows QApplication::palette().
-    if (bern::qt::HasRuntimePalette()) {
+    if (bern::qt::HasRuntimeTheme()) {
         QQuickStyle::setStyle(QStringLiteral("Fusion"));
         return;
     }

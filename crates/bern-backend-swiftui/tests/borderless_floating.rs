@@ -354,6 +354,7 @@ fn sample_app() -> Application {
             windows: vec![main, floating, top_strip, bottom_strip],
             accent: None,
             palette: None,
+            dynamic_color: None,
             appearance: None,
             icon: None,
             font_family: None,
