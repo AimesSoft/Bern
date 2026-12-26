@@ -122,10 +122,6 @@ const CALLS: &[(&str, &str)] = &[
         "private let dismissWindow = DismissWindowAction()",
     ),
     (
-        "platform.nativeWindows = multiple && UIDevice.current.userInterfaceIdiom == .pad",
-        "_ = multiple; platform.nativeWindows = false",
-    ),
-    (
         "@State private var query: BernQuery<Data>",
         "@StateObject private var query: BernQuery<Data>",
     ),

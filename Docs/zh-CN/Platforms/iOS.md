@@ -77,7 +77,7 @@ target/bern/ios/bin/tasks --engine ios window screenshot --output ios.png
 
 ## 平台行为与适配要点
 
-- **iPhone 与 iPad 窗口**：iPhone 上副窗口以虚拟 Sheet 呈现，紧凑导航使用标签栏（在 iOS 26.1+ 上 `TabAccessory` 映射为标签栏上方的系统附属栏）。iPadOS（iOS 17+）支持原生多窗口 `WindowGroup`，并通过 `⌘,` 打开设置窗口。
+- **iPhone 与 iPad 窗口**：普通副窗口、设置窗口与对话框在主场景内以虚拟 Sheet 呈现，`role: utility` 工具窗则以主窗口内非模态、可拖拽与缩放的悬浮虚拟窗口叠层显示，不会在 iPad 上另起独立全屏 Scene 顶掉主内容。iPhone 紧凑导航使用标签栏（在 iOS 26.1+ 上 `TabAccessory` 映射为标签栏上方的系统附属栏）；iPadOS 同时支持通过 `⌘,` 打开设置窗口，且 `window.menu_bar` 仅在当前窗口真正处于窗口化模式时为 `true`。
 - **横竖屏锁定**：当播放器等页面需要横屏时，可通过 `Window(landscape: true)` 在手机上切换方向。
 - **图标与动态换图标**：`[app.icon].ios` 支持 PNG、`.appiconset` 或 Icon Composer 的 `.icon`（编译为含浅色/深色/着色三种外观的 Liquid Glass `Assets.car`）。`[app.alternate_icons]` 映射为 `CFBundleAlternateIcons`，可在运行时通过 `WindowSet(icon:)` 切换。
 - **文件与共享**：`file_pick` 调用系统文件选择器（当 `files: "photo"` 时拉起原生 `PHPickerViewController` 系统相册选择器，无需请求完整相册权限）；`bern::platform::open_path` 拉起系统分享面板（`UIActivityViewController`），`bern::platform::export_path` 将本地文件或目录复制到用户所选的安全作用域目录；配置 `files_folder = true` 会写入 `UIFileSharingEnabled` 与 `LSSupportsOpeningDocumentsInPlace`，让应用文档出现在系统“文件”App 中。

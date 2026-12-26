@@ -1104,12 +1104,12 @@ fn floating_panel_drag_area_hide_on_deactivate_and_multi_key_codegen_and_typeche
 
     typecheck(&macos, AppleSdk::Macos);
 
-    // Non-macOS Apple targets: iOS (iPad WindowGroup with key + iPhone sheets), tvOS, watchOS.
+    // Non-macOS Apple targets: iOS (in-app virtual sheets & floating utility panels), tvOS, watchOS.
     let ios = generate_app_for(&app, "panels", "ios", &SwiftUiIos);
     let ios_swift = std::fs::read_to_string(ios.join("Sources/BernGenerated.swift")).unwrap();
     for expected in [
-        r#"SwiftUI.WindowGroup(SwiftUI.Text(verbatim: BernText.string("")), id: "inspector", for: String.self) { $key in"#,
-        r#"BernWindow3(key: key ?? "")"#,
+        r#"case "inspector":"#,
+        "BernWindow3(key: key)",
         "let (kind, key) = BernHost.splitInstanceSlot(slot)",
         "init(key: String = \"\") {",
     ] {
@@ -1118,6 +1118,25 @@ fn floating_panel_drag_area_hide_on_deactivate_and_multi_key_codegen_and_typeche
             "iOS BernGenerated.swift lacks `{expected}`:\n{ios_swift}"
         );
     }
+    for forbidden in [
+        r#"), id: "tool_palette""#,
+        r#"), id: "inspector""#,
+        r#"BernSheetChrome(kind: "tool_palette""#,
+    ] {
+        assert!(
+            !ios_swift.contains(forbidden),
+            "iOS BernGenerated.swift should not contain `{forbidden}`"
+        );
+    }
+    let ios_uikit = std::fs::read_to_string(ios.join("Sources/BernUIKit.swift")).unwrap();
+    assert!(
+        !ios_uikit.contains("hasMultipleActiveScenes"),
+        "iOS BernUIKit.swift must not treat multiple connected scenes as windowed menu-bar mode"
+    );
+    assert!(
+        ios_uikit.contains("BernFloatingWindowsOverlay"),
+        "iOS BernUIKit.swift must host in-app floating utility windows"
+    );
     typecheck(&ios, AppleSdk::Ios);
 
     let tvos = generate_app_for(&app, "panels", "tvos", &SwiftUiTvos);

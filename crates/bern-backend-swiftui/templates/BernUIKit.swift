@@ -70,15 +70,6 @@ final class BernWindowPlatform {
         } else {
             isSmallerThanScreen = false
         }
-        let activeSceneCount = UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }
-            .filter {
-                $0.session.role == .windowApplication
-                    && ($0.activationState == .foregroundActive
-                        || $0.activationState == .foregroundInactive)
-            }
-            .count
-        let hasMultipleActiveScenes = activeSceneCount > 1
         var cornerLeading: CGFloat = 0
         if #available(iOS 26.0, *) {
             cornerLeading = window.directionalEdgeInsets(
@@ -86,7 +77,7 @@ final class BernWindowPlatform {
             ).leading
         }
         let hasTrafficLightsInset = cornerLeading >= 44.0
-        let windowed = isSmallerThanScreen || hasMultipleActiveScenes || hasTrafficLightsInset
+        let windowed = isSmallerThanScreen || hasTrafficLightsInset
         let inset: CGFloat
         if windowed, #available(iOS 26.0, *) {
             inset = max(76.0, cornerLeading)
@@ -116,6 +107,11 @@ final class BernHostPlatform {
     var primaryOpen = true
     /// Window kinds shown as sheets over the primary window, bottom first.
     var sheets: [String] = []
+    /// Non-modal floating utility windows hosted inside the primary scene,
+    /// kept in insertion order so SwiftUI preserves each card's view identity.
+    var floatingWindows: [String] = []
+    /// Stacking order of `floatingWindows`, bottom first (last is frontmost).
+    var floatingWindowOrder: [String] = []
     #if !os(tvOS)
     @ObservationIgnored var openWindow: OpenWindowAction?
     @ObservationIgnored var dismissWindow: DismissWindowAction?
@@ -173,13 +169,12 @@ extension BernWindowContext {
 // MARK: - Windows
 
 extension BernHost {
-    /// iPad opens windows of their own when the app allows several scenes;
-    /// the engine learns it before it starts, for the window facts.
+    /// Secondary and utility windows on iOS/iPadOS stay inside the primary
+    /// scene as virtual sheets or in-app floating panels instead of spawning
+    /// separate full-screen scenes.
     func platformWillStart() {
-        let manifest = Bundle.main.object(forInfoDictionaryKey: "UIApplicationSceneManifest") as? [String: Any]
-        let multiple = manifest?["UIApplicationSupportsMultipleScenes"] as? Bool ?? false
-        platform.nativeWindows = multiple && UIDevice.current.userInterfaceIdiom == .pad
-        bern_app_native_windows(platform.nativeWindows ? 1 : 0)
+        platform.nativeWindows = false
+        bern_app_native_windows(0)
         // Set the playback audio session before the Rust engine opens any
         // CoreAudio output unit, so iOS marks the stream Now Playing eligible
         // for the Lock Screen, Control Center and Dynamic Island.
@@ -202,12 +197,19 @@ extension BernHost {
     /// Whether a window kind is a window of its own rather than virtual.
     func isNative(_ kindID: String) -> Bool {
         guard let kind = kinds.first(where: { $0.id == kindID }) else { return platform.nativeWindows }
-        return platform.nativeWindows && !kind.isSettings && !kind.isDialog
+        return platform.nativeWindows && !kind.isSettings && !kind.isDialog && !kind.isUtility
     }
 
-    /// Open a window kind. A window of its own opens, or comes forward when
-    /// open; a virtual primary fills the scene again, and any other virtual
-    /// window becomes the top sheet.
+    func bringFloatingToFront(_ slot: String) {
+        guard platform.floatingWindows.contains(slot) else { return }
+        if platform.floatingWindowOrder.last == slot { return }
+        platform.floatingWindowOrder.removeAll { $0 == slot }
+        platform.floatingWindowOrder.append(slot)
+    }
+
+    /// Open a window kind. Utility windows open as non-modal in-app floating
+    /// panels on iOS/iPadOS; other secondary windows open as sheets over the
+    /// primary window.
     func open(_ kindID: String, key: String = "") {
         guard let kind = kinds.first(where: { $0.id == kindID }), !kind.isAttached else { return }
         let resolvedKey = kind.isMulti ? key : ""
@@ -221,19 +223,31 @@ extension BernHost {
             platform.primaryOpen = true
         } else {
             let slot = Self.instanceSlot(kindID, key: resolvedKey)
+            #if !os(tvOS)
+            if kind.isUtility {
+                if !platform.floatingWindows.contains(slot) {
+                    platform.floatingWindows.append(slot)
+                }
+                bringFloatingToFront(slot)
+                return
+            }
+            #endif
             if !platform.sheets.contains(slot) {
                 platform.sheets.append(slot)
             }
         }
     }
 
-    /// Whether a sheet covers the window: sheets cover the primary window
-    /// and the sheets below them.
+    /// Whether a sheet covers the window: modal sheets cover the primary
+    /// window, floating panels, and the sheets below them.
     func isCovered(_ context: BernWindowContext) -> Bool {
         if let index = platform.sheets.firstIndex(of: context.instanceSlot) {
             return index < platform.sheets.count - 1
         }
-        return context.kindID == primary && !platform.sheets.isEmpty
+        if context.kindID == primary || platform.floatingWindows.contains(context.instanceSlot) {
+            return !platform.sheets.isEmpty
+        }
+        return false
     }
 
     private func covered(_ context: BernWindowContext) -> BernCommandFailure {
@@ -242,11 +256,17 @@ extension BernHost {
             message: "`\(context.id)` is covered by another window; close the windows over it first")
     }
 
-    /// A window of its own comes forward; a covered window cannot, as iOS
-    /// cannot bring it over the sheets above it.
+    /// A window of its own comes forward; a floating panel moves to the front
+    /// of the overlay stack; a covered window cannot, as iOS cannot bring it
+    /// over the sheets above it.
     func activate(_ context: BernWindowContext) throws {
         guard !isCovered(context) else { throw covered(context) }
         #if !os(tvOS)
+        if platform.floatingWindows.contains(context.instanceSlot) {
+            bringFloatingToFront(context.instanceSlot)
+            refreshFacts()
+            return
+        }
         if isNative(context.kindID) {
             let isMulti = kinds.first(where: { $0.id == context.kindID })?.isMulti ?? false
             let sceneValue = isMulti ? context.key : context.kindID
@@ -257,8 +277,8 @@ extension BernHost {
 
     func syncOverlay(_ overlayID: String) {}
 
-    /// Windows of their own and the primary can close; a covered sheet holds
-    /// the sheets over it.
+    /// Windows of their own, floating panels and the primary can close; a
+    /// covered sheet holds the sheets over it.
     func checkClosable(_ context: BernWindowContext) throws {
         guard isNative(context.kindID) || context.kindID == primary || !isCovered(context) else {
             throw covered(context)
@@ -275,6 +295,9 @@ extension BernHost {
             #endif
         } else if context.kindID == primary {
             platform.primaryOpen = false
+        } else if platform.floatingWindows.contains(context.instanceSlot) {
+            platform.floatingWindows.removeAll { $0 == context.instanceSlot }
+            platform.floatingWindowOrder.removeAll { $0 == context.instanceSlot }
         } else if let index = platform.sheets.firstIndex(of: context.instanceSlot) {
             platform.sheets.removeSubrange(index...)
         }
@@ -520,10 +543,16 @@ struct BernVirtualHost<Window: View>: View {
             }
         }
         .bernWindowInsetsRoot()
+        #if !os(tvOS)
+        .overlay {
+            BernFloatingWindowsOverlay(window: window)
+        }
+        #endif
         .modifier(BernSheets(depth: 0, window: window))
         .modifier(BernSnapshotScheme())
         .task { host.openInitial(initial) }
         .onChange(of: platform.sheets) { host.refreshFacts() }
+        .onChange(of: platform.floatingWindows) { host.refreshFacts() }
         .onChange(of: platform.primaryOpen) { host.refreshFacts() }
     }
 }
@@ -629,6 +658,285 @@ struct BernSheetChrome<Content: View>: View {
         }
     }
 }
+
+/// A non-modal utility window hosted inside the primary scene with a compact
+/// draggable title bar and close button when it is not borderless.
+struct BernFloatingChrome<Content: View>: View {
+    let kind: String
+    let key: String
+    let title: String
+    let content: Content
+
+    init(kind: String, key: String = "", title: String, @ViewBuilder content: () -> Content) {
+        self.kind = kind
+        self.key = key
+        self.title = title
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Text(verbatim: BernText.string(title))
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                Button {
+                    BernHost.shared.close(kind, key: key)
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption.weight(.semibold))
+                        .frame(width: 24, height: 24)
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 36)
+            .background(.regularMaterial)
+            .modifier(BernWindowDragArea())
+            Divider()
+            content
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .background(.background)
+    }
+}
+
+#if !os(tvOS)
+private struct BernFloatingWindowDragKey: EnvironmentKey {
+    static let defaultValue: (@MainActor (CGSize?, Bool) -> Void)? = nil
+}
+
+private struct BernFloatingWindowFocusKey: EnvironmentKey {
+    static let defaultValue: (@MainActor () -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    var bernFloatingWindowDrag: (@MainActor (CGSize?, Bool) -> Void)? {
+        get { self[BernFloatingWindowDragKey.self] }
+        set { self[BernFloatingWindowDragKey.self] = newValue }
+    }
+
+    var bernFloatingWindowFocus: (@MainActor () -> Void)? {
+        get { self[BernFloatingWindowFocusKey.self] }
+        set { self[BernFloatingWindowFocusKey.self] = newValue }
+    }
+}
+
+/// Hosts non-modal utility windows inside the primary scene on iOS/iPadOS so
+/// they float over the primary content without creating separate full-screen
+/// scenes or blocking interaction with the main canvas.
+private struct BernFloatingWindowsOverlay<Window: View>: View {
+    let window: (String) -> Window
+
+    var body: some View {
+        let host = BernHost.shared
+        let platform = host.platform
+        if !platform.floatingWindows.isEmpty {
+            GeometryReader { geo in
+                ZStack(alignment: .topLeading) {
+                    ForEach(platform.floatingWindows, id: \.self) { slot in
+                        let insertionIndex = platform.floatingWindows.firstIndex(of: slot) ?? 0
+                        let zRank = platform.floatingWindowOrder.firstIndex(of: slot) ?? insertionIndex
+                        BernFloatingWindowCard(
+                            slot: slot,
+                            cascadeIndex: insertionIndex,
+                            hostSize: geo.size,
+                            content: window(slot)
+                        )
+                        .zIndex(Double(zRank + 1))
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .coordinateSpace(name: "BernFloatingHostSpace")
+            }
+        }
+    }
+}
+
+private struct BernFloatingWindowCard<Content: View>: View {
+    let slot: String
+    let cascadeIndex: Int
+    let hostSize: CGSize
+    let content: Content
+
+    @State private var initialized = false
+    @State private var origin: CGPoint = .zero
+    @State private var size: CGSize = CGSize(width: 340, height: 380)
+    @State private var dragStartOrigin: CGPoint?
+    @State private var resizeStartSize: CGSize?
+
+    private var kindSpec: BernWindowKind? {
+        let kindID = BernHost.splitInstanceSlot(slot).kind
+        return BernHost.shared.kinds.first { $0.id == kindID }
+    }
+
+    private func clampedSize(_ proposed: CGSize, in bounds: CGSize) -> CGSize {
+        let maxW = max(180, bounds.width - 24)
+        let maxH = max(160, bounds.height - 24)
+        let declaredMin = kindSpec?.minSize ?? CGSize(width: 220, height: 180)
+        let minW = min(max(180, declaredMin.width), maxW)
+        let minH = min(max(160, declaredMin.height), maxH)
+        return CGSize(
+            width: min(max(proposed.width, minW), maxW),
+            height: min(max(proposed.height, minH), maxH)
+        )
+    }
+
+    private func clampedOrigin(_ proposed: CGPoint, size cardSize: CGSize, in bounds: CGSize) -> CGPoint {
+        let margin: CGFloat = 12
+        let minX = margin
+        let maxX = max(minX, bounds.width - cardSize.width - margin)
+        let minY = margin
+        let maxY = max(minY, bounds.height - cardSize.height - margin)
+        return CGPoint(
+            x: min(max(proposed.x, minX), maxX),
+            y: min(max(proposed.y, minY), maxY)
+        )
+    }
+
+    private func ensureInitialFrame(in bounds: CGSize) {
+        guard bounds.width > 1, bounds.height > 1 else { return }
+        if !initialized {
+            let preferred = kindSpec?.defaultSize ?? CGSize(width: 340, height: 380)
+            let initialSize = clampedSize(preferred, in: bounds)
+            let step = CGFloat(cascadeIndex % 6) * 28.0
+            let defaultX = max(12, bounds.width - initialSize.width - 48 - step)
+            let defaultY = max(48, min(bounds.height - initialSize.height - 24, 68 + step))
+            size = initialSize
+            origin = clampedOrigin(CGPoint(x: defaultX, y: defaultY), size: initialSize, in: bounds)
+            initialized = true
+        } else {
+            let nextSize = clampedSize(size, in: bounds)
+            let nextOrigin = clampedOrigin(origin, size: nextSize, in: bounds)
+            if abs(nextSize.width - size.width) > 0.5 || abs(nextSize.height - size.height) > 0.5 {
+                size = nextSize
+            }
+            if abs(nextOrigin.x - origin.x) > 0.5 || abs(nextOrigin.y - origin.y) > 0.5 {
+                origin = nextOrigin
+            }
+        }
+    }
+
+    var body: some View {
+        let effectiveSize = initialized ? size : clampedSize(kindSpec?.defaultSize ?? CGSize(width: 340, height: 380), in: hostSize)
+        let effectiveOrigin = initialized
+            ? origin
+            : clampedOrigin(
+                CGPoint(
+                    x: max(12, hostSize.width - effectiveSize.width - 48 - CGFloat(cascadeIndex % 6) * 28.0),
+                    y: max(48, 68 + CGFloat(cascadeIndex % 6) * 28.0)
+                ),
+                size: effectiveSize,
+                in: hostSize
+            )
+        content
+            .environment(\.bernFloatingWindowFocus, {
+                BernHost.shared.bringFloatingToFront(slot)
+            })
+            .environment(\.bernFloatingWindowDrag, { translation, ended in
+                guard let translation else {
+                    dragStartOrigin = nil
+                    return
+                }
+                BernHost.shared.bringFloatingToFront(slot)
+                if dragStartOrigin == nil {
+                    dragStartOrigin = effectiveOrigin
+                }
+                let base = dragStartOrigin ?? effectiveOrigin
+                let target = CGPoint(x: base.x + translation.width, y: base.y + translation.height)
+                origin = clampedOrigin(target, size: effectiveSize, in: hostSize)
+                if !initialized {
+                    size = effectiveSize
+                    initialized = true
+                }
+                if ended {
+                    dragStartOrigin = nil
+                }
+            })
+            .frame(width: effectiveSize.width, height: effectiveSize.height)
+            .background(.background)
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.16), lineWidth: 1)
+                    .allowsHitTesting(false)
+            )
+            .overlay(alignment: .bottomTrailing) {
+                BernFloatingResizeHandle { translation, ended in
+                    guard let translation else {
+                        resizeStartSize = nil
+                        return
+                    }
+                    BernHost.shared.bringFloatingToFront(slot)
+                    if resizeStartSize == nil {
+                        resizeStartSize = effectiveSize
+                    }
+                    let base = resizeStartSize ?? effectiveSize
+                    let nextSize = clampedSize(
+                        CGSize(width: base.width + translation.width, height: base.height + translation.height),
+                        in: hostSize
+                    )
+                    size = nextSize
+                    origin = clampedOrigin(effectiveOrigin, size: nextSize, in: hostSize)
+                    initialized = true
+                    if ended {
+                        resizeStartSize = nil
+                    }
+                }
+            }
+            .shadow(color: Color.black.opacity(0.28), radius: 18, x: 0, y: 8)
+            .simultaneousGesture(
+                TapGesture().onEnded {
+                    BernHost.shared.bringFloatingToFront(slot)
+                }
+            )
+            .position(
+                x: effectiveOrigin.x + effectiveSize.width * 0.5,
+                y: effectiveOrigin.y + effectiveSize.height * 0.5
+            )
+            .onAppear {
+                ensureInitialFrame(in: hostSize)
+            }
+            .onChange(of: hostSize) {
+                ensureInitialFrame(in: hostSize)
+            }
+    }
+}
+
+private struct BernFloatingResizeHandle: View {
+    let onDrag: @MainActor (CGSize?, Bool) -> Void
+    @GestureState private var active = false
+
+    var body: some View {
+        Path { path in
+            path.move(to: CGPoint(x: 13, y: 6))
+            path.addLine(to: CGPoint(x: 6, y: 13))
+            path.move(to: CGPoint(x: 13, y: 10))
+            path.addLine(to: CGPoint(x: 10, y: 13))
+        }
+        .stroke(Color.primary.opacity(0.35), style: StrokeStyle(lineWidth: 1.25, lineCap: .round))
+        .frame(width: 18, height: 18)
+        .padding(3)
+        .contentShape(Rectangle())
+        .gesture(
+            DragGesture(minimumDistance: 2, coordinateSpace: .named("BernFloatingHostSpace"))
+                .updating($active) { _, state, _ in state = true }
+                .onChanged { value in
+                    onDrag(value.translation, false)
+                }
+                .onEnded { value in
+                    onDrag(value.translation, true)
+                }
+        )
+        .onChange(of: active) {
+            if !active {
+                onDrag(nil, true)
+            }
+        }
+    }
+}
+#endif
 
 /// A window of its own (iPad) whose content brings no navigation: titled,
 /// in a toolbar the window controls sit in, as iPad windows are.
@@ -903,9 +1211,47 @@ struct BernFocusRegion: ViewModifier {
     }
 }
 
-/// Window drag areas are a desktop concept; UIKit targets pass through.
+/// Marks a draggable title region: inside an in-app floating utility window
+/// on iOS/iPadOS, dragging moves the floating card smoothly within the host.
 struct BernWindowDragArea: ViewModifier {
-    func body(content: Content) -> some View { content }
+    #if !os(tvOS)
+    @Environment(\.bernFloatingWindowDrag) private var onFloatingDrag
+    @Environment(\.bernFloatingWindowFocus) private var onFloatingFocus
+    @GestureState private var dragging = false
+    #endif
+
+    func body(content: Content) -> some View {
+        #if !os(tvOS)
+        if let onFloatingDrag {
+            content
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 2, coordinateSpace: .named("BernFloatingHostSpace"))
+                        .updating($dragging) { _, state, _ in state = true }
+                        .onChanged { value in
+                            onFloatingDrag(value.translation, false)
+                        }
+                        .onEnded { value in
+                            onFloatingDrag(value.translation, true)
+                        }
+                )
+                .onChange(of: dragging) {
+                    if !dragging {
+                        onFloatingDrag(nil, true)
+                    }
+                }
+                .simultaneousGesture(
+                    TapGesture().onEnded {
+                        onFloatingFocus?()
+                    }
+                )
+        } else {
+            content
+        }
+        #else
+        content
+        #endif
+    }
 }
 
 struct BernFocusRegionPress: UIViewRepresentable {
