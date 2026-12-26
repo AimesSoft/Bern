@@ -11269,20 +11269,66 @@ struct BernRow: Layout {
             return items.map { $0.grows ? $0.most : $0.ideal }
         }
         if used <= room {
-            // What is left over goes to the items that grow, as equally as
-            // their least and most widths allow.
-            var open = items.indices.filter { items[$0].grows }
-            var left = room - items.indices.filter { !items[$0].grows }.reduce(0) { $0 + offered[$1] }
-            while !open.isEmpty {
-                let share = left / CGFloat(open.count)
-                if let index = open.first(where: { items[$0].least > share || items[$0].most < share }) {
-                    offered[index] = items[index].least > share ? items[index].least : items[index].most
-                    left -= offered[index]
-                    open.removeAll { $0 == index }
-                    continue
+            // While every item fits at its ideal width, keep growing items at
+            // least at their ideal width so a flexible control (such as a
+            // segmented Picker) is never compressed below its labels to feed a
+            // sibling Toggle or Spacer. When the row is narrower than the sum
+            // of ideals, cap each growing item at its own ideal so narrower
+            // growing siblings do not expand past their natural width at the
+            // expense of wider ones.
+            let idealTotal = items.reduce(0) { $0 + $1.ideal }
+            let fitsIdeal = idealTotal <= room
+            let growing = items.indices.filter { items[$0].grows }
+            if !growing.isEmpty {
+                let left = room - items.indices.filter { !items[$0].grows }.reduce(0) { $0 + offered[$1] }
+                let bounds: [(index: Int, floor: CGFloat, ceiling: CGFloat)] = growing.map { index in
+                    let floor = fitsIdeal ? items[index].ideal : items[index].least
+                    let ceiling = fitsIdeal ? items[index].most : min(items[index].most, items[index].ideal)
+                    return (index, floor, max(floor, ceiling))
                 }
-                for index in open { offered[index] = share }
-                break
+                let floorSum = bounds.reduce(0) { $0 + $1.floor }
+                let allCeilingsFinite = bounds.allSatisfy { $0.ceiling.isFinite }
+                let ceilingSum = allCeilingsFinite ? bounds.reduce(0) { $0 + $1.ceiling } : CGFloat.infinity
+                if left <= floorSum {
+                    for entry in bounds { offered[entry.index] = entry.floor }
+                } else if left >= ceilingSum {
+                    for entry in bounds { offered[entry.index] = entry.ceiling }
+                } else {
+                    var knots: [CGFloat] = []
+                    knots.reserveCapacity(bounds.count * 2)
+                    for entry in bounds {
+                        knots.append(entry.floor)
+                        if entry.ceiling.isFinite { knots.append(entry.ceiling) }
+                    }
+                    knots.sort()
+                    var uniqueKnots: [CGFloat] = []
+                    uniqueKnots.reserveCapacity(knots.count)
+                    for knot in knots {
+                        if let last = uniqueKnots.last, abs(knot - last) <= 1e-9 { continue }
+                        uniqueKnots.append(knot)
+                    }
+                    var lambda = uniqueKnots.last ?? 0
+                    for knotIndex in uniqueKnots.indices {
+                        let lo = uniqueKnots[knotIndex]
+                        let curSum = bounds.reduce(0) { $0 + min(max(lo, $1.floor), $1.ceiling) }
+                        let slope = CGFloat(bounds.filter { $0.floor <= lo + 1e-9 && lo + 1e-9 < $0.ceiling }.count)
+                        if slope <= 0 { continue }
+                        if knotIndex + 1 < uniqueKnots.count {
+                            let hi = uniqueKnots[knotIndex + 1]
+                            let nextSum = curSum + slope * (hi - lo)
+                            if left <= nextSum + 1e-9 {
+                                lambda = lo + (left - curSum) / slope
+                                break
+                            }
+                        } else {
+                            lambda = lo + (left - curSum) / slope
+                            break
+                        }
+                    }
+                    for entry in bounds {
+                        offered[entry.index] = min(max(lambda, entry.floor), entry.ceiling)
+                    }
+                }
             }
         } else {
             // Too narrow: the others shrink by their part of what is
