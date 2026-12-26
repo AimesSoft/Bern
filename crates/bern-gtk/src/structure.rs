@@ -2176,7 +2176,7 @@ impl TabRegistry {
                 }
                 let title = page.title().unwrap_or_default();
                 hide_labels(&current, &title);
-                current.set_tooltip_text(Some(&title));
+                crate::widgets::set_tooltip_text_gated(&current, Some(&title));
                 current.update_property(&[gtk::accessible::Property::Label(&title)]);
             }
         }

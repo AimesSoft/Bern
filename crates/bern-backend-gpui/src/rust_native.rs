@@ -285,6 +285,8 @@ impl Generator<'_> {
         out.push_str("        pub text_primary: gpui::Rgba,\n");
         out.push_str("        pub text_secondary: gpui::Rgba,\n");
         out.push_str("        pub border: gpui::Rgba,\n");
+        out.push_str("        pub popup_surface: gpui::Rgba,\n");
+        out.push_str("        pub popup_border: gpui::Rgba,\n");
         out.push_str("    }\n");
 
         out.push_str("    #[derive(Clone)]\n");
@@ -476,7 +478,7 @@ impl Generator<'_> {
         }
 
         code.push_str(&format!(
-            "let _theme = {ns}::Theme {{ dark: c.theme_is_dark(), accent: c.theme_color(\"accent\"), surface: c.theme_color(\"surface.canvas\"), text_primary: c.theme_color(\"text.primary\"), text_secondary: c.theme_color(\"text.secondary\"), border: c.theme_color(\"control.border\") }}; "
+            "let _theme = {ns}::Theme {{ dark: c.theme_is_dark(), accent: c.theme_color(\"accent\"), surface: c.theme_color(\"surface.canvas\"), text_primary: c.theme_color(\"text.primary\"), text_secondary: c.theme_color(\"text.secondary\"), border: c.theme_color(\"control.border\"), popup_surface: c.theme_color(\"popup.surface\"), popup_border: c.theme_color(\"popup.border\") }}; "
         ));
         if element.prop("width").is_none() || element.prop("height").is_none() {
             code.push_str(&format!(

@@ -20,11 +20,10 @@ use bern_surface::controls::{
 };
 use gpui::prelude::*;
 use gpui::{
-    Anchor, AnchoredPositionMode, App, Bounds, Context, FontWeight, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Render, Window, anchored, canvas, deferred, div, point,
-    px,
+    App, Bounds, Context, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Pixels, Render, Window, anchored, canvas, deferred, div, point, px,
 };
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -40,6 +39,9 @@ thread_local! {
     static TOOLTIP_GENERATIONS: RefCell<HashMap<String, u64>> = RefCell::new(HashMap::new());
     static TOOLTIP_BOUNDS: RefCell<HashMap<String, Bounds<Pixels>>> = RefCell::new(HashMap::new());
     static REORDER_DRAG: RefCell<Option<(String, usize, usize)>> = const { RefCell::new(None) };
+    static TOOLTIPS_ENABLED: Cell<bool> = const { Cell::new(true) };
+    #[cfg(all(test, feature = "test-support"))]
+    static TOOLTIP_BUILD_COUNT: Cell<u64> = const { Cell::new(0) };
 }
 
 pub fn disclosure_open(key: &str) -> bool {
@@ -50,6 +52,25 @@ pub fn set_disclosure_open(key: &str, open: bool) {
     DISCLOSURE_OPEN.with(|map| {
         map.borrow_mut().insert(key.to_string(), open);
     });
+}
+
+/// Global switch for GPUI tooltips. Disabling immediately dismisses any visible
+/// tooltip and suppresses hover handling without changing layout.
+pub fn set_tooltips_enabled(enabled: bool) {
+    if TOOLTIPS_ENABLED.replace(enabled) == enabled {
+        return;
+    }
+    if !enabled {
+        TOOLTIP_HOVERED.with(|set| set.borrow_mut().clear());
+        TOOLTIP_EXPANDED.with(|set| set.borrow_mut().clear());
+        TOOLTIP_GENERATIONS.with(|map| map.borrow_mut().clear());
+        TOOLTIP_BOUNDS.with(|map| map.borrow_mut().clear());
+    }
+    crate::host::redraw();
+}
+
+pub fn tooltips_enabled() -> bool {
+    TOOLTIPS_ENABLED.with(Cell::get)
 }
 
 pub fn tooltip_is_hovered(target: &str) -> bool {
@@ -70,47 +91,50 @@ pub fn tooltip_record_bounds(target: String, bounds: Bounds<Pixels>) {
     });
 }
 
+/// Update tooltip visibility for `target_hover`. The complete tooltip (title,
+/// shortcut keys, and body) is revealed once after `delay_ms` and stays visible
+/// while the pointer remains inside; there is no second expansion stage.
 pub fn tooltip_handle_hover(
     target_hover: &str,
     inside: bool,
-    has_detail: bool,
+    _has_detail: bool,
     delay_ms: f64,
     cx: &mut App,
 ) {
+    if !tooltips_enabled() {
+        return;
+    }
     let token = TOOLTIP_GENERATIONS.with(|gens| {
         let mut map = gens.borrow_mut();
         let entry = map.entry(target_hover.to_string()).or_insert(0);
         *entry = entry.wrapping_add(1);
         *entry
     });
-    let mut changed = TOOLTIP_HOVERED.with(|set| {
+    TOOLTIP_HOVERED.with(|set| {
         let mut set = set.borrow_mut();
         if inside {
+            set.insert(target_hover.to_string());
+        } else {
+            set.remove(target_hover);
+        }
+    });
+    let changed = TOOLTIP_EXPANDED.with(|set| {
+        let mut set = set.borrow_mut();
+        if inside && delay_ms <= 0.0 {
             set.insert(target_hover.to_string())
         } else {
             set.remove(target_hover)
         }
     });
-    if !inside || !has_detail {
-        if TOOLTIP_EXPANDED.with(|set| set.borrow_mut().remove(target_hover)) {
-            changed = true;
-        }
-    } else if delay_ms <= 0.0 {
-        if TOOLTIP_EXPANDED.with(|set| set.borrow_mut().insert(target_hover.to_string())) {
-            changed = true;
-        }
-    } else {
-        if TOOLTIP_EXPANDED.with(|set| set.borrow_mut().remove(target_hover)) {
-            changed = true;
-        }
-        let expand_key = target_hover.to_string();
+    if inside && delay_ms > 0.0 {
+        let show_key = target_hover.to_string();
         let dur = std::time::Duration::from_secs_f64(delay_ms / 1000.0);
         cx.spawn(async move |cx| {
             cx.background_executor().timer(dur).await;
             let still_valid = TOOLTIP_GENERATIONS
-                .with(|gens| gens.borrow().get(&expand_key).copied() == Some(token))
-                && TOOLTIP_HOVERED.with(|set| set.borrow().contains(&expand_key));
-            if still_valid && TOOLTIP_EXPANDED.with(|set| set.borrow_mut().insert(expand_key)) {
+                .with(|gens| gens.borrow().get(&show_key).copied() == Some(token))
+                && TOOLTIP_HOVERED.with(|set| set.borrow().contains(&show_key));
+            if still_valid && TOOLTIP_EXPANDED.with(|set| set.borrow_mut().insert(show_key)) {
                 cx.update(|_| crate::host::redraw());
             }
         })
@@ -328,173 +352,165 @@ impl TooltipBubble {
     }
 }
 
+struct EmptyTooltip;
+
+impl Render for EmptyTooltip {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
 impl Render for TooltipBubble {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        if !tooltips_enabled() {
+            return div().into_any_element();
+        }
         self.view()
     }
 }
 
-/// `Tooltip`: attaches a hover tooltip (with optional formatted shortcut keys,
-/// `above` / `below` placement, and progressive `detail`) to its single child.
-pub fn tooltip(c: &Ctx, key: &'static str, props: TooltipProps, child: El) -> El {
-    crate::kit::active().tooltip(c, key, props, child)
-}
-
-pub(crate) fn default_tooltip(c: &Ctx, key: &'static str, props: TooltipProps, child: El) -> El {
+/// Single-stage tooltip card shared by every GPUI kit. The surface uses the
+/// active theme's popup tokens so M3E and the default kit draw the same
+/// dark/light popup surface, and `detail` is shown immediately with the title
+/// after the configured hover delay.
+pub fn standard_tooltip(c: &Ctx, key: &'static str, props: TooltipProps, child: El) -> El {
+    let target_bounds = c.key(key);
+    let bounds_probe = canvas(
+        move |b, _, _| {
+            tooltip_record_bounds(target_bounds.clone(), b);
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0();
+    if !tooltips_enabled() {
+        return c
+            .grow()
+            .apply(div().id(c.element_id(key)).relative())
+            .child(bounds_probe)
+            .child(child)
+            .into_any_element();
+    }
     let formatted_keys = props
         .keys
         .as_deref()
         .map(format_shortcut_keys)
         .filter(|s| !s.is_empty());
     let detail = props.detail.filter(|d| !d.trim().is_empty());
-    let has_detail = detail.is_some();
-    if props.placement.is_none() && !has_detail {
-        let grow = c.grow();
-        let c = c.clone();
-        let text = props.content;
-        let keys = formatted_keys;
-        return grow
-            .apply(div().id(c.element_id(key)))
-            .tooltip(move |_window, cx: &mut App| {
-                let c = c.clone();
-                let text = text.clone();
-                let keys = keys.clone();
-                cx.new(move |_| TooltipBubble {
-                    c,
-                    text,
-                    keys,
-                    detail: None,
-                })
-                .into()
-            })
-            .child(child)
-            .into_any_element();
-    }
-    let target = c.key(key);
-    let hovered = TOOLTIP_HOVERED.with(|set| set.borrow().contains(&target));
-    let expanded = has_detail && TOOLTIP_EXPANDED.with(|set| set.borrow().contains(&target));
-    let bubble = TooltipBubble {
-        c: c.clone(),
-        text: props.content,
-        keys: formatted_keys,
-        detail: if expanded { detail } else { None },
-    };
     let delay_ms = props.detail_delay.unwrap_or(500.0).max(0.0);
-    let target_hover = target.clone();
-    let target_down = target.clone();
-    let target_bounds = target.clone();
-    let above = props.placement != Some("below");
-    let bounds = TOOLTIP_BOUNDS.with(|map| map.borrow().get(&target).copied());
-    c.grow()
-        .apply(div().id(c.element_id(key)).relative())
-        .on_hover(move |inside, _window, cx| {
-            let token = TOOLTIP_GENERATIONS.with(|gens| {
-                let mut map = gens.borrow_mut();
-                let entry = map.entry(target_hover.clone()).or_insert(0);
-                *entry = entry.wrapping_add(1);
-                *entry
-            });
-            let mut changed = TOOLTIP_HOVERED.with(|set| {
-                let mut set = set.borrow_mut();
-                if *inside {
-                    set.insert(target_hover.clone())
-                } else {
-                    set.remove(&target_hover)
-                }
-            });
-            if !*inside || !has_detail {
-                if TOOLTIP_EXPANDED.with(|set| set.borrow_mut().remove(&target_hover)) {
-                    changed = true;
-                }
-            } else if delay_ms <= 0.0 {
-                if TOOLTIP_EXPANDED.with(|set| set.borrow_mut().insert(target_hover.clone())) {
-                    changed = true;
-                }
-            } else {
-                if TOOLTIP_EXPANDED.with(|set| set.borrow_mut().remove(&target_hover)) {
-                    changed = true;
-                }
-                let expand_key = target_hover.clone();
-                let dur = std::time::Duration::from_secs_f64(delay_ms / 1000.0);
-                cx.spawn(async move |cx| {
-                    cx.background_executor().timer(dur).await;
-                    let still_valid = TOOLTIP_GENERATIONS
-                        .with(|gens| gens.borrow().get(&expand_key).copied() == Some(token))
-                        && TOOLTIP_HOVERED.with(|set| set.borrow().contains(&expand_key));
-                    if still_valid
-                        && TOOLTIP_EXPANDED.with(|set| set.borrow_mut().insert(expand_key))
-                    {
-                        cx.update(|_| crate::host::redraw());
-                    }
-                })
-                .detach();
-            }
-            if changed {
-                crate::host::redraw();
-            }
+    let bubble_c = c.clone();
+    let text = props.content;
+    let keys = formatted_keys;
+    let tooltip_id = gpui::ElementId::Name(format!("{}|tooltip", c.key(key)).into());
+    let build_tooltip = move |_: &mut Window, cx: &mut App| {
+        if !tooltips_enabled() {
+            return cx.new(|_| EmptyTooltip).into();
+        }
+        #[cfg(all(test, feature = "test-support"))]
+        TOOLTIP_BUILD_COUNT.with(|count| count.set(count.get() + 1));
+        let text = text.clone();
+        let keys = keys.clone();
+        let detail = detail.clone();
+        let bubble_c = bubble_c.clone();
+        cx.new(move |_| TooltipBubble {
+            c: bubble_c,
+            text,
+            keys,
+            detail,
         })
-        .capture_any_mouse_down(move |_, _, _| {
-            TOOLTIP_GENERATIONS.with(|gens| {
-                let mut map = gens.borrow_mut();
-                let entry = map.entry(target_down.clone()).or_insert(0);
-                *entry = entry.wrapping_add(1);
-            });
-            let hid = TOOLTIP_HOVERED.with(|set| set.borrow_mut().remove(&target_down));
-            let collapsed = TOOLTIP_EXPANDED.with(|set| set.borrow_mut().remove(&target_down));
-            if hid || collapsed {
-                crate::host::redraw();
-            }
-        })
-        .child(
-            canvas(
-                move |b, _, _| {
-                    TOOLTIP_BOUNDS.with(|map| {
-                        map.borrow_mut().insert(target_bounds.clone(), b);
-                    });
-                },
-                |_, _, _, _| {},
-            )
-            .absolute()
-            .inset_0(),
-        )
+        .into()
+    };
+    // Some interactive children (for example MaterialButton in M3E) install a
+    // `BlockMouseExceptScroll` hitbox. GPUI's hit test stops collecting hover
+    // hitboxes at that control, so a tooltip attached to the ancestor wrapper
+    // would never be considered hovered. Put the native tooltip on a
+    // transparent overlay after the child so its normal hitbox sits above the
+    // blocking control, while clicks and scrolling still reach the child.
+    let placement = match props.placement {
+        Some("above") => Some(gpui::TooltipPlacement::Above),
+        Some("below") => Some(gpui::TooltipPlacement::Below),
+        _ => None,
+    };
+    let mut overlay = div()
+        .id(tooltip_id)
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .tooltip(build_tooltip)
+        .tooltip_show_delay(std::time::Duration::from_secs_f64(delay_ms / 1000.0));
+    if let Some(placement) = placement {
+        overlay = overlay.tooltip_placement(placement);
+    }
+    let wrapper = div()
+        .id(c.element_id(key))
+        .relative()
+        .child(bounds_probe)
         .child(child)
-        .when(hovered, |el| {
-            let placed = match bounds {
-                Some(rect) => {
-                    let gap = px(6.0);
-                    let anchor = if above {
-                        Anchor::BottomLeft
-                    } else {
-                        Anchor::TopLeft
-                    };
-                    let y = if above {
-                        rect.top() - gap
-                    } else {
-                        rect.bottom() + gap
-                    };
-                    anchored()
-                        .position_mode(AnchoredPositionMode::Window)
-                        .anchor(anchor)
-                        .position(point(rect.left(), y))
-                }
-                None => anchored()
-                    .anchor(if above {
-                        Anchor::BottomLeft
-                    } else {
-                        Anchor::TopLeft
-                    })
-                    .offset(point(px(0.0), px(if above { -6.0 } else { 6.0 }))),
-            };
-            el.child(
-                deferred(
-                    placed
-                        .snap_to_window_with_margin(px(8.0))
-                        .child(bubble.view()),
-                )
-                .with_priority(2),
-            )
-        })
-        .into_any_element()
+        .child(overlay);
+    c.grow().apply(wrapper).into_any_element()
+}
+
+/// Shared visual card for GPUI native controls that own their hover surface.
+/// Mirrors the `Tooltip` IR: title, optional detail, popup surface/border, and
+/// the same geometry as the generic component.
+pub fn native_tooltip_card(
+    title: impl Into<String>,
+    detail: impl Into<String>,
+    surface: gpui::Rgba,
+    border: gpui::Rgba,
+    text_primary: gpui::Rgba,
+    text_secondary: gpui::Rgba,
+) -> gpui::AnyElement {
+    let title = title.into();
+    let detail = detail.into();
+    let has_detail = !detail.trim().is_empty();
+    let mut card = div()
+        .occlude()
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .px(px(9.0))
+        .py(px(6.0))
+        .rounded(px(6.0))
+        .bg(surface)
+        .border_1()
+        .border_color(border)
+        .shadow_md()
+        .when(has_detail, |el| el.w(px(298.0)))
+        .when(!has_detail, |el| el.max_w(px(298.0)))
+        .child(
+            div()
+                .min_w(px(0.0))
+                .text_size(px(12.0))
+                .line_height(px(16.0))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(text_primary)
+                .child(title),
+        );
+    if has_detail {
+        card = card.child(
+            div()
+                .w_full()
+                .min_w(px(0.0))
+                .text_size(px(11.5))
+                .line_height(px(16.0))
+                .text_color(text_secondary)
+                .child(detail),
+        );
+    }
+    card.into_any_element()
+}
+
+/// `Tooltip`: attaches a hover tooltip (with optional formatted shortcut keys,
+/// `above` / `below` placement, and a directly shown `detail` body) to its
+/// single child. `detail_delay` is the whole-tooltip reveal delay.
+pub fn tooltip(c: &Ctx, key: &'static str, props: TooltipProps, child: El) -> El {
+    crate::kit::active().tooltip(c, key, props, child)
+}
+
+pub(crate) fn default_tooltip(c: &Ctx, key: &'static str, props: TooltipProps, child: El) -> El {
+    standard_tooltip(c, key, props, child)
 }
 
 pub struct BannerProps {
@@ -2311,4 +2327,290 @@ pub(crate) fn default_refreshable(
     });
     let ir = ir_refreshable(RefreshableSpec { refreshing });
     GpuiRenderer::new(c).slot_one("body", child).render(&ir)
+}
+
+#[cfg(all(test, feature = "test-support"))]
+mod gpui_tooltip_tests {
+    use super::*;
+    use crate::ctx::Win;
+    use crate::theme;
+    use gpui::{
+        AnyWindowHandle, Context, InputEvent, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent,
+        Render, ScrollDelta, ScrollEvent, ScrollHandle, ScrollSource, TestAppContext, TouchPhase,
+        Window, point, px,
+    };
+    use std::cell::Cell;
+    use std::time::Duration;
+
+    struct TooltipHitTestView {
+        win: Rc<Win>,
+        clicks: Rc<Cell<u32>>,
+        scroll: ScrollHandle,
+    }
+
+    impl Render for TooltipHitTestView {
+        fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let viewport = window.viewport_size();
+            self.win.width.set(f32::from(viewport.width));
+            self.win.height.set(f32::from(viewport.height));
+            let c = Ctx::root(
+                theme::of(false, None),
+                (None, None),
+                Rc::clone(&self.win),
+                "tooltip-regression",
+                None,
+            );
+            let clicks = Rc::clone(&self.clicks);
+            let button = div()
+                .id("blocking-child")
+                .flex()
+                .items_center()
+                .justify_center()
+                .w(px(96.0))
+                .h(px(32.0))
+                .block_mouse_except_scroll()
+                .on_click(move |_, _, _| clicks.set(clicks.get() + 1))
+                .child("Button")
+                .into_any_element();
+            let tooltip = standard_tooltip(
+                &c,
+                "regression-tip",
+                TooltipProps {
+                    content: "Tooltip title".to_string(),
+                    keys: Some("cmd+k".to_string()),
+                    placement: None,
+                    detail: Some("Tooltip detail".to_string()),
+                    detail_delay: Some(0.0),
+                },
+                button,
+            );
+            let content = div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .child(div().h(px(8.0)))
+                .child(tooltip)
+                .child(div().h(px(300.0)));
+            div().size_full().child(
+                div()
+                    .id("scroll-region")
+                    .w(px(200.0))
+                    .h(px(120.0))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .child(content),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn overlay_tooltip_survives_blocking_child_and_preserves_click_and_scroll(
+        cx: &mut TestAppContext,
+    ) {
+        set_tooltips_enabled(true);
+        TOOLTIP_BUILD_COUNT.with(|count| count.set(0));
+
+        let win = Win::new(
+            0,
+            1,
+            "tooltip-regression".into(),
+            Vec::new(),
+            (400.0, 400.0),
+            None,
+        );
+        let clicks = Rc::new(Cell::new(0));
+        let scroll = ScrollHandle::new();
+        let window = cx.add_window({
+            let win = Rc::clone(&win);
+            let clicks = Rc::clone(&clicks);
+            let scroll = scroll.clone();
+            move |_, _| TooltipHitTestView {
+                win,
+                clicks,
+                scroll,
+            }
+        });
+        let handle = AnyWindowHandle::from(window);
+
+        for _ in 0..2 {
+            cx.update_window(handle, |_, window, cx| window.draw(cx).clear(cx))
+                .unwrap();
+        }
+
+        let point_on_button = point(px(48.0), px(24.0));
+
+        // The child has a `BlockMouseExceptScroll` hitbox. The tooltip's
+        // overlay hitbox sits after it and must still trigger a native tooltip.
+        cx.update_window(handle, |_, window, cx| {
+            window.simulate_mouse_move(point_on_button, cx);
+        })
+        .unwrap();
+        cx.executor().advance_clock(Duration::from_millis(20));
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+
+        assert!(
+            TOOLTIP_BUILD_COUNT.with(Cell::get) > 0,
+            "native tooltip should be built while hovering over the blocking child"
+        );
+
+        // The transparent overlay must not intercept button clicks.
+        cx.update_window(handle, |_, window, cx| {
+            window.dispatch_event(
+                MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: point_on_button,
+                    modifiers: Modifiers::default(),
+                    click_count: 1,
+                    first_mouse: false,
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.dispatch_event(
+                MouseUpEvent {
+                    button: MouseButton::Left,
+                    position: point_on_button,
+                    modifiers: Modifiers::default(),
+                    click_count: 1,
+                }
+                .to_platform_input(),
+                cx,
+            );
+        })
+        .unwrap();
+        assert_eq!(clicks.get(), 1, "child button click should still fire");
+
+        // Scrolling over the tooltip target must still move the scroll view.
+        cx.update_window(handle, |_, window, cx| {
+            window.dispatch_event(
+                ScrollEvent {
+                    position: point_on_button,
+                    delta: ScrollDelta::Pixels(point(px(0.0), px(-30.0))),
+                    modifiers: Modifiers::default(),
+                    touch_phase: TouchPhase::Moved,
+                    source: ScrollSource::default(),
+                }
+                .to_platform_input(),
+                cx,
+            );
+        })
+        .unwrap();
+        cx.update_window(handle, |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+        assert!(
+            scroll.offset().y < px(0.0),
+            "scroll wheel over the tooltip target should still scroll, got {:?}",
+            scroll.offset()
+        );
+    }
+
+    struct TooltipPlacementView {
+        win: Rc<Win>,
+        placement: Option<&'static str>,
+        target_key: Rc<RefCell<Option<String>>>,
+    }
+
+    impl Render for TooltipPlacementView {
+        fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let viewport = window.viewport_size();
+            self.win.width.set(f32::from(viewport.width));
+            self.win.height.set(f32::from(viewport.height));
+            let c = Ctx::root(
+                theme::of(false, None),
+                (None, None),
+                Rc::clone(&self.win),
+                "tooltip-placement",
+                None,
+            );
+            *self.target_key.borrow_mut() = Some(c.key("placed-tip"));
+            let button = div()
+                .id("anchored-child")
+                .w(px(96.0))
+                .h(px(32.0))
+                .child("Button")
+                .into_any_element();
+            let tip = standard_tooltip(
+                &c,
+                "placed-tip",
+                TooltipProps {
+                    content: "Anchored title".to_string(),
+                    keys: None,
+                    placement: self.placement,
+                    detail: None,
+                    detail_delay: Some(0.0),
+                },
+                button,
+            );
+            div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(tip)
+        }
+    }
+
+    #[gpui::test]
+    fn tooltip_placement_anchors_above_and_below_target(cx: &mut TestAppContext) {
+        set_tooltips_enabled(true);
+        for (placement, expect_above) in [(Some("above"), true), (Some("below"), false)] {
+            let win = Win::new(
+                0,
+                1,
+                "tooltip-placement".into(),
+                Vec::new(),
+                (400.0, 400.0),
+                None,
+            );
+            let target_key = Rc::new(RefCell::new(None));
+            let window = cx.add_window({
+                let win = Rc::clone(&win);
+                let target_key = Rc::clone(&target_key);
+                move |_, _| TooltipPlacementView {
+                    win,
+                    placement,
+                    target_key,
+                }
+            });
+            let handle = AnyWindowHandle::from(window);
+            for _ in 0..2 {
+                cx.update_window(handle, |_, window, cx| window.draw(cx).clear(cx))
+                    .unwrap();
+            }
+
+            let key = target_key
+                .borrow()
+                .clone()
+                .expect("tooltip key recorded during render");
+            let target_bounds = tooltip_bounds(&key).expect("target bounds recorded");
+            let hover_point = target_bounds.center();
+            cx.update_window(handle, |_, window, cx| {
+                window.simulate_mouse_move(hover_point, cx);
+            })
+            .unwrap();
+            cx.executor().advance_clock(Duration::from_millis(20));
+            cx.run_until_parked();
+            let painted_bounds = cx
+                .update_window(handle, |_, window, cx| {
+                    window.draw(cx).clear(cx);
+                    window.active_tooltip_bounds()
+                })
+                .unwrap()
+                .expect("native tooltip should be painted");
+
+            if expect_above {
+                assert!(
+                    painted_bounds.bottom() <= target_bounds.top(),
+                    "placement=above should sit above target: tooltip={painted_bounds:?}, target={target_bounds:?}"
+                );
+            } else {
+                assert!(
+                    painted_bounds.top() >= target_bounds.bottom(),
+                    "placement=below should sit below target: tooltip={painted_bounds:?}, target={target_bounds:?}"
+                );
+            }
+        }
+    }
 }

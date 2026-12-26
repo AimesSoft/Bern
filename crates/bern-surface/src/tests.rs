@@ -702,7 +702,18 @@ fn progressive_tooltip_detail_wraps_within_padded_bubble_without_line_cap() {
         panic!("tooltip should lower to BoxNode");
     };
     assert_eq!(bubble.part, "bern-tooltip");
+    assert_eq!(bubble.layout.width, Length::Px(298.0));
     assert_eq!(bubble.layout.max_width, Some(Length::Px(298.0)));
+    let header = bubble
+        .children
+        .iter()
+        .find_map(|child| match child {
+            SurfaceNode::Box(b) if b.part == "bern-tooltip-header" => Some(b),
+            _ => None,
+        })
+        .expect("missing bern-tooltip-header container");
+    assert_eq!(header.layout.width, Length::Full);
+    assert_eq!(header.layout.min_width, Some(Length::Px(0.0)));
     let detail_box = bubble
         .children
         .iter()
@@ -711,6 +722,7 @@ fn progressive_tooltip_detail_wraps_within_padded_bubble_without_line_cap() {
             _ => None,
         })
         .expect("missing bern-tooltip-detail container");
+    assert_eq!(detail_box.layout.width, Length::Full);
     assert_eq!(detail_box.layout.min_width, Some(Length::Px(0.0)));
     assert_eq!(detail_box.layout.max_width, Some(Length::Full));
     let detail_text = detail_box
@@ -734,6 +746,25 @@ fn progressive_tooltip_detail_wraps_within_padded_bubble_without_line_cap() {
     };
     assert_eq!(zero_text.lines, None);
     assert!(!zero_text.truncate);
+
+    let SurfaceNode::Box(short) = controls::tooltip(controls::TooltipSpec {
+        content: "A tooltip title that can grow long without a detail body".into(),
+        keys: Some("B".into()),
+        detail: None,
+    }) else {
+        panic!("tooltip should lower to BoxNode");
+    };
+    assert_eq!(short.layout.max_width, Some(Length::Px(298.0)));
+    let title = short
+        .children
+        .iter()
+        .find_map(|child| match child {
+            SurfaceNode::Text(t) => Some(t),
+            _ => None,
+        })
+        .expect("missing tooltip title");
+    assert_eq!(title.lines, None);
+    assert!(!title.truncate);
 }
 
 #[test]

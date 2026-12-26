@@ -108,6 +108,8 @@ mod tests {
     fn shared_runtime_has_no_phone_material_or_rewritten_signatures() {
         let files = super::files("audio", "dev.bern.probe", &[]);
         assert!(files.len() >= 10);
+        let mut tooltip_state_defs = 0usize;
+        let mut tooltip_setter_defs = 0usize;
         for file in files {
             let source = String::from_utf8(file.contents).unwrap();
             assert!(!source.contains("androidx.compose.material3"));
@@ -116,6 +118,10 @@ mod tests {
             assert!(!source.contains("/*bern:engine-opens*/"));
             assert!(!source.contains("/*bern:icon-branches*/"));
             assert!(!source.contains("/*bern:app-icon-branches*/"));
+            tooltip_state_defs += source.matches("val bernTooltipsEnabled =").count();
+            tooltip_setter_defs += source.matches("fun setBernTooltipsEnabled(").count();
         }
+        assert_eq!(tooltip_state_defs, 1);
+        assert_eq!(tooltip_setter_defs, 1);
     }
 }

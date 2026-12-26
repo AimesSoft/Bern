@@ -56,7 +56,7 @@ For each `NativeView`, the backend exposes:
 - Every `NativeValue(name:, value:)` and `NativeText(name:, content:)` as a read-only field in `Props`.
 - Every `NativeDraft(name:, value:)` as a read-only field in `Props` and a `set_<name>` / `set<Name>` callback in `Actions`.
 - Every entry (`NativeAction`, `NativeNumber`, `NativeBool`, `NativeInput`) with its localized `<id>_label` / `<id>Label` in `Props`, current value (`level`, `boosted`, `date`, plus `min` / `max` / optional `step` for `NativeNumber`), and its typed callback in `Actions` (`reset`, `set_level` / `setLevel`, `set_boosted` / `setBoosted`, `set_date` / `setDate`).
-- A read-only `Theme` with `dark` / `is_dark` and semantic colors (`accent`, `surface`, `text_primary` / `textPrimary`, `text_secondary` / `textSecondary`, `border` mapped to `control.border`).
+- A read-only `Theme` with `dark` / `is_dark` and semantic colors (`accent`, `surface`, `text_primary` / `textPrimary`, `text_secondary` / `textSecondary`, `border` mapped to `control.border`). On GPUI (`ui = "gpui"` / `ui = "gpui-md3e"`), `Theme` also provides `popup_surface` (`popup.surface`) and `popup_border` (`popup.border`) for floating overlays and native tooltip cards.
 
 | Backend | File suffix | Entry point & naming | `Props` read model | Build integration |
 | --- | --- | --- | --- | --- |
@@ -114,7 +114,7 @@ Companion files must stay inside the project root and go through the same hardco
 - **Android (`compose`)**: Use standard Compose Material 3 composables or embed classic Android widgets through `androidx.compose.ui.viewinterop.AndroidView`. Omit `package` declarations in `*.compose.kt`; the generator hoists your `import` lines under the per-view subpackage.
 - **Linux (`gtk`)**: `bern-gtk` re-exports `gtk`, `adw`, `gio` and `glib`. Read `props` inside `bern_gtk::reactive::effect(...)` and guard widget signal callbacks against re-entrant sync updates.
 - **Linux (`qt`)**: `.qt.cpp` files are included directly inside `namespace native_<sym>`, so omit top-level `#include` lines and `Q_OBJECT` macros (use `QQuickItem` + Qt 6 Scene Graph `QSG*` / `QSGRendererInterface` APIs for GPU-accelerated rendering, `QQuickPaintedItem`, or QML via `B::CreateQmlItem`). `.qt.qml` files mount through `B::QmlNativeHost` with reactive `bernProps`, `bernActions`, and `bernTheme` bindings.
-- **Desktop GPU (`gpui` / `gpui-md3e`)**: Targets using `ui = "gpui-md3e"` reuse the same `gpui: "<file>.gpui.rs"` file and `render(props, actions, theme)` entry point as `ui = "gpui"`, receiving the active Material 3 Expressive theme colors through `Theme`.
+- **Desktop GPU (`gpui` / `gpui-md3e`)**: Targets using `ui = "gpui-md3e"` reuse the same `gpui: "<file>.gpui.rs"` file and `render(props, actions, theme)` entry point as `ui = "gpui"`, receiving the active Material 3 Expressive theme colors (including `popup_surface` and `popup_border`) through `Theme`.
 - **Web (`web`)**: Use the `effect` and `onCleanup` callbacks passed into `mount(...)` instead of re-importing `./bern.js` directly. Browser-native ESM URL imports work directly without a bundler.
 
 ## Verification (`examples/native-controls`)

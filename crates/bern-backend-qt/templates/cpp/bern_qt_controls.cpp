@@ -2042,26 +2042,97 @@ void LanguagePicker(Parent const& p, Ctx const& c, char const* id, Str label, bo
 // ---------------------------------------------------------------------------
 // Feedback, Data & Overlay controls
 
+void HideBernTooltip(QObject* tip);
+
+namespace {
+bool g_bernTooltipsEnabled = true;
+QList<QPointer<QObject>> g_bernTooltips;
+
+void PruneDeadBernTooltips() {
+    g_bernTooltips.erase(
+        std::remove_if(
+            g_bernTooltips.begin(),
+            g_bernTooltips.end(),
+            [](QPointer<QObject> const& tip) { return tip.isNull(); }),
+        g_bernTooltips.end());
+}
+}
+
+bool BernTooltipsEnabled() {
+    return g_bernTooltipsEnabled;
+}
+
+void SetBernTooltipsEnabled(bool enabled) {
+    if (g_bernTooltipsEnabled == enabled) return;
+    g_bernTooltipsEnabled = enabled;
+    PruneDeadBernTooltips();
+    if (!enabled) {
+        for (QPointer<QObject> const& tip : g_bernTooltips) {
+            if (tip) HideBernTooltip(tip);
+        }
+    }
+}
+
+QObject* CreateBernTooltip(QQuickItem* anchor) {
+    PruneDeadBernTooltips();
+    return CreateQmlObject("qrc:/Bern/BernToolTip.qml", nullptr, anchor);
+}
+
+void ShowBernTooltip(QObject* tip, QQuickItem* anchor, QString const& label, QString const& detail,
+    QString const& keys, char const* placement, double delayMs) {
+    if (!tip || !anchor) return;
+    if (!g_bernTooltipsEnabled) {
+        HideBernTooltip(tip);
+        return;
+    }
+    PruneDeadBernTooltips();
+    if (!g_bernTooltips.contains(tip)) g_bernTooltips.append(tip);
+    if (label.isEmpty() && detail.isEmpty() && keys.isEmpty()) {
+        HideBernTooltip(tip);
+        return;
+    }
+    QQuickWindow* win = anchor->window();
+    QQuickItem* parent = win ? win->contentItem() : nullptr;
+    if (!parent) return;
+    QObject* currentParent = tip->property("parent").value<QObject*>();
+    if (currentParent != static_cast<QObject*>(parent)) {
+        if (tip->property("opened").toBool()) {
+            QMetaObject::invokeMethod(tip, "hideNow");
+        }
+        tip->setProperty("parent", QVariant::fromValue(static_cast<QObject*>(parent)));
+    }
+    tip->setProperty("labelText", label);
+    tip->setProperty("detailText", detail);
+    tip->setProperty("shortcutText", keys);
+    tip->setProperty("anchorItem", QVariant::fromValue(anchor));
+    tip->setProperty("placement", placement ? QString::fromUtf8(placement) : QStringLiteral("above"));
+    tip->setProperty("showDelay", std::max(0.0, delayMs));
+    QMetaObject::invokeMethod(tip, "present");
+}
+
+void HideBernTooltip(QObject* tip) {
+    if (tip) QMetaObject::invokeMethod(tip, "hideNow");
+}
+
 void Tooltip(Parent const& p, Ctx const& c, TooltipProps props, Build children) {
     auto* wrap = new BernBoxItem(BoxMode::Layers);
     wrap->setAcceptHoverEvents(true);
-    QObject* tip = CreateQmlObject("qrc:/Bern/BernToolTip.qml", nullptr, wrap);
+    QObject* tip = CreateBernTooltip(wrap);
 
     QPointer<QObject> weakTip(tip);
     QPointer<BernBoxItem> weakWrap(wrap);
     if (tip) {
-        tip->setProperty("parent", QVariant::fromValue(static_cast<QObject*>(wrap)));
         auto* filter = new BernInteractionFilter(wrap);
-        filter->handler = [weakTip, c, props](QObject*, QEvent* ev) -> bool {
-            if (!weakTip) return false;
+        filter->handler = [weakTip, weakWrap, c, props](QObject*, QEvent* ev) -> bool {
+            if (!weakTip || !weakWrap) return false;
             if (ev->type() == QEvent::HoverEnter) {
                 QString text = props.content ? props.content(c) : QString();
+                QString detail = props.detail ? props.detail(c) : QString();
                 QString keys = props.boundKeys ? props.boundKeys(c) : (props.keys ? Wide(props.keys) : QString());
-                weakTip->setProperty("labelText", text);
-                weakTip->setProperty("shortcutText", keys);
-                weakTip->setProperty("visible", true);
-            } else if (ev->type() == QEvent::HoverLeave) {
-                weakTip->setProperty("visible", false);
+                double delay = props.detailDelay >= 0.0 ? props.detailDelay : 500.0;
+                ShowBernTooltip(weakTip, weakWrap, text, detail, keys, props.placement, delay);
+            } else if (ev->type() == QEvent::HoverLeave || ev->type() == QEvent::MouseButtonPress) {
+                HideBernTooltip(weakTip);
             }
             return false;
         };

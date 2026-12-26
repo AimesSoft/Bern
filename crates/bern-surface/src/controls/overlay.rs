@@ -495,6 +495,7 @@ pub fn tooltip(spec: TooltipSpec) -> SurfaceNode {
             .with_layout(Layout {
                 direction: Axis::Horizontal,
                 align: Align::Center,
+                flex_shrink: Some(0.0),
                 padding: Edges::xy(5.0, 1.0),
                 ..Layout::default()
             })
@@ -541,6 +542,8 @@ pub fn tooltip(spec: TooltipSpec) -> SurfaceNode {
                 direction: Axis::Horizontal,
                 align: Align::Center,
                 gap: 6.0,
+                width: Length::Full,
+                min_width: Some(Length::Px(0.0)),
                 ..Layout::default()
             })
             .child(SurfaceNode::Text(TextNode {
@@ -552,7 +555,7 @@ pub fn tooltip(spec: TooltipSpec) -> SurfaceNode {
                     ..Typography::default()
                 },
                 color: ColorValue::Role("text.primary"),
-                lines: Some(1),
+                lines: None,
                 truncate: false,
                 selectable: false,
             }));
@@ -563,9 +566,9 @@ pub fn tooltip(spec: TooltipSpec) -> SurfaceNode {
             .with_role(AriaRole::Tooltip)
             .with_layout(Layout {
                 direction: Axis::Vertical,
-                align: Align::Start,
                 gap: 4.0,
                 padding: Edges::xy(9.0, 6.0),
+                width: Length::Px(298.0),
                 max_width: Some(Length::Px(298.0)),
                 ..Layout::default()
             })
@@ -574,6 +577,8 @@ pub fn tooltip(spec: TooltipSpec) -> SurfaceNode {
             .child(
                 BoxNode::new("bern-tooltip-detail")
                     .with_layout(Layout {
+                        direction: Axis::Vertical,
+                        width: Length::Full,
                         min_width: Some(Length::Px(0.0)),
                         max_width: Some(Length::Full),
                         ..Layout::default()
@@ -602,6 +607,7 @@ pub fn tooltip(spec: TooltipSpec) -> SurfaceNode {
             align: Align::Center,
             gap: 6.0,
             padding: Edges::xy(8.0, 4.0),
+            max_width: Some(Length::Px(298.0)),
             ..Layout::default()
         })
         .with_style(bubble_style)
@@ -614,7 +620,7 @@ pub fn tooltip(spec: TooltipSpec) -> SurfaceNode {
                 ..Typography::default()
             },
             color: ColorValue::Role("text.primary"),
-            lines: Some(1),
+            lines: None,
             truncate: false,
             selectable: false,
         }));

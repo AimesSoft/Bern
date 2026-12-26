@@ -1026,7 +1026,7 @@ inline controls::Grid Header(std::shared_ptr<Page> page, TextFn fallback, bool s
         if (!page) return;
         page->version.Track();
         auto backLabel = bern::Text::Tr("bern.navigation.back");
-        controls::ToolTipService::SetToolTip(back, winrt::box_value(backLabel));
+        SetToolTip(back, winrt::box_value(backLabel));
         xaml::Automation::AutomationProperties::SetName(back, backLabel);
         back.Visibility(page->Back() ? xaml::Visibility::Visible : xaml::Visibility::Collapsed);
         if (auto widget = page->TitleWidget()) {
@@ -2088,7 +2088,7 @@ inline void Tab(Parent const& p, Ctx const& ctx, TabSpec spec) {
         Reactive::Run([item, label, ctx] {
             auto name = label(ctx);
             xaml::Automation::AutomationProperties::SetName(item, name);
-            controls::ToolTipService::SetToolTip(item, winrt::box_value(name));
+            SetToolTip(item, winrt::box_value(name));
         });
     entry.item = item;
     auto token = entry.token;
@@ -2579,7 +2579,7 @@ inline xaml::FrameworkElement ControlBar(Ctx const& ctx, std::string const& id, 
         bool playing = state && state->Playing();
         auto playLabel = bern::Text::Tr(playing ? "bern.media.pause" : "bern.media.play");
         playIcon.Glyph(Icons::Glyph(playing ? "pause.fill" : "play.fill"));
-        controls::ToolTipService::SetToolTip(play, winrt::box_value(playLabel));
+        SetToolTip(play, winrt::box_value(playLabel));
         xaml::Automation::AutomationProperties::SetName(play, playLabel);
         play.IsEnabled(state && state->Playable());
         int64_t duration = state && state->durationMs ? *state->durationMs : 0;
@@ -2602,7 +2602,7 @@ inline xaml::FrameworkElement ControlBar(Ctx const& ctx, std::string const& id, 
         bool muted = state && state->muted;
         auto muteLabel = bern::Text::Tr(muted ? "bern.media.unmute" : "bern.media.mute");
         muteIcon.Glyph(Icons::Glyph(muted ? "speaker.slash.fill" : "speaker.wave.3.fill"));
-        controls::ToolTipService::SetToolTip(mute, winrt::box_value(muteLabel));
+        SetToolTip(mute, winrt::box_value(muteLabel));
         xaml::Automation::AutomationProperties::SetName(mute, muteLabel);
         bool controllable = state && state->Controllable();
         mute.IsEnabled(controllable);

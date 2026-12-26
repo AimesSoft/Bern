@@ -5067,10 +5067,10 @@ fn sized_button_avoids_clipping_and_outer_tooltip_suppresses_inner_default_tips(
     }
     for expected in [
         "children(p, text ? ctx.WithTooltip() : ctx);",
-        "if (!hasTooltip) controls::ToolTipService::SetToolTip(icon, winrt::box_value(name));",
-        "if (!hasTooltip) controls::ToolTipService::SetToolTip(button, winrt::box_value(name));",
-        "if (!hasTooltip) controls::ToolTipService::SetToolTip(toggle, winrt::box_value(name));",
-        "if (text && icon && !ctx.hasTooltip) Reactive::Run([plain, text] { controls::ToolTipService::SetToolTip(plain, winrt::box_value(text())); });",
+        "if (!hasTooltip) SetToolTip(icon, winrt::box_value(name));",
+        "if (!hasTooltip) SetToolTip(button, winrt::box_value(name));",
+        "if (!hasTooltip) SetToolTip(toggle, winrt::box_value(name));",
+        "if (text && icon && !ctx.hasTooltip) Reactive::Run([plain, text] { SetToolTip(plain, winrt::box_value(text())); });",
     ] {
         assert!(
             widgets.contains(expected),
@@ -5079,7 +5079,7 @@ fn sized_button_avoids_clipping_and_outer_tooltip_suppresses_inner_default_tips(
     }
     for expected in [
         "auto inner = ctx.WithoutTooltip();",
-        "if (!hasTooltip) controls::ToolTipService::SetToolTip(button, winrt::box_value(name));",
+        "if (!hasTooltip) SetToolTip(button, winrt::box_value(name));",
     ] {
         assert!(
             features.contains(expected),
@@ -5088,7 +5088,7 @@ fn sized_button_avoids_clipping_and_outer_tooltip_suppresses_inner_default_tips(
     }
     assert_eq!(
         features
-            .matches("if (!hasTooltip) controls::ToolTipService::SetToolTip(button, winrt::box_value(name));")
+            .matches("if (!hasTooltip) SetToolTip(button, winrt::box_value(name));")
             .count(),
         2,
         "PopoverButton and SplitButton should both guard default tooltips with !hasTooltip"
@@ -10571,4 +10571,148 @@ int main() {{
         String::from_utf8_lossy(&result.stderr)
     );
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn set_tooltip_is_defined_before_all_call_sites_in_pch_include_order() {
+    let pch = include_str!("../templates/cpp/bern_pch.h");
+    let ordered_files: [(&str, &str); 9] = [
+        (
+            "bern_ui_core.inl",
+            include_str!("../templates/cpp/bern_ui_core.inl"),
+        ),
+        (
+            "bern_ui_motion.inl",
+            include_str!("../templates/cpp/bern_ui_motion.inl"),
+        ),
+        (
+            "bern_ui_drawing.inl",
+            include_str!("../templates/cpp/bern_ui_drawing.inl"),
+        ),
+        (
+            "bern_ui_widgets.inl",
+            include_str!("../templates/cpp/bern_ui_widgets.inl"),
+        ),
+        (
+            "bern_ui_svg.inl",
+            include_str!("../templates/cpp/bern_ui_svg.inl"),
+        ),
+        (
+            "bern_ui_structure.inl",
+            include_str!("../templates/cpp/bern_ui_structure.inl"),
+        ),
+        (
+            "bern_ui_features.inl",
+            include_str!("../templates/cpp/bern_ui_features.inl"),
+        ),
+        (
+            "bern_ui_scene.inl",
+            include_str!("../templates/cpp/bern_ui_scene.inl"),
+        ),
+        (
+            "bern_ui_windows.inl",
+            include_str!("../templates/cpp/bern_ui_windows.inl"),
+        ),
+    ];
+
+    // Confirm bern_pch.h includes the `.inl` units in this exact order.
+    let mut last_include = 0usize;
+    for (name, _) in ordered_files {
+        let needle = format!("#include \"{name}\"");
+        let pos = pch[last_include..]
+            .find(&needle)
+            .unwrap_or_else(|| panic!("bern_pch.h missing `{needle}` after byte {last_include}"));
+        last_include += pos + needle.len();
+    }
+
+    let mut combined = String::new();
+    for (name, contents) in ordered_files {
+        assert!(
+            !contents.contains("winrt::IInspectable"),
+            "{name} must use `IInspectable` instead of invalid `winrt::IInspectable`"
+        );
+        combined.push_str("\n// --- ");
+        combined.push_str(name);
+        combined.push_str(" ---\n");
+        combined.push_str(contents);
+    }
+
+    // `bern_ui_windows.inl` is outside `namespace B`, so every call must be `B::SetToolTip(`.
+    let windows = include_str!("../templates/cpp/bern_ui_windows.inl");
+    let mut win_cursor = 0usize;
+    let mut qualified_windows_calls = 0usize;
+    while let Some(rel) = windows[win_cursor..].find("SetToolTip(") {
+        let pos = win_cursor + rel;
+        win_cursor = pos + "SetToolTip(".len();
+        if pos >= "ToolTipService::".len()
+            && &windows[pos - "ToolTipService::".len()..pos] == "ToolTipService::"
+        {
+            continue;
+        }
+        assert!(
+            pos >= 3 && &windows[pos - 3..pos] == "B::",
+            "unqualified SetToolTip( in bern_ui_windows.inl at byte {pos}; must use B::SetToolTip("
+        );
+        qualified_windows_calls += 1;
+    }
+    assert!(
+        qualified_windows_calls >= 2,
+        "expected B::SetToolTip calls in bern_ui_windows.inl"
+    );
+
+    for (symbol, def_needle, call_needle) in [
+        ("SetToolTip", "inline void SetToolTip(", "SetToolTip("),
+        (
+            "UnregisterToolTip",
+            "inline void UnregisterToolTip(",
+            "UnregisterToolTip(",
+        ),
+        (
+            "TooltipsEnabled",
+            "inline bool TooltipsEnabled()",
+            "TooltipsEnabled(",
+        ),
+        (
+            "SetTooltipsEnabled",
+            "inline void SetTooltipsEnabled(",
+            "SetTooltipsEnabled(",
+        ),
+    ] {
+        let def_pos = combined
+            .find(def_needle)
+            .unwrap_or_else(|| panic!("missing definition `{def_needle}` in WinUI 3 runtime"));
+        let mut cursor = 0usize;
+        let mut call_count = 0usize;
+        while let Some(rel) = combined[cursor..].find(call_needle) {
+            let pos = cursor + rel;
+            cursor = pos + call_needle.len();
+            // Skip identifier suffixes such as `SetTooltipsEnabled(` when checking `TooltipsEnabled(`.
+            if pos > 0 {
+                let prev = combined.as_bytes()[pos - 1];
+                if prev.is_ascii_alphanumeric() || prev == b'_' {
+                    continue;
+                }
+            }
+            // Skip `ToolTipService::SetToolTip(` WinRT API calls and the definition itself.
+            if pos >= "ToolTipService::".len()
+                && &combined[pos - "ToolTipService::".len()..pos] == "ToolTipService::"
+            {
+                continue;
+            }
+            if pos >= def_pos && pos < def_pos + def_needle.len() {
+                continue;
+            }
+            call_count += 1;
+            assert!(
+                pos > def_pos,
+                "{symbol} used at byte {pos} before its definition at byte {def_pos}"
+            );
+        }
+        if symbol != "SetTooltipsEnabled" {
+            assert!(
+                call_count > 0,
+                "expected at least one call site for {symbol}"
+            );
+        }
+    }
 }

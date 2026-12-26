@@ -759,6 +759,12 @@ impl Interactivity {
         self.tooltip_show_delay = Some(delay);
     }
 
+    /// Anchors this element's tooltip above or below the element bounds instead of following the
+    /// cursor. The imperative API equivalent to [`StatefulInteractiveElement::tooltip_placement`].
+    pub fn tooltip_placement(&mut self, placement: TooltipPlacement) {
+        self.tooltip_placement = Some(placement);
+    }
+
     /// Block the mouse from all interactions with elements behind this element's hitbox. Typically
     /// `block_mouse_except_scroll` should be preferred.
     ///
@@ -1758,6 +1764,16 @@ pub trait StatefulInteractiveElement: InteractiveElement {
         self.interactivity().tooltip_show_delay(delay);
         self
     }
+
+    /// Anchors this element's tooltip above or below the element bounds instead of following the
+    /// cursor. The fluent API equivalent to [`Interactivity::tooltip_placement`].
+    fn tooltip_placement(mut self, placement: TooltipPlacement) -> Self
+    where
+        Self: Sized,
+    {
+        self.interactivity().tooltip_placement(placement);
+        self
+    }
 }
 
 pub(crate) type MouseDownListener =
@@ -1820,6 +1836,15 @@ type ExternalDragPayloadResolver =
 type DropListener = Box<dyn Fn(&dyn Any, &mut Window, &mut App) + 'static>;
 
 type CanDropPredicate = Box<dyn Fn(&dyn Any, &mut Window, &mut App) -> bool + 'static>;
+
+/// Where an element's native tooltip is anchored relative to its own bounds.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TooltipPlacement {
+    /// Anchor the tooltip above the element's bounds (flipping below if out of room).
+    Above,
+    /// Anchor the tooltip below the element's bounds (flipping above if out of room).
+    Below,
+}
 
 pub(crate) struct TooltipBuilder {
     build: Rc<dyn Fn(&mut Window, &mut App) -> AnyView + 'static>,
@@ -2274,6 +2299,7 @@ pub struct Interactivity {
     pub(crate) hover_listener_mode: HoverListenerMode,
     pub(crate) tooltip_builder: Option<TooltipBuilder>,
     pub(crate) tooltip_show_delay: Option<Duration>,
+    pub(crate) tooltip_placement: Option<TooltipPlacement>,
     pub(crate) window_control: Option<WindowControlArea>,
     pub(crate) hitbox_behavior: HitboxBehavior,
     pub(crate) tab_index: Option<isize>,
@@ -2469,7 +2495,11 @@ impl Interactivity {
                     }
                     if let Some(active_tooltip) = element_state.active_tooltip.as_ref() {
                         if self.tooltip_builder.is_some() {
-                            self.tooltip_id = set_tooltip_on_window(active_tooltip, window);
+                            self.tooltip_id = set_tooltip_on_window(
+                                active_tooltip,
+                                self.tooltip_placement.map(|placement| (placement, bounds)),
+                                window,
+                            );
                         } else {
                             // If there is no longer a tooltip builder, remove the active tooltip.
                             if let Some(long_press_tooltip_active) =
@@ -3915,6 +3945,7 @@ pub(crate) fn clear_active_tooltip_if_not_hoverable(
 
 pub(crate) fn set_tooltip_on_window(
     active_tooltip: &Rc<RefCell<Option<ActiveTooltip>>>,
+    anchor: Option<(TooltipPlacement, Bounds<Pixels>)>,
     window: &mut Window,
 ) -> Option<TooltipId> {
     let tooltip = match active_tooltip.borrow().as_ref() {
@@ -3923,7 +3954,7 @@ pub(crate) fn set_tooltip_on_window(
         Some(ActiveTooltip::Visible { tooltip, .. }) => tooltip.clone(),
         Some(ActiveTooltip::WaitingForHide { tooltip, .. }) => tooltip.clone(),
     };
-    Some(window.set_tooltip(tooltip))
+    Some(window.set_tooltip_anchored(tooltip, anchor))
 }
 
 pub(crate) fn register_tooltip_mouse_handlers(

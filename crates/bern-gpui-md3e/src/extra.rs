@@ -17,9 +17,9 @@ use bern_gpui::{El, Prominence, Role};
 use bern_surface::controls::{BadgeTone, BannerSeverity};
 use gpui::prelude::*;
 use gpui::{
-    Anchor, AnchoredPositionMode, App, Bounds, Context, Entity, FontWeight, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Render, SharedString, Window, anchored,
-    canvas, deferred, div, point,
+    AnchoredPositionMode, App, Bounds, Entity, FontWeight, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, SharedString, Window, anchored, canvas, deferred, div,
+    point,
 };
 use gpui_kit_material::color::ColorRole;
 use gpui_kit_material::components::{
@@ -42,180 +42,11 @@ thread_local! {
 }
 
 // ---------------------------------------------------------------------------
-// Tooltip (M3E INVERSE_SURFACE / INVERSE_ON_SURFACE)
+// Tooltip: shared single-stage popup card, no inverse-surface override
 // ---------------------------------------------------------------------------
 
-struct Md3TooltipBubble {
-    text: String,
-    keys: Option<String>,
-    detail: Option<String>,
-}
-
-impl Md3TooltipBubble {
-    fn view(&self) -> El {
-        let bg = mat_color(ColorRole::INVERSE_SURFACE);
-        let fg = mat_color(ColorRole::INVERSE_ON_SURFACE);
-        let key_bg = fg.opacity(0.14);
-        let has_detail = self.detail.is_some();
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(4.0))
-            .when(has_detail, |el| el.w(px(268.0)).px(px(12.0)).py(px(8.0)))
-            .when(!has_detail, |el| {
-                el.max_w(px(280.0)).px(px(10.0)).py(px(6.0))
-            })
-            .rounded(shape::RADIUS_SMALL)
-            .bg(bg)
-            .text_color(fg)
-            .shadow(elevation::level2())
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .min_w(px(0.0))
-                            .text_size(px(12.0))
-                            .line_height(px(16.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(self.text.clone()),
-                    )
-                    .when_some(self.keys.clone(), |el, keys| {
-                        el.child(
-                            div()
-                                .flex_none()
-                                .px(px(5.0))
-                                .py(px(1.0))
-                                .rounded(px(4.0))
-                                .bg(key_bg)
-                                .text_size(px(11.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(fg)
-                                .child(keys),
-                        )
-                    }),
-            )
-            .when_some(self.detail.clone(), |el, detail| {
-                el.child(
-                    div()
-                        .w_full()
-                        .min_w(px(0.0))
-                        .text_size(px(11.5))
-                        .line_height(px(16.0))
-                        .text_color(fg.opacity(0.84))
-                        .child(detail),
-                )
-            })
-            .into_any_element()
-    }
-}
-
-impl Render for Md3TooltipBubble {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        self.view()
-    }
-}
-
 pub(crate) fn tooltip_md3e(c: &Ctx, key: &'static str, props: TooltipProps, child: El) -> El {
-    let formatted_keys = props
-        .keys
-        .as_deref()
-        .map(extra::format_shortcut_keys)
-        .filter(|s| !s.is_empty());
-    let detail = props.detail.filter(|d| !d.trim().is_empty());
-    let has_detail = detail.is_some();
-    if props.placement.is_none() && !has_detail {
-        let text = props.content;
-        let keys = formatted_keys;
-        return c
-            .grow()
-            .apply(div().id(c.element_id(key)))
-            .tooltip(move |_window, cx: &mut App| {
-                let text = text.clone();
-                let keys = keys.clone();
-                cx.new(move |_| Md3TooltipBubble {
-                    text,
-                    keys,
-                    detail: None,
-                })
-                .into()
-            })
-            .child(child)
-            .into_any_element();
-    }
-    let target = c.key(key);
-    let hovered = extra::tooltip_is_hovered(&target);
-    let expanded = has_detail && extra::tooltip_is_expanded(&target);
-    let bubble = Md3TooltipBubble {
-        text: props.content,
-        keys: formatted_keys,
-        detail: if expanded { detail } else { None },
-    };
-    let delay_ms = props.detail_delay.unwrap_or(500.0).max(0.0);
-    let target_hover = target.clone();
-    let target_down = target.clone();
-    let target_bounds = target.clone();
-    let above = props.placement != Some("below");
-    let bounds = extra::tooltip_bounds(&target);
-    c.grow()
-        .apply(div().id(c.element_id(key)).relative())
-        .on_hover(move |inside, _window, cx| {
-            extra::tooltip_handle_hover(&target_hover, *inside, has_detail, delay_ms, cx);
-        })
-        .capture_any_mouse_down(move |_, _, _| {
-            extra::tooltip_handle_mouse_down(&target_down);
-        })
-        .child(
-            canvas(
-                move |b, _, _| {
-                    extra::tooltip_record_bounds(target_bounds.clone(), b);
-                },
-                |_, _, _, _| {},
-            )
-            .absolute()
-            .inset_0(),
-        )
-        .child(child)
-        .when(hovered, |el| {
-            let placed = match bounds {
-                Some(rect) => {
-                    let gap = px(6.0);
-                    let anchor = if above {
-                        Anchor::BottomLeft
-                    } else {
-                        Anchor::TopLeft
-                    };
-                    let y = if above {
-                        rect.top() - gap
-                    } else {
-                        rect.bottom() + gap
-                    };
-                    anchored()
-                        .position_mode(AnchoredPositionMode::Window)
-                        .anchor(anchor)
-                        .position(point(rect.left(), y))
-                }
-                None => anchored()
-                    .anchor(if above {
-                        Anchor::BottomLeft
-                    } else {
-                        Anchor::TopLeft
-                    })
-                    .offset(point(px(0.0), px(if above { -6.0 } else { 6.0 }))),
-            };
-            el.child(
-                deferred(
-                    placed
-                        .snap_to_window_with_margin(px(8.0))
-                        .child(bubble.view()),
-                )
-                .with_priority(2),
-            )
-        })
-        .into_any_element()
+    extra::standard_tooltip(c, key, props, child)
 }
 
 // ---------------------------------------------------------------------------

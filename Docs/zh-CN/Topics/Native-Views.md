@@ -56,7 +56,7 @@ NativeView(
 - 每个 `NativeValue(name:, value:)` 和 `NativeText(name:, content:)` 作为 `Props` 中的只读字段。
 - 每个 `NativeDraft(name:, value:)` 在 `Props` 中提供只读当前值，并在 `Actions` 中生成 `set_<name>` / `set<Name>` 写回回调。
 - 每个功能入口（`NativeAction`、`NativeNumber`、`NativeBool`、`NativeInput`）在 `Props` 中暴露多语言 `<id>_label` / `<id>Label` 及当前值（`level`、`boosted`、`date`，`NativeNumber` 另附 `min` / `max` / 可选 `step`），并在 `Actions` 中暴露类型化回调（`reset`、`set_level` / `setLevel`、`set_boosted` / `setBoosted`、`set_date` / `setDate`）。
-- 只读 `Theme`，提供 `dark` / `is_dark` 与语义色（`accent`、`surface`、`text_primary` / `textPrimary`、`text_secondary` / `textSecondary`、映射到 `control.border` 的 `border`）。
+- 只读 `Theme`，提供 `dark` / `is_dark` 与语义色（`accent`、`surface`、`text_primary` / `textPrimary`、`text_secondary` / `textSecondary`、映射到 `control.border` 的 `border`）。在 GPUI（`ui = "gpui"` / `ui = "gpui-md3e"`）下，`Theme` 还额外提供映射到 `popup.surface` 的 `popup_surface` 与映射到 `popup.border` 的 `popup_border`，便于原生浮层与提示卡片复用统一的弹窗材质。
 
 | 后端 | 文件后缀 | 入口签名与字段风格 | `Props` 读取模型 | 构建集成方式 |
 | --- | --- | --- | --- | --- |
@@ -114,7 +114,7 @@ ui/src/
 - **Android（`compose`）**：可直接写 Material 3 Compose 组件，也可用 `androidx.compose.ui.viewinterop.AndroidView` 嵌入传统 Android `View`。`*.compose.kt` 中无需写 `package` 行，生成器会自动将你的 `import` 提升到独立子包声明下方。
 - **Linux（`gtk`）**：`bern-gtk` 已重导出 `gtk`、`adw`、`gio` 与 `glib`。在 `bern_gtk::reactive::effect(...)` 中读取 `props` 并刷新控件，并用同步标记避免信号回调重入。
 - **Linux（`qt`）**：`.qt.cpp` 会直接 `#include` 进 `namespace native_<sym>`，请勿在文件内编写顶层 `#include` 或 `Q_OBJECT` 宏（可继承 `QQuickItem` 并使用 Qt 6 Scene Graph `QSG*` / `QSGRendererInterface` 接口实现 GPU 加速渲染，或继承 `QQuickPaintedItem` / 经 `B::CreateQmlItem` 挂载 QML）；`.qt.qml` 经 `B::QmlNativeHost` 挂载并自动注入响应式 `bernProps`、`bernActions` 与 `bernTheme`。
-- **桌面 GPU（`gpui` / `gpui-md3e`）**：使用 `ui = "gpui-md3e"` 的目标直接复用 `gpui: "<file>.gpui.rs"` 文件与相同的 `render(props, actions, theme)` 入口签名，并通过 `Theme` 获取当前生效的 Material 3 Expressive 语义色。
+- **桌面 GPU（`gpui` / `gpui-md3e`）**：使用 `ui = "gpui-md3e"` 的目标直接复用 `gpui: "<file>.gpui.rs"` 文件与相同的 `render(props, actions, theme)` 入口签名，并通过 `Theme` 获取当前生效的 Material 3 Expressive 语义色（包含 `popup_surface` 与 `popup_border`）。
 - **Web（`web`）**：请使用传入 `mount(...)` 的 `effect` 与 `onCleanup`，不要在原生模块中重新导入无版本号的 `./bern.js`。浏览器原生 HTTPS ESM 导入无需打包器即可直接使用。
 
 ## 实测验证（`examples/native-controls`）

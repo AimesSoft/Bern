@@ -1866,6 +1866,11 @@ export function bindText(node, getter) {
 }
 
 export function bindAttr(node, name, getter) {
+  if (name === "title") {
+    registerGatedTitle(node);
+    effect(() => setGatedTitle(node, getter()));
+    return;
+  }
   effect(() => {
     const value = getter();
     if (value === null || value === undefined || value === false) node.removeAttribute(name);
@@ -7118,13 +7123,15 @@ function videoControls(ctx, id, playerID, state) {
     page: () => 0.1, commit: setVolume,
   });
   volume.node.classList.add("bern-video-volume");
+  registerGatedTitle(play);
+  registerGatedTitle(mute);
   effect(() => {
     const s = state();
     const isPlaying = playing(s);
     const playLabel = tr(isPlaying ? "bern.media.pause" : "bern.media.play");
     play.replaceChildren(icon(isPlaying ? "pause.fill" : "play.fill", 16));
     play.setAttribute("aria-label", playLabel);
-    play.title = playLabel;
+    setGatedTitle(play, playLabel);
     play.disabled = !playable(s);
     const duration = s?.durationMs === null || !s ? 0 : Number(s.durationMs);
     const at = s ? Number(s.positionMs) : 0;
@@ -7135,7 +7142,7 @@ function videoControls(ctx, id, playerID, state) {
     const muteLabel = tr(muted ? "bern.media.unmute" : "bern.media.mute");
     mute.replaceChildren(icon(muted ? "speaker.slash.fill" : "speaker.wave.3.fill", 16));
     mute.setAttribute("aria-label", muteLabel);
-    mute.title = muteLabel;
+    setGatedTitle(mute, muteLabel);
     mute.disabled = !controllable(s);
     volume.update({ value: s?.volume ?? 1, max: 1, disabled: !controllable(s) });
   });
@@ -8941,6 +8948,77 @@ export function Marquee(p, ctx, { duration, phase = 0, paused, opacity, mode = "
   });
 }
 
+let tooltipsEnabledValue = true;
+const tooltipRefreshCallbacks = new Set();
+const gatedTitles = new WeakMap();
+
+export function tooltipsEnabled() {
+  return tooltipsEnabledValue;
+}
+
+export function setTooltipsEnabled(enabled) {
+  const next = !!enabled;
+  if (next === tooltipsEnabledValue) return;
+  tooltipsEnabledValue = next;
+  for (const callback of tooltipRefreshCallbacks) {
+    try { callback(next); } catch {}
+  }
+}
+
+function registerGatedTitle(node) {
+  if (!node) return null;
+  let entry = gatedTitles.get(node);
+  if (!entry) {
+    entry = {
+      text: "",
+      apply: () => {
+        if (node.dataset?.bernTooltipCustom === "1") {
+          if ("title" in node) node.title = "";
+          node.removeAttribute?.("title");
+          return;
+        }
+        if (entry.text && tooltipsEnabledValue) {
+          node.setAttribute?.("title", entry.text);
+          if (node.title !== entry.text) node.title = entry.text;
+        } else {
+          if ("title" in node) node.title = "";
+          node.removeAttribute?.("title");
+        }
+      },
+    };
+    gatedTitles.set(node, entry);
+    tooltipRefreshCallbacks.add(entry.apply);
+    onCleanup(() => {
+      if (gatedTitles.get(node) === entry) {
+        tooltipRefreshCallbacks.delete(entry.apply);
+        gatedTitles.delete(node);
+      }
+    });
+  }
+  return entry;
+}
+
+export function setGatedTitle(node, text) {
+  const entry = registerGatedTitle(node);
+  if (!entry) return;
+  const normalized = (text === null || text === undefined || text === false || text === true)
+    ? ""
+    : String(text);
+  const currentTitle = node.getAttribute?.("title") ?? node.title ?? "";
+  const expectedTitle = (node.dataset?.bernTooltipCustom === "1" || !tooltipsEnabledValue)
+    ? ""
+    : normalized;
+  if (entry.text === normalized && currentTitle === expectedTitle && (node.title ?? "") === expectedTitle) {
+    return;
+  }
+  entry.text = normalized;
+  entry.apply();
+}
+
+globalThis.__bernTooltipsEnabled = tooltipsEnabled;
+globalThis.__bernSetTooltipsEnabled = setTooltipsEnabled;
+globalThis.__bernTooltipListeners = tooltipRefreshCallbacks;
+
 export function Tooltip(p, ctx, { content, keys, placement, detail, detailDelay }, children) {
   const before = p.childNodes.length;
   children(p, ctx);
@@ -8954,10 +9032,11 @@ export function Tooltip(p, ctx, { content, keys, placement, detail, detailDelay 
   const progressive = detail !== undefined;
   const custom = keys !== undefined || placement !== undefined || progressive;
   if (!custom) {
+    for (const node of targets) registerGatedTitle(node);
     effect(() => {
       const text = readValue(content) ?? "";
       for (const node of targets) {
-        node.title = text;
+        setGatedTitle(node, text);
         node.dataset.bernTooltip = text;
       }
     });
@@ -9007,6 +9086,7 @@ export function Tooltip(p, ctx, { content, keys, placement, detail, detailDelay 
     tip.style.top = `${clampedTop}px`;
   };
   const show = (node) => {
+    if (!tooltipsEnabledValue) return;
     anchor = node;
     clearExpandTimer();
     expanded = progressive && hasDetailText && delayMs === 0;
@@ -9050,6 +9130,8 @@ export function Tooltip(p, ctx, { content, keys, placement, detail, detailDelay 
       detailEl.hidden = !(expanded && hasDetailText);
     }
     for (const node of targets) {
+      node.dataset.bernTooltipCustom = "1";
+      if ("title" in node) node.title = "";
       node.removeAttribute?.("title");
       node.dataset.bernTooltip = text;
       node.dataset.bernTooltipKeys = formatted;
@@ -9059,6 +9141,8 @@ export function Tooltip(p, ctx, { content, keys, placement, detail, detailDelay 
     }
     if (open) position();
   });
+  const onTooltipToggle = (enabled) => { if (!enabled) hide(); };
+  tooltipRefreshCallbacks.add(onTooltipToggle);
   for (const node of targets) {
     node.addEventListener("pointerenter", () => show(node));
     node.addEventListener("focusin", () => show(node));
@@ -9067,6 +9151,7 @@ export function Tooltip(p, ctx, { content, keys, placement, detail, detailDelay 
     node.addEventListener("pointerdown", hide);
   }
   onCleanup(() => {
+    tooltipRefreshCallbacks.delete(onTooltipToggle);
     hide();
     tip.remove?.();
   });

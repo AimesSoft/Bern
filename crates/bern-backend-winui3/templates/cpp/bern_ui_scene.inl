@@ -1733,7 +1733,7 @@ inline void SearchPalette(Parent const& p, Ctx const& ctx, SearchProps props, Bu
         if (prompt)
             Reactive::Run([iconEntry, prompt] {
                 auto name = prompt();
-                controls::ToolTipService::SetToolTip(iconEntry, winrt::box_value(name));
+                SetToolTip(iconEntry, winrt::box_value(name));
                 xaml::Automation::AutomationProperties::SetName(iconEntry, name);
             });
         entry = iconEntry;
