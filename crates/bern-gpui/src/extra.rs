@@ -24,7 +24,7 @@ use gpui::{
     MouseMoveEvent, MouseUpEvent, Pixels, Render, Window, anchored, canvas, deferred, div, point,
     px,
 };
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -40,6 +40,7 @@ thread_local! {
     static TOOLTIP_GENERATIONS: RefCell<HashMap<String, u64>> = RefCell::new(HashMap::new());
     static TOOLTIP_BOUNDS: RefCell<HashMap<String, Bounds<Pixels>>> = RefCell::new(HashMap::new());
     static REORDER_DRAG: RefCell<Option<(String, usize, usize)>> = const { RefCell::new(None) };
+    static TOOLTIPS_ENABLED: Cell<bool> = const { Cell::new(true) };
 }
 
 pub fn disclosure_open(key: &str) -> bool {
@@ -50,6 +51,25 @@ pub fn set_disclosure_open(key: &str, open: bool) {
     DISCLOSURE_OPEN.with(|map| {
         map.borrow_mut().insert(key.to_string(), open);
     });
+}
+
+/// Global switch for GPUI tooltips. Disabling immediately dismisses any visible
+/// tooltip and suppresses hover handling without changing layout.
+pub fn set_tooltips_enabled(enabled: bool) {
+    if TOOLTIPS_ENABLED.replace(enabled) == enabled {
+        return;
+    }
+    if !enabled {
+        TOOLTIP_HOVERED.with(|set| set.borrow_mut().clear());
+        TOOLTIP_EXPANDED.with(|set| set.borrow_mut().clear());
+        TOOLTIP_GENERATIONS.with(|map| map.borrow_mut().clear());
+        TOOLTIP_BOUNDS.with(|map| map.borrow_mut().clear());
+        crate::host::redraw();
+    }
+}
+
+pub fn tooltips_enabled() -> bool {
+    TOOLTIPS_ENABLED.with(Cell::get)
 }
 
 pub fn tooltip_is_hovered(target: &str) -> bool {
@@ -80,6 +100,9 @@ pub fn tooltip_handle_hover(
     delay_ms: f64,
     cx: &mut App,
 ) {
+    if !tooltips_enabled() {
+        return;
+    }
     let token = TOOLTIP_GENERATIONS.with(|gens| {
         let mut map = gens.borrow_mut();
         let entry = map.entry(target_hover.to_string()).or_insert(0);
@@ -339,6 +362,13 @@ impl Render for TooltipBubble {
 /// the same dark/light popup surface, and `detail` is shown immediately with
 /// the title after the configured hover delay.
 pub fn standard_tooltip(c: &Ctx, key: &'static str, props: TooltipProps, child: El) -> El {
+    if !tooltips_enabled() {
+        return c
+            .grow()
+            .apply(div().id(c.element_id(key)).relative())
+            .child(child)
+            .into_any_element();
+    }
     let formatted_keys = props
         .keys
         .as_deref()
