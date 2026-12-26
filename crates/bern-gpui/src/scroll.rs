@@ -65,6 +65,8 @@ pub struct ScrollProps {
     pub scroll_to: Option<Value>,
     /// Trigger token whose change after mount scrolls to `scroll_to` (`scroll_key`).
     pub scroll_key: Option<Value>,
+    /// Explicitly clip overflowing content to the scroll view's bounds (`clip`).
+    pub clip: Option<bool>,
 }
 
 impl ScrollProps {
@@ -510,6 +512,7 @@ fn bump_scroll(
 pub fn scroll_view(c: &Ctx, id: &'static str, props: ScrollProps, children: Vec<El>) -> El {
     let key = scroll_key(c, id);
     let horizontal = props.horizontal;
+    let clip_bounds = props.clip == Some(true);
     let fraction = props.fraction();
     // A position set elsewhere is scrolled to once its item is laid out.
     let position = props.position.map(|field| c.read(field));
@@ -1214,6 +1217,11 @@ pub fn scroll_view(c: &Ctx, id: &'static str, props: ScrollProps, children: Vec<
         .flex()
         .min_w(gpui::px(0.0))
         .min_h(gpui::px(0.0));
+    let element = if clip_bounds {
+        element.overflow_hidden()
+    } else {
+        element
+    };
     let element = if let Some(drag_listeners) = drag_listeners {
         element.child(drag_listeners)
     } else {

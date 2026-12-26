@@ -4201,12 +4201,22 @@ export function Divider(p) {
 
 const fallbackScrollOffsets = new Map();
 
-export function ScrollView(p, ctx, { axis, hideIndicators, mouseIndicators, openAt, openCenter, restoreKey }, children) {
+export function applyScrollClip(node, clip) {
+  if (clip === undefined) return;
+  if (typeof clip === "function") {
+    effect(() => node.classList.toggle("bern-scroll-clipped", Boolean(clip())));
+  } else {
+    node.classList.toggle("bern-scroll-clipped", Boolean(clip));
+  }
+}
+
+export function ScrollView(p, ctx, { axis, hideIndicators, mouseIndicators, openAt, openCenter, restoreKey, clip }, children) {
   // A scroll view takes the room it gets, as on the native targets.
   const horizontal = axis === "horizontal";
   const node = el("div", { class: `bern-scroll bern-scroll-${axis ?? "vertical"} bern-fill-width bern-fill-height` });
   if (hideIndicators) node.classList.add("bern-scroll-indicators-hidden");
   if (mouseIndicators) followPointer(node);
+  applyScrollClip(node, clip);
   children(node, ctx);
   p.append(node);
   const restored = restoreKey !== undefined ? restoreScroll(node, ctx, horizontal, restoreKey) : false;

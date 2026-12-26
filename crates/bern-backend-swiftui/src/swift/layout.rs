@@ -990,6 +990,16 @@ impl Generator<'_> {
                 }
             )
         });
+        let clip = element.expr("clip");
+        let clip_may_disable = match clip {
+            None => false,
+            Some(expr) => !matches!(
+                expr.kind,
+                ExprKind::Literal {
+                    value: Value::Bool(true)
+                }
+            ),
+        };
         let has_interaction = page.is_some() || wheel_cross || drag_scroll.is_some();
         // The scroll view's entrance moves what it scrolls, which
         // mounts with it: it runs on appear.
@@ -1003,6 +1013,7 @@ impl Generator<'_> {
         // layer translation without dirtying the enclosing `NSHostingView`.
         let mac_adaptive_count = if self.platform == Platform::Macos
             && !horizontal
+            && !clip_may_disable
             && snap.is_none()
             && position.is_none()
             && page.is_none()
@@ -1032,6 +1043,9 @@ impl Generator<'_> {
             ));
             self.nodes(out, &element.children, ctx);
             out.close("}");
+            if clip.is_some() {
+                out.line(".clipped()");
+            }
             self.toolbar(out, &element.children, ctx);
             return;
         }
@@ -1215,11 +1229,25 @@ impl Generator<'_> {
                 self.binding_of(&browsing)
             ));
         }
-        // A row that scrolls cuts nothing off at its frame, as the
+        // A row that scrolls cuts nothing off at its frame by default, as the
         // platform's carousels do: its items' shadows stand around it, and
-        // what passes its ends runs on to the screen's.
-        if horizontal {
-            out.line(".scrollClipDisabled()");
+        // what passes its ends runs on to the screen's. An explicit `clip`
+        // overrides that default without disturbing existing unclipped shelves.
+        match clip {
+            None => {
+                if horizontal {
+                    out.line(".scrollClipDisabled()");
+                }
+            }
+            Some(expr) => match expr.kind {
+                ExprKind::Literal {
+                    value: Value::Bool(true),
+                } => out.line(".clipped()"),
+                ExprKind::Literal {
+                    value: Value::Bool(false),
+                } => out.line(".scrollClipDisabled()"),
+                _ => out.line(format!(".bernScrollClip({})", self.expr(expr))),
+            },
         }
         // `.hidden` still shows the bar when macOS is set to show
         // scroll bars always; `.never` does not.

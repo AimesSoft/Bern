@@ -3104,3 +3104,65 @@ pub fn app(app: stage::Client, windows: AppWindows) -> impl View {
         "apps without dynamic_color binding should keep static AppDef.brand_seed:\n{static_ui}"
     );
 }
+
+#[test]
+fn scroll_view_generates_clip() {
+    let ui = r#"
+use bern::prelude::*;
+use stage_protocol::stage;
+
+#[bern::session]
+pub struct ClipDraft {
+    pub clipped: bool,
+}
+
+#[component]
+pub fn app(app: stage::Client, windows: AppWindows, #[session] draft: ClipDraft) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Clip" }, initial: open) {
+                Column {
+                    ScrollView(axis: horizontal) {
+                        Row { Text(content: tr! { "en" => "Default" }) }
+                    }
+                    ScrollView(axis: horizontal, clip: true) {
+                        Row { Text(content: tr! { "en" => "Clipped" }) }
+                    }
+                    ScrollView(axis: horizontal, clip: draft.clipped) {
+                        Row { Text(content: tr! { "en" => "Dynamic" }) }
+                    }
+                }
+            }
+        }
+    }
+}
+"#;
+    let root = workspace();
+    let (config, compiled) = stage_project(&root.join("target/bern-test/gtk-scroll-clip-src"), ui);
+    let app = compiled.app.on_platform("linux");
+    let problems = GtkLinux.check(&app, &linux_target(&config));
+    assert!(problems.is_empty(), "{problems:?}");
+    let output = root.join("target/bern-test/gtk-scroll-clip");
+    let _ = std::fs::remove_dir_all(&output);
+    let context = stage_context(&config, &compiled, &output);
+    let files = GtkLinux.generate(&app, &context).unwrap();
+    let generated = String::from_utf8(
+        files
+            .iter()
+            .find(|f| f.path == Path::new("app/src/ui.rs"))
+            .unwrap()
+            .contents
+            .clone(),
+    )
+    .unwrap();
+    for expected in [
+        "scroll_to: None, scroll_key: None, clip: None",
+        "scroll_to: None, scroll_key: None, clip: Some(b::get(|c| V::Bool(true)))",
+        "scroll_to: None, scroll_key: None, clip: Some(b::get(|c| c.session(0, 0)))",
+    ] {
+        assert!(
+            generated.contains(expected),
+            "GTK ScrollView lacks `{expected}`:\n{generated}"
+        );
+    }
+}

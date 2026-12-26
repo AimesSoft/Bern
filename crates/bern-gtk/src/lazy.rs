@@ -1719,6 +1719,7 @@ pub(crate) mod tests {
             restore_key: None,
             scroll_to: None,
             scroll_key: None,
+            clip: None,
         };
         let grid_slot: Rc<RefCell<Option<LazyGrid>>> = Rc::default();
         let found = Rc::clone(&grid_slot);
@@ -1824,6 +1825,7 @@ pub(crate) mod tests {
             restore_key: None,
             scroll_to: None,
             scroll_key: None,
+            clip: None,
         };
         let row_slot: Rc<RefCell<Option<LazyRow>>> = Rc::default();
         let found = Rc::clone(&row_slot);

@@ -4,8 +4,8 @@
 use super::values::{decode, encode, kotlin_type};
 use super::{Ctx, Generator, Out, Scope};
 use crate::names::{double, float, member, string};
-use bern_ir::{Element, LayoutSize, Node, Prop};
-use bern_protocol::Type;
+use bern_ir::{Element, ExprKind, LayoutSize, Node, Prop};
+use bern_protocol::{Type, Value};
 use std::collections::HashSet;
 
 impl Generator<'_> {
@@ -1484,6 +1484,24 @@ impl Generator<'_> {
         out.close("}");
     }
 
+    fn scroll_clip_modifier(&self, element: &Element) -> String {
+        match element.expr("clip") {
+            Some(expr) => match expr.kind {
+                ExprKind::Literal {
+                    value: Value::Bool(true),
+                } => ".clipToBounds()".into(),
+                ExprKind::Literal {
+                    value: Value::Bool(false),
+                } => String::new(),
+                _ => format!(
+                    ".then(if ({}) Modifier.clipToBounds() else Modifier)",
+                    self.expr(expr)
+                ),
+            },
+            None => String::new(),
+        }
+    }
+
     pub(super) fn tracked_scroll_view(&self, out: &mut Out, element: &Element, ctx: &Ctx) {
         let horizontal = element.keyword("axis") == Some("horizontal");
         let snap = element
@@ -1535,8 +1553,9 @@ impl Generator<'_> {
         if let Some(expr) = element.expr("scroll_key") {
             extra.push_str(&format!(", scrollKey = {}", self.expr(expr)));
         }
+        let clip = self.scroll_clip_modifier(element);
         out.open(format!(
-            "BernScroll({horizontal}, {snap}, {position}, {on_position}, {}, {arrival}, 0.dp, {flexible}{extra}) {{",
+            "BernScroll({horizontal}, {snap}, {position}, {on_position}, {}, {arrival}, 0.dp, {flexible}{clip}{extra}) {{",
             crate::style::motion(self.app, "smooth")
         ));
         // Its content lambda has no receiver: the column or row it
@@ -1578,6 +1597,7 @@ impl Generator<'_> {
                 .or_else(|| center.map(|at| format!("rememberBernCenterScroll({at})")))
                 .unwrap_or_else(|| "rememberScrollState()".into())
         };
+        let clip = self.scroll_clip_modifier(element);
         // A scroll view takes the free room of the column or row it
         // is in (a horizontal one only along a row), as on the
         // other targets.
@@ -1587,7 +1607,9 @@ impl Generator<'_> {
                 Scope::Column => "Modifier",
                 Scope::Other | Scope::Flow => "Modifier.bernFlexible(column = false)",
             };
-            out.open(format!("BernScrollRow({flexible}, {state}, gap = 8.dp) {{"));
+            out.open(format!(
+                "BernScrollRow({flexible}{clip}, {state}, gap = 8.dp) {{"
+            ));
             self.nodes(out, &element.children, &ctx.within(Scope::Row));
         } else {
             // In a stack it takes the stack's height, as a scroll view
@@ -1600,7 +1622,7 @@ impl Generator<'_> {
             // The part in sight reaches the grids in it, which compose
             // only the rows near it.
             out.open(format!(
-                "BernScrollColumn({flexible}.fillMaxWidth(), {state}) {{",
+                "BernScrollColumn({flexible}.fillMaxWidth(){clip}, {state}) {{",
             ));
             let content = Ctx {
                 scroll_content: true,

@@ -935,3 +935,94 @@ fn qt_flow_spacer_and_narrow_split_pane_bounds_stay_proportional() {
         "Qt BernSplitPane must scale minimum pane sizes proportionally when total < firstMinSize + secondMinSize"
     );
 }
+
+#[test]
+fn qt_scroll_view_generates_clip() {
+    let dir = std::env::temp_dir().join(format!("bern-qt-scroll-clip-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let protocol = r#"
+#[bern::protocol(namespace = "strip", version = 1)]
+pub mod strip {
+    use bern::prelude::*;
+    #[state]
+    pub struct State { pub count: i64 }
+    #[commands]
+    pub trait Commands { fn ping(&mut self) -> Result<(), CommandError>; }
+}
+"#;
+    let ui = r#"
+use bern::prelude::*;
+use strip_protocol::strip;
+
+#[bern::session]
+pub struct ClipDraft {
+    pub clipped: bool,
+}
+
+#[component]
+pub fn app(app: strip::Client, windows: AppWindows, #[session] draft: ClipDraft) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Strip" }, initial: open) {
+                Column {
+                    ScrollView(axis: horizontal) {
+                        Row { Text(content: tr! { "en" => "Default" }) }
+                    }
+                    ScrollView(axis: horizontal, clip: true) {
+                        Row { Text(content: tr! { "en" => "Clipped" }) }
+                    }
+                    ScrollView(axis: horizontal, clip: draft.clipped) {
+                        Row { Text(content: tr! { "en" => "Dynamic" }) }
+                    }
+                }
+            }
+        }
+    }
+}
+"#;
+    for (package, source) in [
+        ("strip-protocol", protocol),
+        ("strip-ui", ui),
+        ("strip-core", ""),
+    ] {
+        std::fs::create_dir_all(dir.join(package).join("src")).unwrap();
+        std::fs::write(
+            dir.join(package).join("Cargo.toml"),
+            format!("[package]\nname = \"{package}\"\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join(package).join("src/lib.rs"), source).unwrap();
+    }
+    std::fs::write(
+        dir.join("Bern.toml"),
+        "[app]\nid = \"strip\"\nbundle_id = \"dev.bern.strip\"\nversion = \"0.1.0\"\nname = { \"en\" = \"Strip\" }\n[languages]\nsupported = [\"en\"]\ndefault = \"en\"\n[protocol]\npackage = \"strip-protocol\"\nsource = \"strip-protocol/src/lib.rs\"\n[engine]\npackage = \"strip-core\"\ntype = \"strip_core::Engine\"\n[ui]\npackage = \"strip-ui\"\nsources = [\"strip-ui/src/lib.rs\"]\nroot = \"app\"\n[targets.linux]\nplatform = \"linux\"\nui = \"qt\"\n",
+    )
+    .unwrap();
+    let config = bern_compiler::config::load(&dir.join("Bern.toml")).unwrap();
+    let compiled = bern_compiler::compile(&config).unwrap();
+    let app = compiled.app.on_platform("linux");
+    let problems = QtLinux.check(&app, &qt_target(vec![]));
+    assert!(problems.is_empty(), "{problems:?}");
+    let ui_inl = Generator::new(&app).interface();
+    for expected in [
+        r#"B::ScrollView(p, c, {.axis = "horizontal", .nudgeMotion = &M_jelly},"#,
+        r#"B::ScrollView(p, c, {.axis = "horizontal", .nudgeMotion = &M_jelly, .clip = [](Ctx const& c) { return Value::Bool(true); }},"#,
+        r#"B::ScrollView(p, c, {.axis = "horizontal", .nudgeMotion = &M_jelly, .clip = [](Ctx const& c) { return c.Session(0, 0); }},"#,
+    ] {
+        assert!(
+            ui_inl.contains(expected),
+            "Qt ScrollView lacks `{expected}`:\n{ui_inl}"
+        );
+    }
+    let qt_h = include_str!("../templates/cpp/bern_qt.h");
+    let layout_cpp = include_str!("../templates/cpp/bern_qt_layout.cpp");
+    assert!(
+        qt_h.contains("Get clip;"),
+        "bern_qt.h must declare ScrollProps::clip"
+    );
+    assert!(
+        layout_cpp.contains("weakSvClip->setClip(clipped)")
+            && layout_cpp.contains("weakFlickClip->setClip(clipped)"),
+        "bern_qt_layout.cpp must apply clip to both ScrollView and Flickable"
+    );
+}

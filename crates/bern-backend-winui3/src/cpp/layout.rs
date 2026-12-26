@@ -563,6 +563,7 @@ impl Generator<'_> {
                         "scrollKey",
                         element.expr("scroll_key").map(|expr| self.getter(expr)),
                     ),
+                    ("clip", element.expr("clip").map(|expr| self.getter(expr)),),
                 ])
             ),
             &element.children,

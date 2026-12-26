@@ -1758,6 +1758,84 @@ fn scroll_view_passes_scroll_to_and_scroll_key() {
 }
 
 #[test]
+fn scroll_view_passes_clip_prop() {
+    let mut app = app();
+    app.sessions.push(SessionDef {
+        name: "draft".into(),
+        fields: vec![SessionFieldDef {
+            name: "clipped".into(),
+            ty: Type::Bool,
+            initial: Value::Bool(true),
+        }],
+    });
+
+    let mut default_scroll = element("ScrollView");
+    default_scroll.props.insert(
+        "axis".into(),
+        Prop::Keyword {
+            value: "horizontal".into(),
+        },
+    );
+    let mut clipped_scroll = element("ScrollView");
+    clipped_scroll.props.insert(
+        "axis".into(),
+        Prop::Keyword {
+            value: "horizontal".into(),
+        },
+    );
+    clipped_scroll.props.insert(
+        "clip".into(),
+        Prop::Expr {
+            expr: Expr {
+                ty: Type::Bool,
+                kind: ExprKind::Literal {
+                    value: Value::Bool(true),
+                },
+            },
+        },
+    );
+    let mut dynamic_scroll = element("ScrollView");
+    dynamic_scroll.props.insert(
+        "clip".into(),
+        Prop::Expr {
+            expr: Expr {
+                ty: Type::Bool,
+                kind: ExprKind::Binding {
+                    binding: Binding::Session {
+                        session: "draft".into(),
+                        field: 0,
+                        path: vec![],
+                    },
+                },
+            },
+        },
+    );
+
+    let mut out = Out::default();
+    Generator::new(&app).nodes(
+        &mut out,
+        &[
+            Node::Element(default_scroll),
+            Node::Element(clipped_scroll),
+            Node::Element(dynamic_scroll),
+        ],
+    );
+    let code = out.finish();
+    assert!(
+        code.contains("B.ScrollView(p, ctx, { axis: \"horizontal\" },"),
+        "{code}"
+    );
+    assert!(
+        code.contains("B.ScrollView(p, ctx, { axis: \"horizontal\", clip: true },"),
+        "{code}"
+    );
+    assert!(
+        code.contains("B.ScrollView(p, ctx, { clip: () => ctx.s.draft.clipped.get() },"),
+        "{code}"
+    );
+}
+
+#[test]
 fn window_set_palette_checks_and_generates_theme_binding() {
     use crate::WebBrowser;
     use bern_target_api::{Target, TargetConfig};

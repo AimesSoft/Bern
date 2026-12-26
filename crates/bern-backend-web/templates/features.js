@@ -3090,12 +3090,13 @@ export function ScreenBrightness(p, ctx, { available }) {
 /// `page` steps forward or backward by full viewports of laid-out items,
 /// `crossWheel` maps vertical mouse wheel turns to horizontal scroll, and
 /// `dragScroll` enables desktop left-button pointer dragging.
-export function ScrollView(p, ctx, { axis, snap, position, arrival, nudgeMotion, hideIndicators, mouseIndicators, openAt, openCenter, anchor: share, browsing, page, crossWheel, dragScroll, restoreKey, scrollTo: readScrollTo, scrollKey: readScrollKey }, children) {
+export function ScrollView(p, ctx, { axis, snap, position, arrival, nudgeMotion, hideIndicators, mouseIndicators, openAt, openCenter, anchor: share, browsing, page, crossWheel, dragScroll, restoreKey, scrollTo: readScrollTo, scrollKey: readScrollKey, clip }, children) {
   const horizontal = axis === "horizontal";
   const hasScrollTo = typeof readScrollTo === "function" && typeof readScrollKey === "function";
   const node = el("div", { class: `bern-scroll bern-scroll-${axis ?? "vertical"} bern-fill-width bern-fill-height` });
   if (hideIndicators) node.classList.add("bern-scroll-indicators-hidden");
   if (mouseIndicators) B.followPointer(node);
+  B.applyScrollClip(node, clip);
   if (snap) node.classList.add("bern-snap", `bern-snap-${snap}`);
   children(node, ctx);
   p.append(node);

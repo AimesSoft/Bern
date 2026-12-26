@@ -1789,6 +1789,8 @@ pub struct ScrollProps {
     pub scroll_to: Option<Get>,
     /// `scroll_key`: trigger token whose changes after mount scroll to `scroll_to`.
     pub scroll_key: Option<Get>,
+    /// `clip`: explicitly clip overflowing content to the scroll view's bounds.
+    pub clip: Option<Get>,
 }
 
 #[allow(non_snake_case)]
@@ -1815,6 +1817,18 @@ pub fn ScrollView(p: &Parent, ctx: &Ctx, props: ScrollProps, children: Build) {
     );
     if props.mouse_indicators {
         mouse_indicators(&view, horizontal);
+    }
+    if let Some(read_clip) = props.clip.clone() {
+        let clip_view = view.clone();
+        let at = ctx.clone();
+        effect(move || {
+            let overflow = if crate::value::truthy(&read_clip(&at)) {
+                gtk::Overflow::Hidden
+            } else {
+                gtk::Overflow::Visible
+            };
+            clip_view.set_overflow(overflow);
+        });
     }
     view.set_vexpand(!horizontal);
     view.set_hexpand(true);

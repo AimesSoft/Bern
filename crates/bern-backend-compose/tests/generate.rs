@@ -4578,3 +4578,87 @@ fn compose_window_set_dynamic_color_generates_toggle_and_brand_fallback() {
         "val base = if (useDynamic) dynamicColorScheme(context) ?: ColorScheme() else ColorScheme()"
     ));
 }
+
+#[test]
+fn scroll_view_clip_generates_clean_kotlin() {
+    let dir = std::env::temp_dir().join(format!("bern-compose-clip-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let protocol = r#"
+#[bern::protocol(namespace = "strip", version = 1)]
+pub mod strip {
+    use bern::prelude::*;
+    #[state]
+    pub struct State { pub count: i64 }
+    #[commands]
+    pub trait Commands { fn ping(&mut self) -> Result<(), CommandError>; }
+}
+"#;
+    let ui = r#"
+use bern::prelude::*;
+use strip_protocol::strip;
+
+#[bern::session]
+pub struct ClipDraft {
+    pub clipped: bool,
+    pub page: i64,
+}
+
+#[component]
+pub fn app(app: strip::Client, windows: AppWindows, #[session] draft: ClipDraft) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Clip" }, initial: open) {
+                Column {
+                    ScrollView(axis: horizontal) {
+                        Row { Text(content: tr! { "en" => "Default" }) }
+                    }
+                    ScrollView(axis: horizontal, clip: true) {
+                        Row { Text(content: tr! { "en" => "Clipped" }) }
+                    }
+                    ScrollView(axis: horizontal, clip: draft.clipped) {
+                        Row { Text(content: tr! { "en" => "Dynamic" }) }
+                    }
+                    ScrollView(axis: horizontal, page: draft.page, clip: true) {
+                        Row { Text(content: tr! { "en" => "TrackedClipped" }) }
+                    }
+                }
+            }
+        }
+    }
+}
+"#;
+    for (package, source) in [
+        ("strip-protocol", protocol),
+        ("strip-ui", ui),
+        ("strip-core", ""),
+    ] {
+        std::fs::create_dir_all(dir.join(package).join("src")).unwrap();
+        std::fs::write(
+            dir.join(package).join("Cargo.toml"),
+            format!("[package]\nname = \"{package}\"\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join(package).join("src/lib.rs"), source).unwrap();
+    }
+    std::fs::write(
+        dir.join("Bern.toml"),
+        "[app]\nid = \"strip\"\nbundle_id = \"dev.bern.strip\"\nversion = \"0.1.0\"\nname = { \"en\" = \"Strip\" }\n[languages]\nsupported = [\"en\"]\ndefault = \"en\"\n[protocol]\npackage = \"strip-protocol\"\nsource = \"strip-protocol/src/lib.rs\"\n[engine]\npackage = \"strip-core\"\ntype = \"strip_core::Engine\"\n[ui]\npackage = \"strip-ui\"\nsources = [\"strip-ui/src/lib.rs\"]\nroot = \"app\"\n[targets.android]\nplatform = \"android\"\n",
+    )
+    .unwrap();
+    let config = bern_compiler::config::load(&dir.join("Bern.toml")).unwrap();
+    let compiled = bern_compiler::compile(&config).unwrap();
+    let styled = bern_target_api::style::for_platforms(&compiled.app, &["android"]);
+    let prepared = bern_target_api::svg::prepare(&styled, &android(&config));
+    let kotlin = bern_backend_compose::Generator::new(&prepared).generate("dev.bern.strip", 0);
+    for expected in [
+        "BernScrollRow(Modifier, rememberScrollState(), gap = 8.dp) {",
+        "BernScrollRow(Modifier.clipToBounds(), rememberScrollState(), gap = 8.dp) {",
+        "BernScrollRow(Modifier.then(if (session_ClipDraft.clipped) Modifier.clipToBounds() else Modifier), rememberScrollState(), gap = 8.dp) {",
+        "Modifier.clipToBounds(), page = session_ClipDraft.page)",
+    ] {
+        assert!(
+            kotlin.contains(expected),
+            "Compose ScrollView clip lacks `{expected}`:\n{kotlin}"
+        );
+    }
+}

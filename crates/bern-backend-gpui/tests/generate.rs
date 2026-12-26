@@ -3460,3 +3460,135 @@ fn flow_fills_width_and_split_pane_scales_min_bounds_in_narrow_containers() {
         "GPUI SplitPane must scale pane min bounds proportionally when narrower than min_first + min_second"
     );
 }
+
+#[test]
+fn scroll_view_passes_clip_prop() {
+    let protocol = r#"
+#[bern::protocol(namespace = "strip", version = 1)]
+pub mod strip {
+    use bern::prelude::*;
+    #[state]
+    pub struct State { pub count: i64 }
+    #[commands]
+    pub trait Commands { fn ping(&mut self) -> Result<(), CommandError>; }
+}
+"#;
+    let ui = r#"
+use bern::prelude::*;
+use strip_protocol::strip;
+
+#[bern::session]
+pub struct ClipDraft {
+    pub clipped: bool,
+}
+
+#[component]
+pub fn app(app: strip::Client, windows: AppWindows, #[session] draft: ClipDraft) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Strip" }, initial: open) {
+                Column {
+                    ScrollView(axis: horizontal) {
+                        Row { Text(content: tr! { "en" => "Default" }) }
+                    }
+                    ScrollView(axis: horizontal, clip: true) {
+                        Row { Text(content: tr! { "en" => "Clipped" }) }
+                    }
+                    ScrollView(axis: horizontal, clip: draft.clipped) {
+                        Row { Text(content: tr! { "en" => "Dynamic" }) }
+                    }
+                }
+            }
+        }
+    }
+}
+"#;
+    let root = workspace();
+    let dir = std::env::temp_dir().join(format!("bern-gpui-scroll-clip-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for (package, source) in [
+        ("strip-protocol", protocol),
+        ("strip-ui", ui),
+        ("strip-core", ""),
+    ] {
+        std::fs::create_dir_all(dir.join(package).join("src")).unwrap();
+        std::fs::write(
+            dir.join(package).join("Cargo.toml"),
+            format!("[package]\nname = \"{package}\"\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join(package).join("src/lib.rs"), source).unwrap();
+    }
+    std::fs::write(
+        dir.join("Bern.toml"),
+        r#"
+[app]
+id = "strip"
+bundle_id = "dev.bern.strip"
+version = "0.1.0"
+name = { "en" = "Strip" }
+
+[languages]
+supported = ["en"]
+default = "en"
+
+[protocol]
+package = "strip-protocol"
+source = "strip-protocol/src/lib.rs"
+
+[engine]
+package = "strip-core"
+type = "strip_core::Engine"
+
+[ui]
+package = "strip-ui"
+sources = ["strip-ui/src/lib.rs"]
+root = "app"
+
+[targets.macos]
+platform = "macos"
+ui = "gpui"
+"#,
+    )
+    .unwrap();
+    let config = bern_compiler::config::load(&dir.join("Bern.toml")).unwrap();
+    let compiled = bern_compiler::compile(&config).unwrap();
+    let styled = bern_target_api::style::for_platforms(&compiled.app, &["macos"]);
+    let target = config.targets[0].clone();
+    let problems = Gpui::MACOS.check(&styled, &target);
+    assert!(problems.is_empty(), "{problems:?}");
+    let files = Gpui::MACOS
+        .generate(
+            &styled,
+            &BuildContext {
+                project_dir: config.dir.clone(),
+                workspace_dir: root.clone(),
+                output_dir: dir.join("out"),
+                target,
+                protocol_package: config.protocol_package.name.clone(),
+                protocol_path: config.protocol_package.dir.clone(),
+                protocol_module: compiled.protocol_module.clone(),
+                engine_package: config.engine_package.name.clone(),
+                engine_path: config.engine_package.dir.clone(),
+                engine_type: config.engine_type.clone(),
+                modules: Vec::new(),
+                framework: Framework::Path(root.join("crates")),
+                release: false,
+            },
+        )
+        .unwrap();
+    let code = files
+        .iter()
+        .find(|f| f.path.ends_with("ui.rs"))
+        .map(|f| String::from_utf8_lossy(&f.contents).into_owned())
+        .unwrap();
+    assert!(code.contains("b::scroll(c,"), "{code}");
+    assert!(
+        code.contains("clip: Some(rt::truthy(&bern_ffi::protocol::Value::Bool(true)))"),
+        "{code}"
+    );
+    assert!(
+        code.contains("clip: Some(rt::truthy(&c.session(0, 0)))"),
+        "{code}"
+    );
+}
