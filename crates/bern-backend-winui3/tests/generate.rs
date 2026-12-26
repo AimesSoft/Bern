@@ -5067,10 +5067,10 @@ fn sized_button_avoids_clipping_and_outer_tooltip_suppresses_inner_default_tips(
     }
     for expected in [
         "children(p, text ? ctx.WithTooltip() : ctx);",
-        "if (!hasTooltip) controls::ToolTipService::SetToolTip(icon, winrt::box_value(name));",
-        "if (!hasTooltip) controls::ToolTipService::SetToolTip(button, winrt::box_value(name));",
-        "if (!hasTooltip) controls::ToolTipService::SetToolTip(toggle, winrt::box_value(name));",
-        "if (text && icon && !ctx.hasTooltip) Reactive::Run([plain, text] { controls::ToolTipService::SetToolTip(plain, winrt::box_value(text())); });",
+        "if (!hasTooltip) SetToolTip(icon, winrt::box_value(name));",
+        "if (!hasTooltip) SetToolTip(button, winrt::box_value(name));",
+        "if (!hasTooltip) SetToolTip(toggle, winrt::box_value(name));",
+        "if (text && icon && !ctx.hasTooltip) Reactive::Run([plain, text] { SetToolTip(plain, winrt::box_value(text())); });",
     ] {
         assert!(
             widgets.contains(expected),
@@ -5079,7 +5079,7 @@ fn sized_button_avoids_clipping_and_outer_tooltip_suppresses_inner_default_tips(
     }
     for expected in [
         "auto inner = ctx.WithoutTooltip();",
-        "if (!hasTooltip) controls::ToolTipService::SetToolTip(button, winrt::box_value(name));",
+        "if (!hasTooltip) SetToolTip(button, winrt::box_value(name));",
     ] {
         assert!(
             features.contains(expected),
@@ -5088,7 +5088,7 @@ fn sized_button_avoids_clipping_and_outer_tooltip_suppresses_inner_default_tips(
     }
     assert_eq!(
         features
-            .matches("if (!hasTooltip) controls::ToolTipService::SetToolTip(button, winrt::box_value(name));")
+            .matches("if (!hasTooltip) SetToolTip(button, winrt::box_value(name));")
             .count(),
         2,
         "PopoverButton and SplitButton should both guard default tooltips with !hasTooltip"

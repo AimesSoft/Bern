@@ -5142,7 +5142,7 @@ inline void RefreshTooltip(xaml::DependencyObject const& element, winrt::IInspec
         if (auto tip = value.try_as<controls::ToolTip>()) {
             tip.IsOpen(false);
         }
-        SetToolTip(element, nullptr);
+        controls::ToolTipService::SetToolTip(element, nullptr);
     }
 }
 
@@ -5189,7 +5189,7 @@ inline void SetToolTip(xaml::DependencyObject const& element, T const& value) {
         controls::ToolTipService::SetToolTip(element, object);
     } else {
         if (auto tip = object.try_as<controls::ToolTip>()) tip.IsOpen(false);
-        SetToolTip(element, nullptr);
+        controls::ToolTipService::SetToolTip(element, nullptr);
     }
 }
 
