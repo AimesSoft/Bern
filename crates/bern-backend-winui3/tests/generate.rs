@@ -10572,3 +10572,118 @@ int main() {{
     );
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn set_tooltip_is_defined_before_all_call_sites_in_pch_include_order() {
+    let pch = include_str!("../templates/cpp/bern_pch.h");
+    let ordered_files: [(&str, &str); 9] = [
+        (
+            "bern_ui_core.inl",
+            include_str!("../templates/cpp/bern_ui_core.inl"),
+        ),
+        (
+            "bern_ui_motion.inl",
+            include_str!("../templates/cpp/bern_ui_motion.inl"),
+        ),
+        (
+            "bern_ui_drawing.inl",
+            include_str!("../templates/cpp/bern_ui_drawing.inl"),
+        ),
+        (
+            "bern_ui_widgets.inl",
+            include_str!("../templates/cpp/bern_ui_widgets.inl"),
+        ),
+        (
+            "bern_ui_svg.inl",
+            include_str!("../templates/cpp/bern_ui_svg.inl"),
+        ),
+        (
+            "bern_ui_structure.inl",
+            include_str!("../templates/cpp/bern_ui_structure.inl"),
+        ),
+        (
+            "bern_ui_features.inl",
+            include_str!("../templates/cpp/bern_ui_features.inl"),
+        ),
+        (
+            "bern_ui_scene.inl",
+            include_str!("../templates/cpp/bern_ui_scene.inl"),
+        ),
+        (
+            "bern_ui_windows.inl",
+            include_str!("../templates/cpp/bern_ui_windows.inl"),
+        ),
+    ];
+
+    // Confirm bern_pch.h includes the `.inl` units in this exact order.
+    let mut last_include = 0usize;
+    for (name, _) in ordered_files {
+        let needle = format!("#include \"{name}\"");
+        let pos = pch[last_include..]
+            .find(&needle)
+            .unwrap_or_else(|| panic!("bern_pch.h missing `{needle}` after byte {last_include}"));
+        last_include += pos + needle.len();
+    }
+
+    let mut combined = String::new();
+    for (name, contents) in ordered_files {
+        combined.push_str("\n// --- ");
+        combined.push_str(name);
+        combined.push_str(" ---\n");
+        combined.push_str(contents);
+    }
+
+    for (symbol, def_needle, call_needle) in [
+        ("SetToolTip", "inline void SetToolTip(", "SetToolTip("),
+        (
+            "UnregisterToolTip",
+            "inline void UnregisterToolTip(",
+            "UnregisterToolTip(",
+        ),
+        (
+            "TooltipsEnabled",
+            "inline bool TooltipsEnabled()",
+            "TooltipsEnabled(",
+        ),
+        (
+            "SetTooltipsEnabled",
+            "inline void SetTooltipsEnabled(",
+            "SetTooltipsEnabled(",
+        ),
+    ] {
+        let def_pos = combined
+            .find(def_needle)
+            .unwrap_or_else(|| panic!("missing definition `{def_needle}` in WinUI 3 runtime"));
+        let mut cursor = 0usize;
+        let mut call_count = 0usize;
+        while let Some(rel) = combined[cursor..].find(call_needle) {
+            let pos = cursor + rel;
+            cursor = pos + call_needle.len();
+            // Skip identifier suffixes such as `SetTooltipsEnabled(` when checking `TooltipsEnabled(`.
+            if pos > 0 {
+                let prev = combined.as_bytes()[pos - 1];
+                if prev.is_ascii_alphanumeric() || prev == b'_' {
+                    continue;
+                }
+            }
+            // Skip `ToolTipService::SetToolTip(` WinRT API calls and the definition itself.
+            if pos >= 2 && &combined[pos - 2..pos] == "::" {
+                continue;
+            }
+            if pos >= def_pos && pos < def_pos + def_needle.len() {
+                continue;
+            }
+            call_count += 1;
+            assert!(
+                pos > def_pos,
+                "{symbol} used at byte {pos} before its definition at byte {def_pos}"
+            );
+        }
+        if symbol != "SetTooltipsEnabled" {
+            assert!(
+                call_count > 0,
+                "expected at least one call site for {symbol}"
+            );
+        }
+    }
+}

@@ -5,6 +5,99 @@
 
 namespace B {
 
+inline bool& TooltipsEnabledFlag() {
+    static bool enabled = true;
+    return enabled;
+}
+
+struct TooltipBinding {
+    winrt::weak_ref<xaml::DependencyObject> element;
+    winrt::IInspectable value;
+};
+
+inline std::vector<TooltipBinding>& TooltipBindings() {
+    static auto* bindings = new std::vector<TooltipBinding>();
+    return *bindings;
+}
+
+inline void RefreshTooltip(xaml::DependencyObject const& element, winrt::IInspectable const& value, bool enabled) {
+    if (enabled) {
+        controls::ToolTipService::SetToolTip(element, value);
+    } else {
+        if (auto tip = value.try_as<controls::ToolTip>()) {
+            tip.IsOpen(false);
+        }
+        controls::ToolTipService::SetToolTip(element, nullptr);
+    }
+}
+
+inline void SetTooltipsEnabled(bool enabled) {
+    bool& flag = TooltipsEnabledFlag();
+    if (flag == enabled) return;
+    flag = enabled;
+    auto& bindings = TooltipBindings();
+    for (auto it = bindings.begin(); it != bindings.end();) {
+        if (auto element = it->element.get()) {
+            RefreshTooltip(element, it->value, enabled);
+            ++it;
+        } else {
+            it = bindings.erase(it);
+        }
+    }
+}
+
+inline bool TooltipsEnabled() {
+    return TooltipsEnabledFlag();
+}
+
+inline void UnregisterToolTip(xaml::DependencyObject const& element) {
+    if (!element) return;
+    auto& bindings = TooltipBindings();
+    for (auto it = bindings.begin(); it != bindings.end();) {
+        if (auto existing = it->element.get()) {
+            if (winrt::get_abi(existing) == winrt::get_abi(element)) {
+                if (auto tip = it->value.try_as<controls::ToolTip>()) {
+                    tip.IsOpen(false);
+                }
+                it = bindings.erase(it);
+            } else {
+                ++it;
+            }
+        } else {
+            it = bindings.erase(it);
+        }
+    }
+    controls::ToolTipService::SetToolTip(element, nullptr);
+}
+
+template <typename T>
+inline void SetToolTip(xaml::DependencyObject const& element, T const& value) {
+    winrt::IInspectable object = value;
+    if (!element) return;
+    auto& bindings = TooltipBindings();
+    bool found = false;
+    for (auto it = bindings.begin(); it != bindings.end();) {
+        if (auto existing = it->element.get()) {
+            if (winrt::get_abi(existing) == winrt::get_abi(element)) {
+                it->value = object;
+                found = true;
+                ++it;
+            } else {
+                ++it;
+            }
+        } else {
+            it = bindings.erase(it);
+        }
+    }
+    if (!found) bindings.push_back(TooltipBinding{winrt::make_weak(element), object});
+    if (TooltipsEnabled()) {
+        controls::ToolTipService::SetToolTip(element, object);
+    } else {
+        if (auto tip = object.try_as<controls::ToolTip>()) tip.IsOpen(false);
+        controls::ToolTipService::SetToolTip(element, nullptr);
+    }
+}
+
 /// `shape: capsule` and `height` of a system control. Fluent 2 has no
 /// capsule buttons, so a capsule keeps the control's own corners and
 /// takes the height.
@@ -5118,99 +5211,6 @@ inline xaml::UIElement TooltipContent(winrt::hstring const& text, char const* ke
     row.Children().Append(words);
     row.Children().Append(KeyCaps(keys));
     return row;
-}
-
-inline bool& TooltipsEnabledFlag() {
-    static bool enabled = true;
-    return enabled;
-}
-
-struct TooltipBinding {
-    winrt::weak_ref<xaml::DependencyObject> element;
-    winrt::IInspectable value;
-};
-
-inline std::vector<TooltipBinding>& TooltipBindings() {
-    static auto* bindings = new std::vector<TooltipBinding>();
-    return *bindings;
-}
-
-inline void RefreshTooltip(xaml::DependencyObject const& element, winrt::IInspectable const& value, bool enabled) {
-    if (enabled) {
-        controls::ToolTipService::SetToolTip(element, value);
-    } else {
-        if (auto tip = value.try_as<controls::ToolTip>()) {
-            tip.IsOpen(false);
-        }
-        controls::ToolTipService::SetToolTip(element, nullptr);
-    }
-}
-
-inline void SetTooltipsEnabled(bool enabled) {
-    bool& flag = TooltipsEnabledFlag();
-    if (flag == enabled) return;
-    flag = enabled;
-    auto& bindings = TooltipBindings();
-    for (auto it = bindings.begin(); it != bindings.end();) {
-        if (auto element = it->element.get()) {
-            RefreshTooltip(element, it->value, enabled);
-            ++it;
-        } else {
-            it = bindings.erase(it);
-        }
-    }
-}
-
-inline bool TooltipsEnabled() {
-    return TooltipsEnabledFlag();
-}
-
-inline void UnregisterToolTip(xaml::DependencyObject const& element) {
-    if (!element) return;
-    auto& bindings = TooltipBindings();
-    for (auto it = bindings.begin(); it != bindings.end();) {
-        if (auto existing = it->element.get()) {
-            if (winrt::get_abi(existing) == winrt::get_abi(element)) {
-                if (auto tip = it->value.try_as<controls::ToolTip>()) {
-                    tip.IsOpen(false);
-                }
-                it = bindings.erase(it);
-            } else {
-                ++it;
-            }
-        } else {
-            it = bindings.erase(it);
-        }
-    }
-    controls::ToolTipService::SetToolTip(element, nullptr);
-}
-
-template <typename T>
-inline void SetToolTip(xaml::DependencyObject const& element, T const& value) {
-    winrt::IInspectable object = value;
-    if (!element) return;
-    auto& bindings = TooltipBindings();
-    bool found = false;
-    for (auto it = bindings.begin(); it != bindings.end();) {
-        if (auto existing = it->element.get()) {
-            if (winrt::get_abi(existing) == winrt::get_abi(element)) {
-                it->value = object;
-                found = true;
-                ++it;
-            } else {
-                ++it;
-            }
-        } else {
-            it = bindings.erase(it);
-        }
-    }
-    if (!found) bindings.push_back(TooltipBinding{winrt::make_weak(element), object});
-    if (TooltipsEnabled()) {
-        controls::ToolTipService::SetToolTip(element, object);
-    } else {
-        if (auto tip = object.try_as<controls::ToolTip>()) tip.IsOpen(false);
-        controls::ToolTipService::SetToolTip(element, nullptr);
-    }
 }
 
 /// `Tooltip`: attaches a native tip to its single child without extra
