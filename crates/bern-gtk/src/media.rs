@@ -1123,7 +1123,7 @@ fn control_bar(ctx: &Ctx, id: &str, player: &str) -> gtk::Box {
             } else {
                 "media-playback-start-symbolic"
             });
-            play.set_tooltip_text(Some(&play_label));
+            crate::widgets::set_tooltip_text_gated(&play, Some(&play_label));
             play.update_property(&[gtk::accessible::Property::Label(&play_label)]);
             play.set_sensitive(state.as_ref().is_some_and(PlayerState::playable));
             let duration = state
@@ -1158,7 +1158,7 @@ fn control_bar(ctx: &Ctx, id: &str, player: &str) -> gtk::Box {
             } else {
                 "audio-volume-high-symbolic"
             });
-            mute.set_tooltip_text(Some(&mute_label));
+            crate::widgets::set_tooltip_text_gated(&mute, Some(&mute_label));
             mute.update_property(&[gtk::accessible::Property::Label(&mute_label)]);
             let controllable = state.as_ref().is_some_and(PlayerState::controllable);
             mute.set_sensitive(controllable);

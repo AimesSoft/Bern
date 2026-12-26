@@ -1169,7 +1169,7 @@ pub fn Label(p: &Parent, ctx: &Ctx, props: LabelProps) {
             effect(move || {
                 let text = title();
                 if !in_tooltip {
-                    named.set_tooltip_text(Some(&text));
+                    crate::widgets::set_tooltip_text_gated(&named, Some(&text));
                 }
                 named.update_property(&[gtk::accessible::Property::Label(&text)]);
             });
@@ -1435,7 +1435,7 @@ pub fn IconButton(p: &Parent, ctx: &Ctx, props: IconButtonProps, action: Option<
         effect(move || {
             let text = label();
             if !in_tooltip {
-                shown.set_tooltip_text(Some(&text));
+                crate::widgets::set_tooltip_text_gated(&shown, Some(&text));
             }
             shown.update_property(&[gtk::accessible::Property::Label(&text)]);
         });
@@ -3187,6 +3187,55 @@ pub fn DynamicPicker(p: &Parent, ctx: &Ctx, props: DynamicPickerProps) {
     );
 }
 
+thread_local! {
+    static TOOLTIPS_ENABLED: Cell<bool> = const { Cell::new(true) };
+    static TOOLTIP_POPOVERS: RefCell<Vec<gtk::glib::WeakRef<gtk::Popover>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Whether hover tooltips are currently enabled for this UI thread.
+pub fn tooltips_enabled() -> bool {
+    TOOLTIPS_ENABLED.with(Cell::get)
+}
+
+/// Enables or disables all hover tooltips, hiding visible ones immediately.
+pub fn set_tooltips_enabled(enabled: bool) {
+    if TOOLTIPS_ENABLED.with(|flag| {
+        let previous = flag.replace(enabled);
+        previous != enabled
+    }) && !enabled
+    {
+        TOOLTIP_POPOVERS.with(|popovers| {
+            let mut popovers = popovers.borrow_mut();
+            for weak in popovers.drain(..) {
+                if let Some(popover) = weak.upgrade() {
+                    popover.popdown();
+                }
+            }
+        });
+    }
+}
+
+fn suppress_default_tooltip<W: IsA<gtk::Widget>>(widget: &W) {
+    if widget.has_css_class("bern-tooltip-gated") {
+        return;
+    }
+    widget.add_css_class("bern-tooltip-gated");
+    widget.set_has_tooltip(true);
+    widget.connect_query_tooltip(|_, _, _, _, _| !tooltips_enabled());
+}
+
+/// Sets a plain tooltip that respects [`set_tooltips_enabled`].
+pub fn set_tooltip_text_gated<W: IsA<gtk::Widget>>(widget: &W, text: Option<&str>) {
+    suppress_default_tooltip(widget);
+    widget.set_tooltip_text(text);
+}
+
+/// Sets a markup tooltip that respects [`set_tooltips_enabled`].
+pub fn set_tooltip_markup_gated<W: IsA<gtk::Widget>>(widget: &W, markup: Option<&str>) {
+    suppress_default_tooltip(widget);
+    widget.set_tooltip_markup(markup);
+}
+
 #[derive(Default)]
 pub struct TooltipProps {
     pub content: Option<Str>,
@@ -3253,6 +3302,11 @@ pub fn Tooltip(p: &Parent, ctx: &Ctx, props: TooltipProps, build: Build) {
 
             popover.set_child(Some(&body));
             popover.set_parent(&widget);
+            TOOLTIP_POPOVERS.with(|popovers| {
+                let mut popovers = popovers.borrow_mut();
+                popovers.retain(|weak| weak.upgrade().is_some());
+                popovers.push(popover.downgrade());
+            });
 
             let has_detail = Rc::new(Cell::new(false));
             let expanded = Rc::new(Cell::new(false));
@@ -3293,7 +3347,11 @@ pub fn Tooltip(p: &Parent, ctx: &Ctx, props: TooltipProps, build: Build) {
                     has_detail.set(non_empty);
                     detail_lbl.set_visible(expanded.get() && non_empty);
                     if popover.is_visible() {
-                        popover.present();
+                        if tooltips_enabled() {
+                            popover.present();
+                        } else {
+                            popover.popdown();
+                        }
                     }
                 });
             }
@@ -3328,6 +3386,9 @@ pub fn Tooltip(p: &Parent, ctx: &Ctx, props: TooltipProps, build: Build) {
                 let detail_lbl = detail_lbl.clone();
                 let popover = popover.clone();
                 motion.connect_enter(move |_, _, _| {
+                    if !tooltips_enabled() {
+                        return;
+                    }
                     if let Some(id) = timer.borrow_mut().take() {
                         id.remove();
                     }
@@ -3351,7 +3412,7 @@ pub fn Tooltip(p: &Parent, ctx: &Ctx, props: TooltipProps, build: Build) {
                             std::time::Duration::from_millis(delay_ms),
                             move || {
                                 *timer_slot.borrow_mut() = None;
-                                if hovering.get() && has_detail.get() {
+                                if tooltips_enabled() && hovering.get() && has_detail.get() {
                                     expanded.set(true);
                                     detail_lbl.set_visible(true);
                                     if popover.is_visible() {
@@ -3400,6 +3461,9 @@ pub fn Tooltip(p: &Parent, ctx: &Ctx, props: TooltipProps, build: Build) {
             let t = text.clone();
             let k = Rc::clone(&keys_fn);
             widget.connect_query_tooltip(move |_, _, _, _, tooltip| {
+                if !tooltips_enabled() {
+                    return false;
+                }
                 let body = crate::reactive::untrack(|| t.as_ref().map(|f| f()).unwrap_or_default());
                 let raw_keys = crate::reactive::untrack(|| k());
                 let formatted = crate::windows::shortcut_text(&raw_keys);
@@ -3431,6 +3495,7 @@ pub fn Tooltip(p: &Parent, ctx: &Ctx, props: TooltipProps, build: Build) {
     }
     let Some(text) = text else { return };
     for widget in region.widgets() {
+        suppress_default_tooltip(&widget);
         let w = widget.clone();
         let t = Rc::clone(&text);
         effect(move || w.set_tooltip_text(Some(&t())));
@@ -3510,6 +3575,7 @@ pub fn Banner(
             .or_else(|| content_text.clone());
         if let Some(lbl) = &close_label {
             let btn = close.clone();
+            suppress_default_tooltip(&btn);
             let l = Rc::clone(lbl);
             effect(move || btn.set_tooltip_text(Some(&l())));
         }
@@ -6348,7 +6414,7 @@ pub fn Menu(p: &Parent, ctx: &Ctx, props: MenuProps, items: Vec<Option<MenuItem>
                 effect(move || {
                     let text = label();
                     if !in_tooltip {
-                        named.set_tooltip_text(Some(&text));
+                        crate::widgets::set_tooltip_text_gated(&named, Some(&text));
                     }
                     named.update_property(&[gtk::accessible::Property::Label(&text)]);
                 });

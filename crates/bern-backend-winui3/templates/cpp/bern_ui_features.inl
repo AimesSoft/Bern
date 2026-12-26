@@ -3682,7 +3682,7 @@ inline void PopoverButton(Parent const& p, Ctx const& ctx, PopoverButtonProps pr
     if (text)
         Reactive::Run([button, text, hasTooltip = ctx.hasTooltip] {
             auto name = text();
-            if (!hasTooltip) controls::ToolTipService::SetToolTip(button, winrt::box_value(name));
+            if (!hasTooltip) SetToolTip(button, winrt::box_value(name));
             xaml::Automation::AutomationProperties::SetName(button, name);
         });
     auto popover = MakePopover(ctx, content, props.windowTheme, props.style);
@@ -3792,7 +3792,7 @@ inline void SplitButton(Parent const& p, Ctx const& ctx, SplitButtonProps props,
     if (text)
         Reactive::Run([button, text, hasTooltip = ctx.hasTooltip] {
             auto name = text();
-            if (!hasTooltip) controls::ToolTipService::SetToolTip(button, winrt::box_value(name));
+            if (!hasTooltip) SetToolTip(button, winrt::box_value(name));
             xaml::Automation::AutomationProperties::SetName(button, name);
         });
     auto updating = std::make_shared<bool>(false);

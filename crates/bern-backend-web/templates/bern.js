@@ -8941,6 +8941,26 @@ export function Marquee(p, ctx, { duration, phase = 0, paused, opacity, mode = "
   });
 }
 
+let tooltipsEnabledValue = true;
+const tooltipRefreshCallbacks = new Set();
+
+export function tooltipsEnabled() {
+  return tooltipsEnabledValue;
+}
+
+export function setTooltipsEnabled(enabled) {
+  const next = !!enabled;
+  if (next === tooltipsEnabledValue) return;
+  tooltipsEnabledValue = next;
+  for (const callback of tooltipRefreshCallbacks) {
+    try { callback(next); } catch {}
+  }
+}
+
+globalThis.__bernTooltipsEnabled = tooltipsEnabled;
+globalThis.__bernSetTooltipsEnabled = setTooltipsEnabled;
+globalThis.__bernTooltipListeners = tooltipRefreshCallbacks;
+
 export function Tooltip(p, ctx, { content, keys, placement, detail, detailDelay }, children) {
   const before = p.childNodes.length;
   children(p, ctx);
@@ -8954,13 +8974,19 @@ export function Tooltip(p, ctx, { content, keys, placement, detail, detailDelay 
   const progressive = detail !== undefined;
   const custom = keys !== undefined || placement !== undefined || progressive;
   if (!custom) {
-    effect(() => {
-      const text = readValue(content) ?? "";
+    let lastText = "";
+    const apply = () => {
       for (const node of targets) {
-        node.title = text;
-        node.dataset.bernTooltip = text;
+        node.title = tooltipsEnabledValue ? lastText : "";
+        node.dataset.bernTooltip = lastText;
       }
+    };
+    effect(() => {
+      lastText = readValue(content) ?? "";
+      apply();
     });
+    tooltipRefreshCallbacks.add(apply);
+    onCleanup(() => tooltipRefreshCallbacks.delete(apply));
     return;
   }
   const tipId = `bern-tooltip-${++fieldSequence}`;
@@ -9007,6 +9033,7 @@ export function Tooltip(p, ctx, { content, keys, placement, detail, detailDelay 
     tip.style.top = `${clampedTop}px`;
   };
   const show = (node) => {
+    if (!tooltipsEnabledValue) return;
     anchor = node;
     clearExpandTimer();
     expanded = progressive && hasDetailText && delayMs === 0;
@@ -9059,6 +9086,8 @@ export function Tooltip(p, ctx, { content, keys, placement, detail, detailDelay 
     }
     if (open) position();
   });
+  const onTooltipToggle = (enabled) => { if (!enabled) hide(); };
+  tooltipRefreshCallbacks.add(onTooltipToggle);
   for (const node of targets) {
     node.addEventListener("pointerenter", () => show(node));
     node.addEventListener("focusin", () => show(node));
@@ -9067,6 +9096,7 @@ export function Tooltip(p, ctx, { content, keys, placement, detail, detailDelay 
     node.addEventListener("pointerdown", hide);
   }
   onCleanup(() => {
+    tooltipRefreshCallbacks.delete(onTooltipToggle);
     hide();
     tip.remove?.();
   });

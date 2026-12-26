@@ -153,7 +153,7 @@ pub fn SearchPalette(
             let named = trigger.clone();
             effect(move || {
                 let text = prompt();
-                named.set_tooltip_text(Some(&text));
+                crate::widgets::set_tooltip_text_gated(&named, Some(&text));
                 named.update_property(&[gtk::accessible::Property::Label(&text)]);
             });
         }
@@ -218,7 +218,10 @@ pub fn SearchPalette(
                     let close_button = gtk::Button::from_icon_name(icons::name("xmark"));
                     close_button.add_css_class("flat");
                     close_button.add_css_class("circular");
-                    close_button.set_tooltip_text(Some(&crate::text::tr("bern.window.close")));
+                    crate::widgets::set_tooltip_text_gated(
+                        &close_button,
+                        Some(&crate::text::tr("bern.window.close")),
+                    );
                     header.append(&close_button);
                     card.append(&header);
                     card.append(&gtk::Separator::new(gtk::Orientation::Horizontal));

@@ -2123,6 +2123,8 @@ void LanguagePicker(Parent const& p, Ctx const& c, char const* id, Str label, bo
 void Tooltip(Parent const& p, Ctx const& c, TooltipProps props, Build children);
 /// Shared Qt tooltip popup helpers used by generated `Tooltip()` and native views.
 QObject* CreateBernTooltip(QQuickItem* anchor);
+void SetBernTooltipsEnabled(bool enabled);
+bool BernTooltipsEnabled();
 void ShowBernTooltip(QObject* tip, QQuickItem* anchor, QString const& label, QString const& detail,
     QString const& keys, char const* placement = nullptr, double delayMs = 500.0);
 void HideBernTooltip(QObject* tip);

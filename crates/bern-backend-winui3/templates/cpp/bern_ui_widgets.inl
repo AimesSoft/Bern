@@ -1531,7 +1531,7 @@ inline void Label(Parent const& p, Ctx const& ctx, LabelProps props) {
             Reactive::Run([icon, title, hasTooltip = ctx.hasTooltip] {
                 auto name = title();
                 xaml::Automation::AutomationProperties::SetName(icon, name);
-                if (!hasTooltip) controls::ToolTipService::SetToolTip(icon, winrt::box_value(name));
+                if (!hasTooltip) SetToolTip(icon, winrt::box_value(name));
             });
         Place(p, shadowed ? icon : Colored(icon, props.color));
         return;
@@ -2997,7 +2997,7 @@ inline void IconButton(Parent const& p, Ctx const& ctx, IconButtonProps props) {
     if (text)
         Reactive::Run([button, text, hasTooltip = ctx.hasTooltip] {
             auto name = text();
-            if (!hasTooltip) controls::ToolTipService::SetToolTip(button, winrt::box_value(name));
+            if (!hasTooltip) SetToolTip(button, winrt::box_value(name));
             xaml::Automation::AutomationProperties::SetName(button, name);
         });
     auto isEnabled = Enabled(ctx, props.enabled);
@@ -3793,7 +3793,7 @@ inline void Switch(Parent const& p, Ctx const& ctx, SwitchProps props) {
         if (text)
             Reactive::Run([toggle, text, hasTooltip = ctx.hasTooltip] {
                 auto name = text();
-                if (!hasTooltip) controls::ToolTipService::SetToolTip(toggle, winrt::box_value(name));
+                if (!hasTooltip) SetToolTip(toggle, winrt::box_value(name));
                 xaml::Automation::AutomationProperties::SetName(toggle, name);
             });
         Reactive::Run([toggle, on, updating] {
@@ -5120,6 +5120,79 @@ inline xaml::UIElement TooltipContent(winrt::hstring const& text, char const* ke
     return row;
 }
 
+inline bool& TooltipsEnabledFlag() {
+    static bool enabled = true;
+    return enabled;
+}
+
+struct TooltipBinding {
+    winrt::weak_ref<xaml::DependencyObject> element;
+    winrt::IInspectable value;
+};
+
+inline std::vector<TooltipBinding>& TooltipBindings() {
+    static auto* bindings = new std::vector<TooltipBinding>();
+    return *bindings;
+}
+
+inline void RefreshTooltip(xaml::DependencyObject const& element, winrt::IInspectable const& value, bool enabled) {
+    if (enabled) {
+        controls::ToolTipService::SetToolTip(element, value);
+    } else {
+        if (auto tip = value.try_as<controls::ToolTip>()) {
+            tip.IsOpen(false);
+        }
+        SetToolTip(element, nullptr);
+    }
+}
+
+inline void SetTooltipsEnabled(bool enabled) {
+    bool& flag = TooltipsEnabledFlag();
+    if (flag == enabled) return;
+    flag = enabled;
+    auto& bindings = TooltipBindings();
+    for (auto it = bindings.begin(); it != bindings.end();) {
+        if (auto element = it->element.get()) {
+            RefreshTooltip(element, it->value, enabled);
+            ++it;
+        } else {
+            it = bindings.erase(it);
+        }
+    }
+}
+
+inline bool TooltipsEnabled() {
+    return TooltipsEnabledFlag();
+}
+
+template <typename T>
+inline void SetToolTip(xaml::DependencyObject const& element, T const& value) {
+    winrt::IInspectable object = value;
+    if (!element) return;
+    auto& bindings = TooltipBindings();
+    bool found = false;
+    for (auto it = bindings.begin(); it != bindings.end();) {
+        if (auto existing = it->element.get()) {
+            if (winrt::get_abi(existing) == winrt::get_abi(element)) {
+                it->value = object;
+                found = true;
+                ++it;
+            } else {
+                ++it;
+            }
+        } else {
+            it = bindings.erase(it);
+        }
+    }
+    if (!found) bindings.push_back(TooltipBinding{winrt::make_weak(element), object});
+    if (TooltipsEnabled()) {
+        controls::ToolTipService::SetToolTip(element, object);
+    } else {
+        if (auto tip = object.try_as<controls::ToolTip>()) tip.IsOpen(false);
+        SetToolTip(element, nullptr);
+    }
+}
+
 /// `Tooltip`: attaches a native tip to its single child without extra
 /// wrapper panels: its text, the key caps of `keys` after it, `placement`
 /// above or below the child, and optional progressive `detail`.
@@ -5142,11 +5215,11 @@ inline void Tooltip(Parent const& p, Ctx const& ctx, TooltipProps props, Build c
             if (!detail) {
                 if (!hasKeys) {
                     Reactive::Run([element, text] {
-                        controls::ToolTipService::SetToolTip(element, winrt::box_value(text()));
+                        SetToolTip(element, winrt::box_value(text()));
                     });
                 } else {
                     controls::ToolTip tip;
-                    controls::ToolTipService::SetToolTip(element, tip);
+                    SetToolTip(element, tip);
                     Reactive::Run([tip, text, literalKeys, boundKeys, ctx] {
                         auto label = text();
                         std::string keys = boundKeys ? Utf8(boundKeys(ctx)) : literalKeys;
@@ -5195,7 +5268,7 @@ inline void Tooltip(Parent const& p, Ctx const& ctx, TooltipProps props, Build c
                 body.Children().Append(detailBlock);
 
                 tip.Content(body);
-                controls::ToolTipService::SetToolTip(element, tip);
+                SetToolTip(element, tip);
 
                 auto relayoutTip = [tip, body, detailBlock] {
                     detailBlock.InvalidateMeasure();
@@ -10126,7 +10199,7 @@ inline void Menu(Parent const& p, Ctx const& ctx, char const* id, Str const& lab
                 if (r > 0.0 && std::abs(btn.CornerRadius().TopLeft - r) > 0.25)
                     btn.CornerRadius(xaml::CornerRadius{r, r, r, r});
             });
-        if (text && icon && !ctx.hasTooltip) Reactive::Run([plain, text] { controls::ToolTipService::SetToolTip(plain, winrt::box_value(text())); });
+        if (text && icon && !ctx.hasTooltip) Reactive::Run([plain, text] { SetToolTip(plain, winrt::box_value(text())); });
         button = plain;
     } else {
         controls::DropDownButton drop;

@@ -780,7 +780,7 @@ fn toggle_widget(
         effect(move || {
             let text = label();
             if !in_tooltip {
-                named.set_tooltip_text(Some(&text));
+                crate::widgets::set_tooltip_text_gated(&named, Some(&text));
             }
             named.update_property(&[gtk::accessible::Property::Label(&text)]);
         });
@@ -936,7 +936,7 @@ pub fn SplitButton(p: &Parent, ctx: &Ctx, props: SplitButtonProps, content: Buil
     effect(move || {
         let text = more_label();
         if !in_tooltip {
-            named.set_tooltip_text(Some(&text));
+            crate::widgets::set_tooltip_text_gated(&named, Some(&text));
         }
         named.update_property(&[gtk::accessible::Property::Label(&text)]);
     });
@@ -1099,7 +1099,7 @@ pub fn PopoverButton(p: &Parent, ctx: &Ctx, props: PopoverButtonProps, content: 
         effect(move || {
             let text = label();
             if !in_tooltip {
-                named.set_tooltip_text(Some(&text));
+                crate::widgets::set_tooltip_text_gated(&named, Some(&text));
             }
             named.update_property(&[gtk::accessible::Property::Label(&text)]);
         });

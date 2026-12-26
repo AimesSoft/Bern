@@ -3344,6 +3344,12 @@ data class BernAlertActionSpec(
     val onClick: () -> Unit,
 )
 
+val bernTooltipsEnabled = mutableStateOf(true)
+
+fun setBernTooltipsEnabled(enabled: Boolean) {
+    bernTooltipsEnabled.value = enabled
+}
+
 // @bern:wear-skip-start
 @OptIn(ExperimentalMaterial3Api::class)
 @Suppress("UNUSED_PARAMETER")
@@ -3356,6 +3362,10 @@ fun BernTooltip(
     detailDelay: Double? = null,
     child: @Composable () -> Unit,
 ) {
+    if (!bernTooltipsEnabled.value) {
+        child()
+        return
+    }
     val density = LocalDensity.current
     val provider = if (placement != null) {
         val gapPx = with(density) { 4.dp.roundToPx() }

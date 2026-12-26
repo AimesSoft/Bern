@@ -1378,7 +1378,7 @@ fn header_with_leading(
     let shown = header.clone();
     effect(move || {
         page.version.track();
-        back.set_tooltip_text(Some(&tr("bern.navigation.back")));
+        crate::widgets::set_tooltip_text_gated(&back, Some(&tr("bern.navigation.back")));
         back.set_visible(page.back().is_some());
         match page.title_widget() {
             Some(widget) => {

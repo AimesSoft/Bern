@@ -2042,6 +2042,27 @@ void LanguagePicker(Parent const& p, Ctx const& c, char const* id, Str label, bo
 // ---------------------------------------------------------------------------
 // Feedback, Data & Overlay controls
 
+void HideBernTooltip(QObject* tip);
+
+namespace {
+bool g_bernTooltipsEnabled = true;
+QList<QPointer<QObject>> g_bernTooltips;
+}
+
+bool BernTooltipsEnabled() {
+    return g_bernTooltipsEnabled;
+}
+
+void SetBernTooltipsEnabled(bool enabled) {
+    if (g_bernTooltipsEnabled == enabled) return;
+    g_bernTooltipsEnabled = enabled;
+    if (!enabled) {
+        for (QPointer<QObject> const& tip : g_bernTooltips) {
+            if (tip) HideBernTooltip(tip);
+        }
+    }
+}
+
 QObject* CreateBernTooltip(QQuickItem* anchor) {
     return CreateQmlObject("qrc:/Bern/BernToolTip.qml", nullptr, anchor);
 }
@@ -2049,6 +2070,11 @@ QObject* CreateBernTooltip(QQuickItem* anchor) {
 void ShowBernTooltip(QObject* tip, QQuickItem* anchor, QString const& label, QString const& detail,
     QString const& keys, char const* placement, double delayMs) {
     if (!tip || !anchor) return;
+    if (!g_bernTooltipsEnabled) {
+        HideBernTooltip(tip);
+        return;
+    }
+    if (!g_bernTooltips.contains(tip)) g_bernTooltips.append(tip);
     if (label.isEmpty() && detail.isEmpty() && keys.isEmpty()) {
         HideBernTooltip(tip);
         return;

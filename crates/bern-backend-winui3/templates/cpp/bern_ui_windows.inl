@@ -1717,7 +1717,7 @@ inline void ShowZoom(Win const& win) {
     bool zoomed = IsZoomed(win.hwnd);
     win.zoomButton.Content().as<controls::FontIcon>().Glyph(zoomed ? L"\uE923" : L"\uE922");
     auto name = SystemName(win.hwnd, zoomed ? SC_RESTORE : SC_MAXIMIZE);
-    controls::ToolTipService::SetToolTip(win.zoomButton, winrt::box_value(name));
+    SetToolTip(win.zoomButton, winrt::box_value(name));
     xaml::Automation::AutomationProperties::SetName(win.zoomButton, name);
 }
 
@@ -4447,7 +4447,7 @@ inline void MakeCaptionButtons(Win& win) {
     };
     auto named = [&](controls::Button const& button, UINT command) {
         auto name = SystemName(hwnd, command);
-        controls::ToolTipService::SetToolTip(button, winrt::box_value(name));
+        SetToolTip(button, winrt::box_value(name));
         xaml::Automation::AutomationProperties::SetName(button, name);
     };
     if (GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_MINIMIZEBOX) named(add(L"\uE921", [] { return SC_MINIMIZE; }), SC_MINIMIZE);

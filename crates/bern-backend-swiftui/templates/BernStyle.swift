@@ -12821,6 +12821,26 @@ private struct BernBrightnessScreenProbe: UIViewRepresentable {
 
 // MARK: - Tooltip, Banner, Disclosure, NumberInput, Alert, ComboBox
 
+@MainActor
+@Observable
+public final class BernTooltipSettings {
+    public static let shared = BernTooltipSettings()
+
+    public var enabled = true
+
+    private init() {}
+
+    public func setEnabled(_ enabled: Bool) {
+        guard self.enabled != enabled else { return }
+        self.enabled = enabled
+        #if os(macOS)
+        if !enabled {
+            bernHideActiveMacProgressiveTooltip()
+        }
+        #endif
+    }
+}
+
 private struct BernHasTooltipKey: EnvironmentKey {
     static let defaultValue = false
 }
@@ -13329,7 +13349,7 @@ private struct BernDefaultTooltipModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         #if os(macOS)
-        let active = !hasTooltip && !text.isEmpty
+        let active = BernTooltipSettings.shared.enabled && !hasTooltip && !text.isEmpty
         if active && bernMacProgressiveTooltips {
             content.bernTooltip(text)
         } else {
@@ -13343,7 +13363,7 @@ private struct BernDefaultTooltipModifier: ViewModifier {
                 .accessibilityHint(Text(verbatim: active ? text : ""))
         }
         #elseif os(iOS)
-        content.help(hasTooltip ? "" : text)
+        content.help(hasTooltip || !BernTooltipSettings.shared.enabled ? "" : text)
         #else
         content
         #endif
@@ -13351,6 +13371,7 @@ private struct BernDefaultTooltipModifier: ViewModifier {
 }
 
 extension View {
+    @MainActor
     @ViewBuilder
     func bernTooltip(
         _ text: String,
@@ -13369,8 +13390,12 @@ extension View {
             return text.isEmpty ? formattedKeys : "\(text) (\(formattedKeys))"
         }()
         let trimmedDetail = detail?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if !trimmedDetail.isEmpty || bernMacProgressiveTooltips {
-            let hint = [shown, trimmedDetail].filter { !$0.isEmpty }.joined(separator: "\n")
+        let hint = [shown, trimmedDetail].filter { !$0.isEmpty }.joined(separator: "\n")
+        if !BernTooltipSettings.shared.enabled {
+            self
+                .environment(\.bernHasTooltip, true)
+                .accessibilityHint(Text(verbatim: hint))
+        } else if !trimmedDetail.isEmpty || bernMacProgressiveTooltips {
             self
                 .environment(\.bernHasTooltip, true)
                 .modifier(BernMacProgressiveTooltip(
@@ -13405,12 +13430,13 @@ extension View {
         }()
         self
             .environment(\.bernHasTooltip, true)
-            .help(shown)
+            .help(BernTooltipSettings.shared.enabled ? shown : "")
         #else
         self
         #endif
     }
 
+    @MainActor
     func bernDefaultTooltip(_ text: String) -> some View {
         modifier(BernDefaultTooltipModifier(text: text))
     }
