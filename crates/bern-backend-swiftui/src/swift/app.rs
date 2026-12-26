@@ -195,6 +195,14 @@ impl Generator<'_> {
                     .as_deref()
                     .map(string)
                     .unwrap_or_else(|| "nil".into());
+                let min_size_arg = match (window.min_width, window.min_height) {
+                    (Some(min_w), Some(min_h)) => format!(
+                        ", minSize: CGSize(width: {}, height: {})",
+                        double(min_w),
+                        double(min_h)
+                    ),
+                    _ => String::new(),
+                };
                 let multi_arg = if window.multi { ", isMulti: true" } else { "" };
                 let skip_taskbar_arg = if window.skip_taskbar {
                     ", skipTaskbar: true"
@@ -202,7 +210,7 @@ impl Generator<'_> {
                     ""
                 };
                 format!(
-                    "BernWindowKind(id: {}, title: {}, isSettings: {}, isDialog: {}, isUtility: {}, isAttached: {}, overlay: {overlay}, defaultSize: {size}{multi_arg}{skip_taskbar_arg})",
+                    "BernWindowKind(id: {}, title: {}, isSettings: {}, isDialog: {}, isUtility: {}, isAttached: {}, overlay: {overlay}, defaultSize: {size}{min_size_arg}{multi_arg}{skip_taskbar_arg})",
                     string(&window.id),
                     string(&window.title.key),
                     window.role == WindowRole::Settings,
@@ -752,8 +760,26 @@ impl Generator<'_> {
             } else {
                 format!("BernWindow{index}()")
             };
-            if window.id == app.windows.primary || self.has_navigation(&window.content, 0) {
+            if window.id == app.windows.primary
+                || self.has_navigation(&window.content, 0)
+                || (window.role == WindowRole::Utility
+                    && window.chrome == bern_ir::WindowChrome::Borderless)
+            {
                 out.line(view_expr);
+            } else if window.role == WindowRole::Utility {
+                if window.multi {
+                    out.line(format!(
+                        "BernFloatingChrome(kind: {}, key: key, title: {}) {{ {view_expr} }}",
+                        string(&window.id),
+                        string(&window.title.key)
+                    ));
+                } else {
+                    out.line(format!(
+                        "BernFloatingChrome(kind: {}, title: {}) {{ {view_expr} }}",
+                        string(&window.id),
+                        string(&window.title.key)
+                    ));
+                }
             } else if window.multi {
                 out.line(format!(
                     "BernSheetChrome(kind: {}, key: key, title: {}) {{ {view_expr} }}",
@@ -794,30 +820,6 @@ impl Generator<'_> {
         }
         if menu_bar {
             out.line(".commands { BernMenuBar() }");
-        }
-        for (index, window) in app.windows.windows.iter().enumerate() {
-            if window.id == app.windows.primary
-                || window.role == WindowRole::Settings
-                || window.attach_to.is_some()
-            {
-                continue;
-            }
-            window_group(out, window);
-            let view_expr = if window.multi {
-                format!("BernWindow{index}(key: key ?? \"\")")
-            } else {
-                format!("BernWindow{index}()")
-            };
-            if self.has_navigation(&window.content, 0) {
-                out.line(view_expr);
-            } else {
-                out.line(format!(
-                    "BernWindowChrome(title: {}) {{ {view_expr} }}",
-                    string(&window.title.key)
-                ));
-            }
-            out.line("    .environment(BernEngine.shared)");
-            scene_modifiers(out, window);
         }
     }
 

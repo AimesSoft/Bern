@@ -1191,6 +1191,8 @@ struct BernWindowKind {
     /// The declared content size, used when a window has no other size to
     /// return to.
     let defaultSize: CGSize?
+    /// Minimum declared content size for resizable utility / floating windows.
+    var minSize: CGSize? = nil
     /// Whether this window kind allows multiple keyed instances at once.
     var isMulti = false
     /// Whether this window kind stays out of the Dock / taskbar.
