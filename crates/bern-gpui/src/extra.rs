@@ -378,7 +378,6 @@ pub fn standard_tooltip(c: &Ctx, key: &'static str, props: TooltipProps, child: 
     let bubble_c = c.clone();
     let text = props.content;
     let keys = formatted_keys;
-    let detail = detail;
     let wrapper = div()
         .id(c.element_id(key))
         .relative()
