@@ -726,8 +726,33 @@ impl Framework {
                 }
                 out
             }
-            Framework::Registry(version) => format!("version = {}", toml_string(version)),
+            Framework::Registry(version) => {
+                let exact = exact_registry_version(version);
+                format!("version = {}", toml_string(&exact))
+            }
         }
+    }
+}
+
+/// Normalize a concrete `major.minor.patch` release version (such as `0.7.4`
+/// or `=0.7.4`) to an exact `=major.minor.patch` Cargo requirement so
+/// generated target glue crates never float across patch releases away from
+/// the `bern-cli` release that generated them.
+fn exact_registry_version(version: &str) -> String {
+    let trimmed = version.trim();
+    if let Some(rest) = trimmed.strip_prefix('=') {
+        return format!("={}", rest.trim());
+    }
+    let core = trimmed.split(['-', '+']).next().unwrap_or("");
+    let parts: Vec<&str> = core.split('.').collect();
+    if parts.len() == 3
+        && parts
+            .iter()
+            .all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()))
+    {
+        format!("={trimmed}")
+    } else {
+        trimmed.to_string()
     }
 }
 
@@ -1368,6 +1393,14 @@ mod tests {
         assert_eq!(
             Framework::Registry("0.1".into()).dependency("bern-ffi"),
             r#"version = "0.1""#
+        );
+        assert_eq!(
+            Framework::Registry("0.7.4".into()).dependency("bern-ffi"),
+            r#"version = "=0.7.4""#
+        );
+        assert_eq!(
+            Framework::Registry("=0.7.4".into()).dependency("bern-gtk"),
+            r#"version = "=0.7.4""#
         );
         assert_eq!(toml_string(r#"C:\a "b""#), r#""C:\\a \"b\"""#);
     }

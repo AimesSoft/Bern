@@ -42,7 +42,7 @@ cd my_app
 
 - `--bundle-id com.example.myapp` — 反向域名包标识（默认 `com.example.<name>`）。
 - `--languages en,zh-Hans` — 逗号分隔的支持语言列表，第一项为默认语言（模板内置 `en`、`zh-Hans`、`zh-Hant`、`ja`）。
-- `--bern-path /path/to/Bern` — 让生成的工程指向本地 Bern 源码克隆，而非 crates.io。
+- `--bern-path /path/to/Bern` — 让生成的工程指向本地 Bern 源码克隆，而非 crates.io（走 crates.io 时，工程会按当前 `bern-cli` 的精确版本 `=x.y.z` 锁定 `bern` 与生成的各目标胶水依赖，升级时将 `bern-cli` 与 `Cargo.toml` 中的 `bern` 一并更新即可）。
 
 生成的 Cargo 工作区默认拆分为清晰的三个 crate：
 

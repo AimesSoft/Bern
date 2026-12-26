@@ -42,7 +42,7 @@ Optional flags:
 
 - `--bundle-id com.example.myapp` — reverse-DNS identifier (default: `com.example.<name>`).
 - `--languages en,zh-Hans` — comma-separated supported languages, default first (template includes `en`, `zh-Hans`, `zh-Hant`, `ja`).
-- `--bern-path /path/to/Bern` — point the generated workspace at a local Bern checkout instead of crates.io.
+- `--bern-path /path/to/Bern` — point the generated workspace at a local Bern checkout instead of crates.io (crates.io workspaces pin `bern` to the exact `=x.y.z` version of `bern-cli` so generated target glue and the workspace stay in lockstep; update both together when upgrading).
 
 The generated Cargo workspace has a clear three-crate layout:
 
