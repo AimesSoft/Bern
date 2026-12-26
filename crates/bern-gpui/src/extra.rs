@@ -20,9 +20,8 @@ use bern_surface::controls::{
 };
 use gpui::prelude::*;
 use gpui::{
-    Anchor, AnchoredPositionMode, App, Bounds, Context, FontWeight, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Render, Window, anchored, canvas, deferred, div, point,
-    px,
+    App, Bounds, Context, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Pixels, Render, Window, anchored, canvas, deferred, div, point, px,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -375,79 +374,30 @@ pub fn standard_tooltip(c: &Ctx, key: &'static str, props: TooltipProps, child: 
         .map(format_shortcut_keys)
         .filter(|s| !s.is_empty());
     let detail = props.detail.filter(|d| !d.trim().is_empty());
-    let has_detail = detail.is_some();
-    let target = c.key(key);
-    let visible = TOOLTIP_EXPANDED.with(|set| set.borrow().contains(&target));
-    let bubble = TooltipBubble {
-        c: c.clone(),
-        text: props.content,
-        keys: formatted_keys,
-        detail,
-    };
     let delay_ms = props.detail_delay.unwrap_or(500.0).max(0.0);
-    let target_hover = target.clone();
-    let target_down = target.clone();
-    let target_bounds = target.clone();
-    let above = props.placement != Some("below");
-    let bounds = TOOLTIP_BOUNDS.with(|map| map.borrow().get(&target).copied());
-    c.grow()
-        .apply(div().id(c.element_id(key)).relative())
-        .on_hover(move |inside, _window, cx| {
-            tooltip_handle_hover(&target_hover, *inside, has_detail, delay_ms, cx);
-        })
-        .capture_any_mouse_down(move |_, _, _| {
-            tooltip_handle_mouse_down(&target_down);
-        })
-        .child(
-            canvas(
-                move |b, _, _| {
-                    TOOLTIP_BOUNDS.with(|map| {
-                        map.borrow_mut().insert(target_bounds.clone(), b);
-                    });
-                },
-                |_, _, _, _| {},
-            )
-            .absolute()
-            .inset_0(),
-        )
+    let bubble_c = c.clone();
+    let text = props.content;
+    let keys = formatted_keys;
+    let detail = detail;
+    let wrapper = div()
+        .id(c.element_id(key))
+        .relative()
         .child(child)
-        .when(visible, |el| {
-            let placed = match bounds {
-                Some(rect) => {
-                    let gap = px(6.0);
-                    let anchor = if above {
-                        Anchor::BottomLeft
-                    } else {
-                        Anchor::TopLeft
-                    };
-                    let y = if above {
-                        rect.top() - gap
-                    } else {
-                        rect.bottom() + gap
-                    };
-                    anchored()
-                        .position_mode(AnchoredPositionMode::Window)
-                        .anchor(anchor)
-                        .position(point(rect.left(), y))
-                }
-                None => anchored()
-                    .anchor(if above {
-                        Anchor::BottomLeft
-                    } else {
-                        Anchor::TopLeft
-                    })
-                    .offset(point(px(0.0), px(if above { -6.0 } else { 6.0 }))),
-            };
-            el.child(
-                deferred(
-                    placed
-                        .snap_to_window_with_margin(px(8.0))
-                        .child(bubble.view()),
-                )
-                .with_priority(2),
-            )
+        .tooltip(move |_, cx| {
+            let text = text.clone();
+            let keys = keys.clone();
+            let detail = detail.clone();
+            let bubble_c = bubble_c.clone();
+            cx.new(move |_| TooltipBubble {
+                c: bubble_c,
+                text,
+                keys,
+                detail,
+            })
+            .into()
         })
-        .into_any_element()
+        .tooltip_show_delay(std::time::Duration::from_secs_f64(delay_ms / 1000.0));
+    c.grow().apply(wrapper).into_any_element()
 }
 
 /// Shared visual card for GPUI native controls that own their hover surface.
