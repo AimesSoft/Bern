@@ -13385,7 +13385,10 @@ private struct BernDefaultTooltipModifier: ViewModifier {
                 .accessibilityHint(Text(verbatim: presentable ? text : ""))
         }
         #elseif os(iOS)
-        content.help(hasTooltip || !BernTooltipSettings.shared.enabled ? "" : text)
+        let presentable = !hasTooltip && !text.isEmpty
+        content
+            .help(BernTooltipSettings.shared.enabled && presentable ? text : "")
+            .accessibilityHint(Text(verbatim: presentable ? text : ""))
         #else
         content
         #endif
@@ -13449,6 +13452,7 @@ extension View {
         self
             .environment(\.bernHasTooltip, true)
             .help(BernTooltipSettings.shared.enabled ? shown : "")
+            .accessibilityHint(Text(verbatim: shown))
         #else
         self
         #endif

@@ -3202,6 +3202,7 @@ thread_local! {
     static TOOLTIPS_ENABLED: Cell<bool> = const { Cell::new(true) };
     static TOOLTIP_POPOVERS: RefCell<Vec<gtk::glib::WeakRef<gtk::Popover>>> = const { RefCell::new(Vec::new()) };
     static TOOLTIP_BINDINGS: RefCell<Vec<TooltipBinding>> = const { RefCell::new(Vec::new()) };
+    static TOOLTIP_QUERY_WIDGETS: RefCell<Vec<gtk::glib::WeakRef<gtk::Widget>>> = const { RefCell::new(Vec::new()) };
 }
 
 fn apply_tooltip_payload(widget: &gtk::Widget, payload: Option<&TooltipPayload>) {
@@ -3277,6 +3278,16 @@ pub fn set_tooltips_enabled(enabled: bool) {
             };
             apply_tooltip_payload(&widget, Some(&entry.payload));
             true
+        });
+    });
+    TOOLTIP_QUERY_WIDGETS.with(|widgets| {
+        widgets.borrow_mut().retain(|weak| {
+            if let Some(widget) = weak.upgrade() {
+                widget.set_has_tooltip(enabled);
+                true
+            } else {
+                false
+            }
         });
     });
     if !enabled {
@@ -3530,7 +3541,12 @@ pub fn Tooltip(p: &Parent, ctx: &Ctx, props: TooltipProps, build: Build) {
     }
     if let Some(keys_fn) = keys_fn {
         for widget in region.widgets() {
-            widget.set_has_tooltip(true);
+            widget.set_has_tooltip(tooltips_enabled());
+            TOOLTIP_QUERY_WIDGETS.with(|widgets| {
+                let mut widgets = widgets.borrow_mut();
+                widgets.retain(|weak| weak.upgrade().is_some());
+                widgets.push(widget.downgrade());
+            });
             let t = text.clone();
             let k = Rc::clone(&keys_fn);
             widget.connect_query_tooltip(move |_, _, _, _, tooltip| {

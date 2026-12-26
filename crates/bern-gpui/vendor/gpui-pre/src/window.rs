@@ -1010,6 +1010,7 @@ pub(crate) struct TooltipBounds {
 pub(crate) struct TooltipRequest {
     id: TooltipId,
     tooltip: AnyTooltip,
+    anchor: Option<(crate::TooltipPlacement, Bounds<Pixels>)>,
 }
 
 /// The ids of the elements being drawn, root first, with the hash of every
@@ -4621,36 +4622,79 @@ impl Window {
                 first_pass_size
             };
 
-            let mut tooltip_bounds =
-                Bounds::new(mouse_position + point(px(1.), px(1.)), tooltip_size);
             let window_bounds = Bounds {
                 origin: Point::default(),
                 size: self.viewport_size(),
             };
 
-            if tooltip_bounds.right() > window_bounds.right() {
-                let new_x = mouse_position.x - tooltip_bounds.size.width - px(1.);
-                if new_x >= Pixels::ZERO {
-                    tooltip_bounds.origin.x = new_x;
-                } else {
-                    tooltip_bounds.origin.x = cmp::max(
-                        Pixels::ZERO,
-                        tooltip_bounds.origin.x - tooltip_bounds.right() - window_bounds.right(),
-                    );
-                }
-            }
+            let tooltip_bounds = if let Some((placement, anchor)) = tooltip_request.anchor {
+                let margin = px(8.);
+                let gap = px(6.);
+                let max_x = cmp::max(
+                    window_bounds.left() + margin,
+                    window_bounds.right() - tooltip_size.width - margin,
+                );
+                let centered_x = anchor.center().x - tooltip_size.width / 2.0;
+                let x = cmp::min(cmp::max(centered_x, window_bounds.left() + margin), max_x);
 
-            if tooltip_bounds.bottom() > window_bounds.bottom() {
-                let new_y = mouse_position.y - tooltip_bounds.size.height - px(1.);
-                if new_y >= Pixels::ZERO {
-                    tooltip_bounds.origin.y = new_y;
-                } else {
-                    tooltip_bounds.origin.y = cmp::max(
-                        Pixels::ZERO,
-                        tooltip_bounds.origin.y - tooltip_bounds.bottom() - window_bounds.bottom(),
-                    );
+                let above_y = anchor.top() - gap - tooltip_size.height;
+                let below_y = anchor.bottom() + gap;
+                let fits_above = above_y >= window_bounds.top() + margin;
+                let fits_below = below_y + tooltip_size.height <= window_bounds.bottom() - margin;
+                let raw_y = match placement {
+                    crate::TooltipPlacement::Above => {
+                        if fits_above || !fits_below {
+                            above_y
+                        } else {
+                            below_y
+                        }
+                    }
+                    crate::TooltipPlacement::Below => {
+                        if fits_below || !fits_above {
+                            below_y
+                        } else {
+                            above_y
+                        }
+                    }
+                };
+                let max_y = cmp::max(
+                    window_bounds.top() + margin,
+                    window_bounds.bottom() - tooltip_size.height - margin,
+                );
+                let y = cmp::min(cmp::max(raw_y, window_bounds.top() + margin), max_y);
+                Bounds::new(point(x, y), tooltip_size)
+            } else {
+                let mut tooltip_bounds =
+                    Bounds::new(mouse_position + point(px(1.), px(1.)), tooltip_size);
+
+                if tooltip_bounds.right() > window_bounds.right() {
+                    let new_x = mouse_position.x - tooltip_bounds.size.width - px(1.);
+                    if new_x >= Pixels::ZERO {
+                        tooltip_bounds.origin.x = new_x;
+                    } else {
+                        tooltip_bounds.origin.x = cmp::max(
+                            Pixels::ZERO,
+                            tooltip_bounds.origin.x - tooltip_bounds.right() - window_bounds.right(),
+                        );
+                    }
                 }
-            }
+
+                if tooltip_bounds.bottom() > window_bounds.bottom() {
+                    let new_y = mouse_position.y - tooltip_bounds.size.height - px(1.);
+                    if new_y >= Pixels::ZERO {
+                        tooltip_bounds.origin.y = new_y;
+                    } else {
+                        tooltip_bounds.origin.y = cmp::max(
+                            Pixels::ZERO,
+                            tooltip_bounds.origin.y
+                                - tooltip_bounds.bottom()
+                                - window_bounds.bottom(),
+                        );
+                    }
+                }
+
+                tooltip_bounds
+            };
 
             // It's possible for an element to have an active tooltip while not being painted (e.g.
             // via the `visible_on_hover` method). Since mouse listeners are not active in this
@@ -4988,12 +5032,28 @@ impl Window {
     /// Sets a tooltip to be rendered for the upcoming frame. This method should only be called
     /// during the paint phase of element drawing.
     pub fn set_tooltip(&mut self, tooltip: AnyTooltip) -> TooltipId {
+        self.set_tooltip_anchored(tooltip, None)
+    }
+
+    pub(crate) fn set_tooltip_anchored(
+        &mut self,
+        tooltip: AnyTooltip,
+        anchor: Option<(crate::TooltipPlacement, Bounds<Pixels>)>,
+    ) -> TooltipId {
         self.invalidator.debug_assert_prepaint();
         let id = TooltipId(post_inc(&mut self.next_tooltip_id.0));
-        self.next_frame
-            .tooltip_requests
-            .push(Some(TooltipRequest { id, tooltip }));
+        self.next_frame.tooltip_requests.push(Some(TooltipRequest {
+            id,
+            tooltip,
+            anchor,
+        }));
         id
+    }
+
+    /// Returns the window-space bounds of the currently painted tooltip, if any.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn active_tooltip_bounds(&self) -> Option<Bounds<Pixels>> {
+        self.tooltip_bounds.as_ref().map(|b| b.bounds)
     }
 
     /// Invoke the given function with the given content mask after intersecting it

@@ -1206,7 +1206,7 @@ impl Element for InteractiveText {
                 if let Some(interactive_state) = interactive_state.as_mut() {
                     if self.tooltip_builder.is_some() {
                         self.tooltip_id =
-                            set_tooltip_on_window(&interactive_state.active_tooltip, window);
+                            set_tooltip_on_window(&interactive_state.active_tooltip, None, window);
                     } else {
                         // If there is no longer a tooltip builder, remove the active tooltip.
                         interactive_state.long_press_tooltip_active.set(false);

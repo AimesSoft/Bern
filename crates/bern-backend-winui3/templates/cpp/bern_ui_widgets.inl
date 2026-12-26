@@ -5165,6 +5165,26 @@ inline bool TooltipsEnabled() {
     return TooltipsEnabledFlag();
 }
 
+inline void UnregisterToolTip(xaml::DependencyObject const& element) {
+    if (!element) return;
+    auto& bindings = TooltipBindings();
+    for (auto it = bindings.begin(); it != bindings.end();) {
+        if (auto existing = it->element.get()) {
+            if (winrt::get_abi(existing) == winrt::get_abi(element)) {
+                if (auto tip = it->value.try_as<controls::ToolTip>()) {
+                    tip.IsOpen(false);
+                }
+                it = bindings.erase(it);
+            } else {
+                ++it;
+            }
+        } else {
+            it = bindings.erase(it);
+        }
+    }
+    controls::ToolTipService::SetToolTip(element, nullptr);
+}
+
 template <typename T>
 inline void SetToolTip(xaml::DependencyObject const& element, T const& value) {
     winrt::IInspectable object = value;
@@ -5217,9 +5237,16 @@ inline void Tooltip(Parent const& p, Ctx const& ctx, TooltipProps props, Build c
                     Reactive::Run([element, text] {
                         SetToolTip(element, winrt::box_value(text()));
                     });
+                    Reactive::OnCleanup([element] {
+                        UnregisterToolTip(element);
+                    });
                 } else {
                     controls::ToolTip tip;
                     SetToolTip(element, tip);
+                    Reactive::OnCleanup([element, tip] {
+                        tip.IsOpen(false);
+                        UnregisterToolTip(element);
+                    });
                     Reactive::Run([tip, text, literalKeys, boundKeys, ctx] {
                         auto label = text();
                         std::string keys = boundKeys ? Utf8(boundKeys(ctx)) : literalKeys;
@@ -5319,9 +5346,11 @@ inline void Tooltip(Parent const& p, Ctx const& ctx, TooltipProps props, Build c
                     detailBlock.Visibility(xaml::Visibility::Collapsed);
                     if (tip.IsOpen()) tip.IsOpen(false);
                 };
-                Reactive::OnCleanup([live, stopAndHide] {
+                Reactive::OnCleanup([live, stopAndHide, element, tip] {
                     *live = false;
                     stopAndHide();
+                    tip.PlacementTarget(nullptr);
+                    UnregisterToolTip(element);
                 });
 
                 using PointerHandler = xaml::Input::PointerEventHandler;

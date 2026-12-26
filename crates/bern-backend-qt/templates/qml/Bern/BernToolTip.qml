@@ -94,6 +94,7 @@ Popup {
         interval: Math.max(0, root.showDelay)
         repeat: false
         onTriggered: {
+            if (!root.anchorItem || !root.anchorItem.visible || !root.parent) return
             root.open()
             root.positionAtAnchor()
         }

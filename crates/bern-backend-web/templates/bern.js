@@ -1867,6 +1867,7 @@ export function bindText(node, getter) {
 
 export function bindAttr(node, name, getter) {
   if (name === "title") {
+    registerGatedTitle(node);
     effect(() => setGatedTitle(node, getter()));
     return;
   }
@@ -7122,6 +7123,8 @@ function videoControls(ctx, id, playerID, state) {
     page: () => 0.1, commit: setVolume,
   });
   volume.node.classList.add("bern-video-volume");
+  registerGatedTitle(play);
+  registerGatedTitle(mute);
   effect(() => {
     const s = state();
     const isPlaying = playing(s);
@@ -8962,15 +8965,12 @@ export function setTooltipsEnabled(enabled) {
   }
 }
 
-export function setGatedTitle(node, text) {
-  if (!node) return;
-  const normalized = (text === null || text === undefined || text === false || text === true)
-    ? ""
-    : String(text);
+function registerGatedTitle(node) {
+  if (!node) return null;
   let entry = gatedTitles.get(node);
   if (!entry) {
     entry = {
-      text: normalized,
+      text: "",
       apply: () => {
         if (node.dataset?.bernTooltipCustom === "1") {
           if ("title" in node) node.title = "";
@@ -8994,9 +8994,24 @@ export function setGatedTitle(node, text) {
         gatedTitles.delete(node);
       }
     });
-  } else {
-    entry.text = normalized;
   }
+  return entry;
+}
+
+export function setGatedTitle(node, text) {
+  const entry = registerGatedTitle(node);
+  if (!entry) return;
+  const normalized = (text === null || text === undefined || text === false || text === true)
+    ? ""
+    : String(text);
+  const currentTitle = node.getAttribute?.("title") ?? node.title ?? "";
+  const expectedTitle = (node.dataset?.bernTooltipCustom === "1" || !tooltipsEnabledValue)
+    ? ""
+    : normalized;
+  if (entry.text === normalized && currentTitle === expectedTitle && (node.title ?? "") === expectedTitle) {
+    return;
+  }
+  entry.text = normalized;
   entry.apply();
 }
 
@@ -9017,6 +9032,7 @@ export function Tooltip(p, ctx, { content, keys, placement, detail, detailDelay 
   const progressive = detail !== undefined;
   const custom = keys !== undefined || placement !== undefined || progressive;
   if (!custom) {
+    for (const node of targets) registerGatedTitle(node);
     effect(() => {
       const text = readValue(content) ?? "";
       for (const node of targets) {
