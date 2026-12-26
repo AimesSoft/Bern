@@ -13,6 +13,7 @@
 import AVKit
 #if os(iOS)
 import Photos
+import PhotosUI
 #endif
 import SwiftUI
 import UIKit
@@ -1341,6 +1342,9 @@ extension BernFiles {
 extension BernFiles {
     /// The picker on screen keeps its delegate here.
     private static var delegate: BernPickDelegate?
+    #if os(iOS)
+    private static var photoDelegate: BernPhotoPickDelegate?
+    #endif
 
     private static func topViewController() -> UIViewController? {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
@@ -1349,10 +1353,33 @@ extension BernFiles {
         return top
     }
 
-    /// Asks for one file of `kinds` with the system's document picker;
+    #if os(iOS)
+    private static func pickPhotos(multiple: Bool, then giveMany: @escaping @MainActor ([URL]) -> Void) {
+        var config = PHPickerConfiguration()
+        config.filter = .images
+        config.selectionLimit = multiple ? 0 : 1
+        config.preferredAssetRepresentationMode = .compatible
+        let picker = PHPickerViewController(configuration: config)
+        let delegate = BernPhotoPickDelegate(giveMany: giveMany)
+        Self.photoDelegate = delegate
+        picker.delegate = delegate
+        topViewController()?.present(picker, animated: true)
+    }
+    #endif
+
+    /// Asks for one file of `kinds` with the system's document picker (or the
+    /// system photo library picker when `kinds` is `"photo"` on iOS);
     /// `give` runs once one is chosen. The file is opened where it is and
     /// stays readable while the app runs.
     static func pick(_ kinds: String, then give: @escaping @MainActor (URL) -> Void) {
+        #if os(iOS)
+        if words(kinds) == ["photo"] {
+            pickPhotos(multiple: false) { urls in
+                if let first = urls.first { give(first) }
+            }
+            return
+        }
+        #endif
         let types = words(kinds).contains("any") ? [UTType.item] : types(kinds)
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: false)
         picker.allowsMultipleSelection = false
@@ -1364,8 +1391,15 @@ extension BernFiles {
         topViewController()?.present(picker, animated: true)
     }
 
-    /// Asks for one or more files of `kinds` with the system's document picker.
+    /// Asks for one or more files of `kinds` with the system's document picker
+    /// (or the system photo library picker when `kinds` is `"photo"` on iOS).
     static func pickMany(_ kinds: String, then give: @escaping @MainActor ([URL]) -> Void) {
+        #if os(iOS)
+        if words(kinds) == ["photo"] {
+            pickPhotos(multiple: true, then: give)
+            return
+        }
+        #endif
         let types = words(kinds).contains("any") ? [UTType.item] : types(kinds)
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: false)
         picker.allowsMultipleSelection = true
@@ -1489,6 +1523,111 @@ private final class BernPickDelegate: NSObject, UIDocumentPickerDelegate {
         MainActor.assumeIsolated { giveMany(urls) }
     }
 }
+
+#if os(iOS)
+private final class BernPhotoPickBuffer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var slots: [URL?]
+
+    init(count: Int) {
+        self.slots = [URL?](repeating: nil, count: count)
+    }
+
+    func set(_ url: URL, at index: Int) {
+        lock.lock()
+        slots[index] = url
+        lock.unlock()
+    }
+
+    func compact() -> [URL] {
+        lock.lock()
+        let out = slots.compactMap { $0 }
+        lock.unlock()
+        return out
+    }
+}
+
+private final class BernPhotoPickDelegate: NSObject, PHPickerViewControllerDelegate {
+    let giveMany: @MainActor ([URL]) -> Void
+
+    init(giveMany: @escaping @MainActor ([URL]) -> Void) { self.giveMany = giveMany }
+
+    func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+        picker.dismiss(animated: true)
+        guard !results.isEmpty else { return }
+        let providers = results.map(\.itemProvider)
+        let group = DispatchGroup()
+        let buffer = BernPhotoPickBuffer(count: providers.count)
+        let baseDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("bern-photo-pick", isDirectory: true)
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try? FileManager.default.createDirectory(at: baseDir, withIntermediateDirectories: true)
+
+        for (index, provider) in providers.enumerated() {
+            guard provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) else { continue }
+            group.enter()
+            let itemDir = baseDir.appendingPathComponent("\(index)", isDirectory: true)
+            provider.loadFileRepresentation(forTypeIdentifier: UTType.image.identifier) { tempURL, _ in
+                defer { group.leave() }
+                guard let tempURL else { return }
+                if let copied = Self.materializeImage(from: tempURL, into: itemDir, index: index) {
+                    buffer.set(copied, at: index)
+                }
+            }
+        }
+
+        let giveMany = self.giveMany
+        group.notify(queue: .main) {
+            let urls = buffer.compact()
+            guard !urls.isEmpty else { return }
+            MainActor.assumeIsolated { giveMany(urls) }
+        }
+    }
+
+    nonisolated private static func normalizedPNGData(for image: UIImage) -> Data? {
+        guard image.imageOrientation != .up else { return image.pngData() }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = false
+        let pixelSize = CGSize(
+            width: image.size.width * image.scale,
+            height: image.size.height * image.scale
+        )
+        let renderer = UIGraphicsImageRenderer(size: pixelSize, format: format)
+        let upright = renderer.image { _ in
+            image.draw(in: CGRect(origin: .zero, size: pixelSize))
+        }
+        return upright.pngData()
+    }
+
+    nonisolated private static func materializeImage(from sourceURL: URL, into directory: URL, index: Int) -> URL? {
+        let manager = FileManager.default
+        try? manager.createDirectory(at: directory, withIntermediateDirectories: true)
+        let ext = sourceURL.pathExtension.lowercased()
+        let stem = sourceURL.deletingPathExtension().lastPathComponent
+        let safeStem = stem.isEmpty ? "photo_\(index + 1)" : stem
+        let passthrough = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff"]
+        if passthrough.contains(ext) {
+            let dest = directory.appendingPathComponent("\(safeStem).\(ext)")
+            if (try? manager.copyItem(at: sourceURL, to: dest)) != nil {
+                return dest
+            }
+        }
+        if let image = UIImage(contentsOfFile: sourceURL.path), let png = normalizedPNGData(for: image) {
+            let dest = directory.appendingPathComponent("\(safeStem).png")
+            if (try? png.write(to: dest, options: .atomic)) != nil {
+                return dest
+            }
+        }
+        let fallbackName = ext.isEmpty ? safeStem : "\(safeStem).\(ext)"
+        let dest = directory.appendingPathComponent(fallbackName)
+        if (try? manager.copyItem(at: sourceURL, to: dest)) != nil {
+            return dest
+        }
+        return nil
+    }
+}
+#endif
 #endif
 
 /// Files opened with the app arrive in a scene that is already showing.

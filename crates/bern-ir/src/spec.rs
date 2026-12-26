@@ -276,7 +276,11 @@ pub const POINTER_OWNERS: &[&str] = &[
 ];
 
 /// File categories a control may accept besides `.ext` extensions.
-pub const FILE_KINDS: &[&str] = &["any", "video", "audio", "picture", "folder"];
+pub const FILE_KINDS: &[&str] = &["any", "video", "audio", "picture", "photo", "folder"];
+
+const PICTURE_EXTENSIONS: &[&str] = &[
+    "png", "jpg", "jpeg", "heic", "heif", "webp", "avif", "gif", "bmp", "tif", "tiff", "jxl",
+];
 
 /// Extensions each file category takes besides the system's own types,
 /// since a system may not know some, such as Matroska. Every target uses
@@ -296,13 +300,8 @@ pub const FILE_KIND_EXTENSIONS: &[(&str, &[&str])] = &[
             "dff",
         ],
     ),
-    (
-        "picture",
-        &[
-            "png", "jpg", "jpeg", "heic", "heif", "webp", "avif", "gif", "bmp", "tif", "tiff",
-            "jxl",
-        ],
-    ),
+    ("picture", PICTURE_EXTENSIONS),
+    ("photo", PICTURE_EXTENSIONS),
 ];
 
 /// The extensions of a file category from [`FILE_KIND_EXTENSIONS`].

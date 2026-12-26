@@ -625,7 +625,7 @@ pub fn manifest_for(
                         match kind.as_str() {
                             "video" => "video/*",
                             "audio" => "audio/*",
-                            "picture" => "image/*",
+                            "picture" | "photo" => "image/*",
                             _ => "*/*",
                         }
                         .to_string(),

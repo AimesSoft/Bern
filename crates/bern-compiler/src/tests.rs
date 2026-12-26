@@ -3037,6 +3037,7 @@ fn files_are_picked_and_dropped() {
                 Divider
                 Menu(id: more, label: tr! { "en" => "More", "ja" => "その他" }) {
                     MenuItem(id: folder, label: tr! { "en" => "Folder", "ja" => "フォルダ" }, pick: draft.file, files: "folder") => app.add(2)
+                    MenuItem(id: photo, label: tr! { "en" => "Photo", "ja" => "写真" }, pick: draft.file, files: "photo") => app.add(4)
                 }
             }
             Drop(id: drop, label: tr! { "en" => "Drop", "ja" => "ドロップ" }, value: draft.file, files: "video", over: draft.on, opens: true) {
@@ -3060,6 +3061,7 @@ fn files_are_picked_and_dropped() {
         [
             "IconButton video .srt MediaSource",
             "MenuItem folder MediaSource",
+            "MenuItem photo MediaSource",
             "Drop video MediaSource",
         ]
     );

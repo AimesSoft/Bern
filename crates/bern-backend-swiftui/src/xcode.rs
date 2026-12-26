@@ -421,7 +421,14 @@ fn generate_pbxproj(spec: &PbxSpec) -> String {
                         "(\"$(inherited)\", \"@executable_path/Frameworks\")".into(),
                     ),
                 ],
-                vec!["SwiftUI", "UIKit", "AVFoundation", "AVKit"],
+                vec![
+                    "SwiftUI",
+                    "UIKit",
+                    "AVFoundation",
+                    "AVKit",
+                    "Photos",
+                    "PhotosUI",
+                ],
             )
         }
         Platform::Tvos => (

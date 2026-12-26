@@ -5006,7 +5006,7 @@ enum BernFiles {
     private static let extensions: [String: [String]] = [/*bern:file-extensions*/]
     private static let categories: [String: [UTType]] = [
         "any": [.item], "video": [.movie, .video], "audio": [.audio], "picture": [.image],
-        "folder": [.folder],
+        "photo": [.image], "folder": [.folder],
     ]
 
     static func words(_ kinds: String) -> [String] {

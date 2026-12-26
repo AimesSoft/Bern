@@ -103,7 +103,7 @@ linux = "assets/hicolor-dark"        # 可选：PNG 或 hicolor 图标主题目�
 
 Bern 用 `MediaSource` 与 `bern::files` 统一封装桌面本地路径、Android SAF `content://` URI 与 Web `blob:` 地址：
 
-- **文件 / 文件夹选择**：`Button(id: open, label: ..., pick: draft.file, files: "video") => app.open(draft.file)`（选目录写 `files: "folder"`；绑定 `Vec<MediaSource>` 草稿即支持多选）。
+- **文件 / 文件夹 / 相册选择**：`Button(id: open, label: ..., pick: draft.file, files: "video") => app.open(draft.file)`（选目录写 `files: "folder"`；写 `files: "photo"` 可在 iOS 与 Android 上直接拉起系统相册选择器，在桌面与 Web 端自动回退为图片文件选择；绑定 `Vec<MediaSource>` 草稿即支持多选）。
 - **原生保存对话框**：`Button(id: export, label: ..., save: draft.out, suggested_name: tr! { ... }) => app.export(draft.out)`。
 - **拖放接收**：用 `Drop(value: draft.dropped, files: "video") { ... } => app.open(draft.dropped)` 包裹区域。
 - **系统关联打开**：在 `Bern.toml` 声明 `[[app.opens]]`，让系统「打开方式」把文件交给应用：

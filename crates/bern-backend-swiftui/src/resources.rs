@@ -398,7 +398,7 @@ fn system_type(kind: &str) -> &'static str {
     match kind {
         "video" => "public.movie",
         "audio" => "public.audio",
-        "picture" => "public.image",
+        "picture" | "photo" => "public.image",
         "folder" => "public.folder",
         _ => "public.item",
     }
@@ -562,7 +562,7 @@ fn document_entries(kinds: &[String], bundle_id: &str, ios: bool) -> String {
         None => match kind {
             "video" => "Video".into(),
             "audio" => "Audio".into(),
-            "picture" => "Picture".into(),
+            "picture" | "photo" => "Picture".into(),
             "folder" => "Folder".into(),
             _ => "File".into(),
         },
