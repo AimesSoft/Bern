@@ -112,7 +112,10 @@ impl Source {
                 format!("path = {}", toml_string(&path.replace('\\', "/")))
             }
             Source::Git(url) => format!("git = {}", toml_string(url)),
-            Source::Release(version) => format!("version = {}", toml_string(version)),
+            Source::Release(version) => {
+                let exact = format!("={}", version.trim().trim_start_matches('='));
+                format!("version = {}", toml_string(&exact))
+            }
         }
     }
 }
@@ -383,7 +386,7 @@ mod tests {
         );
         assert_eq!(
             Source::Release("0.2.0".into()).dependency(),
-            r#"version = "0.2.0""#
+            r#"version = "=0.2.0""#
         );
     }
 

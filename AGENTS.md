@@ -55,6 +55,8 @@ node scripts/bern-watchdog.mjs audit --range origin/master...HEAD
 | --- | --- |
 | [`.agents/skills/bern-keep-native/SKILL.md`](.agents/skills/bern-keep-native/SKILL.md) | Native-control boundaries and `NativeView` vs. Bern promotion rules |
 | [`.agents/skills/bern-regression-guard/SKILL.md`](.agents/skills/bern-regression-guard/SKILL.md) | Full regression guard rules, real post-mortems (`#166`, `#170`/`#171`), desktop checklist, and audit SOP |
+| [`.agents/skills/bern-release/SKILL.md`](.agents/skills/bern-release/SKILL.md) | Automated patch vs. minor release sizing, manifest version syncing, and bilingual release workflow |
+| `.github/scripts/release-plan.py` | Unreleased change volume analyzer (`patch` vs. `minor`) and atomic manifest version bumper |
 | `scripts/bern-watchdog.mjs` | Zero-dependency static impact & hygiene scanner (`audit`, `--range`) |
 | [`crates/AGENTS.md`](crates/AGENTS.md) | Hierarchical guardrails for edits under `crates/` |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | Required local checks, test expectations, commit format, and watchdog guide (English) |

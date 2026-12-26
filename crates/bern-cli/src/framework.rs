@@ -9,8 +9,13 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// The source of the `bern` dependency of `package` in the workspace at
-/// `workspace`.
+/// `workspace`, verified against this `bern` CLI's own version when `bern`
+/// comes from crates.io.
 pub fn detect(workspace: &Path, package: &str) -> Result<Framework, String> {
+    detect_for_cli(workspace, package, env!("CARGO_PKG_VERSION"))
+}
+
+fn detect_for_cli(workspace: &Path, package: &str, cli_version: &str) -> Result<Framework, String> {
     let output = Command::new("cargo")
         .args([
             "metadata",
@@ -48,9 +53,13 @@ pub fn detect(workspace: &Path, package: &str) -> Result<Framework, String> {
     if matches!(declared, Framework::Path(_)) {
         return Ok(declared);
     }
-    Ok(patched_checkout(workspace)
-        .map(Framework::Path)
-        .unwrap_or(declared))
+    if let Some(checkout) = patched_checkout(workspace) {
+        return Ok(Framework::Path(checkout));
+    }
+    match declared {
+        Framework::Registry(req) => align_registry_version(workspace, package, &req, cli_version),
+        other => Ok(other),
+    }
 }
 
 /// Which JavaScript host a target runs is Bern's choice: a package that
@@ -73,9 +82,14 @@ fn check_script_host(metadata: &Value) -> Result<(), String> {
 
 /// The checkout a `[patch]` puts in place of the declared source of `bern`,
 /// as Cargo resolves the workspace: offline first, then fetching what a
-/// computer that never built the workspace lacks. Nothing when the workspace
-/// cannot be resolved: the declared source stands.
+/// computer that never built the workspace lacks when a `[patch]` table is
+/// configured. Nothing when no `[patch]` redirects `bern` to a local checkout.
 fn patched_checkout(workspace: &Path) -> Option<PathBuf> {
+    let has_patch = may_have_cargo_patch(workspace);
+    let local_lock = lockfile_has_local_bern(workspace);
+    if !has_patch && !local_lock {
+        return None;
+    }
     let resolve = |offline: bool| {
         let mut command = Command::new("cargo");
         command.args(["metadata", "--format-version", "1"]);
@@ -90,8 +104,458 @@ fn patched_checkout(workspace: &Path) -> Option<PathBuf> {
             .ok()?;
         output.status.success().then_some(output.stdout)
     };
-    let metadata = resolve(true).or_else(|| resolve(false))?;
+    let metadata = resolve(true).or_else(|| has_patch.then(|| resolve(false)).flatten())?;
     checkout_of(&serde_json::from_slice(&metadata).ok()?)
+}
+
+/// Whether the workspace `Cargo.toml`, any `.cargo/config(.toml)` in the
+/// directory hierarchy or `CARGO_HOME`, or `CARGO_PATCH_*` environment
+/// variables declare a `[patch]` override.
+fn may_have_cargo_patch(workspace: &Path) -> bool {
+    if std::env::vars_os().any(|(key, _)| {
+        key.to_string_lossy()
+            .to_ascii_uppercase()
+            .starts_with("CARGO_PATCH_")
+    }) {
+        return true;
+    }
+    let file_has_patch = |path: &Path| {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|text| text.parse::<toml::Value>().ok())
+            .is_some_and(|doc| doc.get("patch").is_some())
+    };
+    if file_has_patch(&workspace.join("Cargo.toml")) {
+        return true;
+    }
+    for ancestor in workspace.ancestors() {
+        if file_has_patch(&ancestor.join(".cargo/config.toml"))
+            || file_has_patch(&ancestor.join(".cargo/config"))
+        {
+            return true;
+        }
+    }
+    if let Some(cargo_home) = std::env::var_os("CARGO_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cargo")))
+        .or_else(|| std::env::var_os("USERPROFILE").map(|home| PathBuf::from(home).join(".cargo")))
+        && (file_has_patch(&cargo_home.join("config.toml"))
+            || file_has_patch(&cargo_home.join("config")))
+    {
+        return true;
+    }
+    false
+}
+
+/// Whether `Cargo.lock` already records a local (sourceless) `bern` package.
+fn lockfile_has_local_bern(workspace: &Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(workspace.join("Cargo.lock")) else {
+        return false;
+    };
+    let Ok(lock) = text.parse::<toml::Value>() else {
+        return false;
+    };
+    lock.get("package")
+        .and_then(toml::Value::as_array)
+        .into_iter()
+        .flatten()
+        .any(|pkg| {
+            pkg.get("name").and_then(toml::Value::as_str) == Some("bern")
+                && pkg.get("source").is_none()
+        })
+}
+
+/// Verify that a crates.io `bern` dependency aligns with `cli_version`, and
+/// pin generated target glue to `=cli_version` so generated code and runtime
+/// crates (`bern-gtk`, `bern-ffi`, `bern-adapter-cli`, `bern-script`) never
+/// drift across patch releases.
+fn align_registry_version(
+    workspace: &Path,
+    package: &str,
+    req: &str,
+    cli_version: &str,
+) -> Result<Framework, String> {
+    if let Some(cli) = SemVer::parse(cli_version)
+        && let Ok(false) = version_req_matches(req, &cli)
+    {
+        return Err(format!(
+            "the package `{package}` requires `bern` `{req}` from crates.io, which does not match `bern` CLI {cli_version}; generated target glue and `bern-cli` must use the exact same Bern release (set `bern = \"={cli_version}\"` in Cargo.toml or install `bern-cli` matching `{req}`)"
+        ));
+    }
+    if let Some(locked) = locked_registry_bern_version(workspace, package)
+        && locked != cli_version
+    {
+        return Err(format!(
+            "Cargo.lock resolves `bern` {locked} from crates.io, but `bern` CLI is {cli_version}; generated target glue and `bern-cli` must use the exact same Bern release (run `cargo update -p bern --precise {cli_version}` or install `bern-cli` {locked})"
+        ));
+    }
+    Ok(Framework::Registry(format!("={cli_version}")))
+}
+
+/// Read the crates.io `bern` version resolved for `package` in `Cargo.lock`,
+/// if `Cargo.lock` exists.
+fn locked_registry_bern_version(workspace: &Path, package: &str) -> Option<String> {
+    let text = std::fs::read_to_string(workspace.join("Cargo.lock")).ok()?;
+    let lock: toml::Value = text.parse().ok()?;
+    locked_registry_bern_in_doc(&lock, package)
+}
+
+fn locked_registry_bern_in_doc(lock: &toml::Value, package: &str) -> Option<String> {
+    let packages = lock.get("package")?.as_array()?;
+    let is_registry = |source: Option<&str>| {
+        source.is_some_and(|s| s.starts_with("registry+") || s.starts_with("sparse+"))
+    };
+    let registry_berns: Vec<(&str, &str)> = packages
+        .iter()
+        .filter_map(|pkg| {
+            if pkg.get("name")?.as_str()? != "bern" {
+                return None;
+            }
+            let source = pkg.get("source").and_then(toml::Value::as_str);
+            is_registry(source).then(|| (pkg.get("version").and_then(toml::Value::as_str), source))
+        })
+        .filter_map(|(ver, src)| Some((ver?, src?)))
+        .collect();
+    if registry_berns.is_empty() {
+        return None;
+    }
+    if let Some(owner) = packages
+        .iter()
+        .find(|pkg| pkg.get("name").and_then(toml::Value::as_str) == Some(package))
+        && let Some(deps) = owner.get("dependencies").and_then(toml::Value::as_array)
+    {
+        for dep in deps.iter().filter_map(toml::Value::as_str) {
+            if dep == "bern" {
+                if registry_berns.len() == 1 {
+                    return Some(registry_berns[0].0.to_string());
+                }
+            } else if let Some(rest) = dep.strip_prefix("bern ") {
+                let mut parts = rest.splitn(2, ' ');
+                let ver = parts.next().unwrap_or("");
+                let src_hint = parts
+                    .next()
+                    .map(|s| s.trim_start_matches('(').trim_end_matches(')'));
+                if registry_berns.iter().any(|(cand_ver, cand_src)| {
+                    *cand_ver == ver && src_hint.is_none_or(|hint| hint == *cand_src)
+                }) {
+                    return Some(ver.to_string());
+                }
+            }
+        }
+    }
+    let first = registry_berns[0].0;
+    registry_berns
+        .iter()
+        .all(|(ver, _)| *ver == first)
+        .then(|| first.to_string())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SemVer {
+    major: u64,
+    minor: u64,
+    patch: u64,
+    pre: Vec<String>,
+}
+
+impl SemVer {
+    fn parse(text: &str) -> Option<Self> {
+        let without_build = text.trim().split('+').next()?;
+        let (core, pre) = match without_build.split_once('-') {
+            Some((c, p)) if !p.is_empty() => (
+                c,
+                p.split('.').map(ToOwned::to_owned).collect::<Vec<String>>(),
+            ),
+            Some(_) => return None,
+            None => (without_build, Vec::new()),
+        };
+        let mut nums = core.split('.');
+        let major = nums.next()?.parse().ok()?;
+        let minor = nums.next()?.parse().ok()?;
+        let patch = nums.next()?.parse().ok()?;
+        if nums.next().is_some() {
+            return None;
+        }
+        Some(Self {
+            major,
+            minor,
+            patch,
+            pre,
+        })
+    }
+
+    fn core(&self) -> (u64, u64, u64) {
+        (self.major, self.minor, self.patch)
+    }
+}
+
+impl Ord for SemVer {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        use std::cmp::Ordering;
+        match self.core().cmp(&other.core()) {
+            Ordering::Equal => match (self.pre.is_empty(), other.pre.is_empty()) {
+                (true, true) => Ordering::Equal,
+                (true, false) => Ordering::Greater,
+                (false, true) => Ordering::Less,
+                (false, false) => {
+                    for (a, b) in self.pre.iter().zip(&other.pre) {
+                        let ord = match (a.parse::<u64>(), b.parse::<u64>()) {
+                            (Ok(na), Ok(nb)) => na.cmp(&nb),
+                            (Ok(_), Err(_)) => Ordering::Less,
+                            (Err(_), Ok(_)) => Ordering::Greater,
+                            (Err(_), Err(_)) => a.cmp(b),
+                        };
+                        if ord != Ordering::Equal {
+                            return ord;
+                        }
+                    }
+                    self.pre.len().cmp(&other.pre.len())
+                }
+            },
+            ord => ord,
+        }
+    }
+}
+
+impl PartialOrd for SemVer {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Op {
+    Caret,
+    Tilde,
+    Exact,
+    Gt,
+    Gte,
+    Lt,
+    Lte,
+    Wildcard,
+}
+
+#[derive(Clone, Debug)]
+struct Comparator {
+    op: Op,
+    major: Option<u64>,
+    minor: Option<u64>,
+    patch: Option<u64>,
+    pre: Vec<String>,
+}
+
+impl Comparator {
+    fn parse(raw: &str) -> Result<Self, ()> {
+        let s = raw.trim();
+        if s == "*" || s.eq_ignore_ascii_case("x") {
+            return Ok(Self {
+                op: Op::Wildcard,
+                major: None,
+                minor: None,
+                patch: None,
+                pre: Vec::new(),
+            });
+        }
+        let (op, rest) = if let Some(r) = s.strip_prefix(">=") {
+            (Op::Gte, r)
+        } else if let Some(r) = s.strip_prefix("<=") {
+            (Op::Lte, r)
+        } else if let Some(r) = s.strip_prefix('>') {
+            (Op::Gt, r)
+        } else if let Some(r) = s.strip_prefix('<') {
+            (Op::Lt, r)
+        } else if let Some(r) = s.strip_prefix('=') {
+            (Op::Exact, r)
+        } else if let Some(r) = s.strip_prefix('~') {
+            (Op::Tilde, r)
+        } else if let Some(r) = s.strip_prefix('^') {
+            (Op::Caret, r)
+        } else {
+            (Op::Caret, s)
+        };
+        let without_build = rest.trim().split('+').next().ok_or(())?;
+        let (core, pre) = match without_build.split_once('-') {
+            Some((c, p)) if !p.is_empty() => (
+                c,
+                p.split('.').map(ToOwned::to_owned).collect::<Vec<String>>(),
+            ),
+            Some(_) => return Err(()),
+            None => (without_build, Vec::new()),
+        };
+        let parts: Vec<&str> = core.split('.').collect();
+        if parts.is_empty() || parts.len() > 3 {
+            return Err(());
+        }
+        let is_wild = |p: &str| p == "*" || p.eq_ignore_ascii_case("x");
+        if is_wild(parts[0]) {
+            return Ok(Self {
+                op: Op::Wildcard,
+                major: None,
+                minor: None,
+                patch: None,
+                pre: Vec::new(),
+            });
+        }
+        let major: u64 = parts[0].parse().map_err(|_| ())?;
+        if parts.len() == 1 {
+            return Ok(Self {
+                op,
+                major: Some(major),
+                minor: None,
+                patch: None,
+                pre: Vec::new(),
+            });
+        }
+        if is_wild(parts[1]) {
+            if op != Op::Caret && op != Op::Exact {
+                return Err(());
+            }
+            return Ok(Self {
+                op: Op::Wildcard,
+                major: Some(major),
+                minor: None,
+                patch: None,
+                pre: Vec::new(),
+            });
+        }
+        let minor: u64 = parts[1].parse().map_err(|_| ())?;
+        if parts.len() == 2 {
+            return Ok(Self {
+                op,
+                major: Some(major),
+                minor: Some(minor),
+                patch: None,
+                pre: Vec::new(),
+            });
+        }
+        if is_wild(parts[2]) {
+            if op != Op::Caret && op != Op::Exact {
+                return Err(());
+            }
+            return Ok(Self {
+                op: Op::Wildcard,
+                major: Some(major),
+                minor: Some(minor),
+                patch: None,
+                pre: Vec::new(),
+            });
+        }
+        let patch: u64 = parts[2].parse().map_err(|_| ())?;
+        Ok(Self {
+            op,
+            major: Some(major),
+            minor: Some(minor),
+            patch: Some(patch),
+            pre,
+        })
+    }
+
+    fn matches(&self, v: &SemVer) -> bool {
+        let ver = |maj, min, pat, pre: &[String]| SemVer {
+            major: maj,
+            minor: min,
+            patch: pat,
+            pre: pre.to_vec(),
+        };
+        match self.op {
+            Op::Wildcard => match (self.major, self.minor) {
+                (None, _) => true,
+                (Some(maj), None) => v.major == maj,
+                (Some(maj), Some(min)) => v.major == maj && v.minor == min,
+            },
+            Op::Exact => match (self.major, self.minor, self.patch) {
+                (Some(maj), Some(min), Some(pat)) => v == &ver(maj, min, pat, &self.pre),
+                (Some(maj), Some(min), None) => {
+                    v >= &ver(maj, min, 0, &[]) && v < &ver(maj, min + 1, 0, &[])
+                }
+                (Some(maj), None, _) => v >= &ver(maj, 0, 0, &[]) && v < &ver(maj + 1, 0, 0, &[]),
+                _ => false,
+            },
+            Op::Tilde => match (self.major, self.minor, self.patch) {
+                (Some(maj), Some(min), Some(pat)) => {
+                    v >= &ver(maj, min, pat, &self.pre) && v < &ver(maj, min + 1, 0, &[])
+                }
+                (Some(maj), Some(min), None) => {
+                    v >= &ver(maj, min, 0, &[]) && v < &ver(maj, min + 1, 0, &[])
+                }
+                (Some(maj), None, _) => v >= &ver(maj, 0, 0, &[]) && v < &ver(maj + 1, 0, 0, &[]),
+                _ => false,
+            },
+            Op::Caret => match (self.major, self.minor, self.patch) {
+                (Some(maj), None, _) => v >= &ver(maj, 0, 0, &[]) && v < &ver(maj + 1, 0, 0, &[]),
+                (Some(maj), Some(min), None) => {
+                    let upper = if maj > 0 {
+                        ver(maj + 1, 0, 0, &[])
+                    } else {
+                        ver(0, min + 1, 0, &[])
+                    };
+                    v >= &ver(maj, min, 0, &[]) && v < &upper
+                }
+                (Some(maj), Some(min), Some(pat)) => {
+                    let upper = if maj > 0 {
+                        ver(maj + 1, 0, 0, &[])
+                    } else if min > 0 {
+                        ver(0, min + 1, 0, &[])
+                    } else {
+                        ver(0, 0, pat + 1, &[])
+                    };
+                    v >= &ver(maj, min, pat, &self.pre) && v < &upper
+                }
+                _ => false,
+            },
+            Op::Gte => match (self.major, self.minor, self.patch) {
+                (Some(maj), Some(min), Some(pat)) => v >= &ver(maj, min, pat, &self.pre),
+                (Some(maj), Some(min), None) => v >= &ver(maj, min, 0, &[]),
+                (Some(maj), None, _) => v >= &ver(maj, 0, 0, &[]),
+                _ => false,
+            },
+            Op::Gt => match (self.major, self.minor, self.patch) {
+                (Some(maj), Some(min), Some(pat)) => v > &ver(maj, min, pat, &self.pre),
+                (Some(maj), Some(min), None) => v >= &ver(maj, min + 1, 0, &[]),
+                (Some(maj), None, _) => v >= &ver(maj + 1, 0, 0, &[]),
+                _ => false,
+            },
+            Op::Lte => match (self.major, self.minor, self.patch) {
+                (Some(maj), Some(min), Some(pat)) => v <= &ver(maj, min, pat, &self.pre),
+                (Some(maj), Some(min), None) => v < &ver(maj, min + 1, 0, &[]),
+                (Some(maj), None, _) => v < &ver(maj + 1, 0, 0, &[]),
+                _ => false,
+            },
+            Op::Lt => match (self.major, self.minor, self.patch) {
+                (Some(maj), Some(min), Some(pat)) => v < &ver(maj, min, pat, &self.pre),
+                (Some(maj), Some(min), None) => v < &ver(maj, min, 0, &[]),
+                (Some(maj), None, _) => v < &ver(maj, 0, 0, &[]),
+                _ => false,
+            },
+        }
+    }
+}
+
+/// Evaluate a Cargo `VersionReq` string against `version`.
+fn version_req_matches(req: &str, version: &SemVer) -> Result<bool, ()> {
+    let trimmed = req.trim();
+    if trimmed.is_empty() {
+        return Err(());
+    }
+    let mut comparators = Vec::new();
+    for part in trimmed.split(',') {
+        comparators.push(Comparator::parse(part)?);
+    }
+    if !comparators.iter().all(|c| c.matches(version)) {
+        return Ok(false);
+    }
+    if !version.pre.is_empty() {
+        let pre_allowed = comparators.iter().any(|c| {
+            !c.pre.is_empty()
+                && c.major == Some(version.major)
+                && c.minor == Some(version.minor)
+                && c.patch == Some(version.patch)
+        });
+        if !pre_allowed {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// The `crates` directory of the resolved `bern` package in `metadata`
@@ -262,5 +726,99 @@ mod tests {
             crates.canonicalize().unwrap(),
             root.join("crates").canonicalize().unwrap()
         );
+    }
+
+    #[test]
+    fn cargo_version_requirements_match_cli_semver() {
+        let v = |s| SemVer::parse(s).unwrap();
+        assert_eq!(version_req_matches("*", &v("0.7.1")), Ok(true));
+        assert_eq!(version_req_matches("^0.7.1", &v("0.7.1")), Ok(true));
+        assert_eq!(version_req_matches("^0.7.1", &v("0.7.4")), Ok(true));
+        assert_eq!(version_req_matches("^0.7.1", &v("0.7.0")), Ok(false));
+        assert_eq!(version_req_matches("^0.7.1", &v("0.8.0")), Ok(false));
+        assert_eq!(version_req_matches("=0.7.1", &v("0.7.1")), Ok(true));
+        assert_eq!(version_req_matches("=0.7.1", &v("0.7.2")), Ok(false));
+        assert_eq!(version_req_matches("~0.7.1", &v("0.7.9")), Ok(true));
+        assert_eq!(version_req_matches("~0.7.1", &v("0.8.0")), Ok(false));
+        assert_eq!(version_req_matches("0.7.*", &v("0.7.3")), Ok(true));
+        assert_eq!(version_req_matches("0.7.*", &v("0.8.0")), Ok(false));
+        assert_eq!(
+            version_req_matches(">=0.7.1, <0.7.4", &v("0.7.3")),
+            Ok(true)
+        );
+        assert_eq!(
+            version_req_matches(">=0.7.1, <0.7.4", &v("0.7.4")),
+            Ok(false)
+        );
+        assert_eq!(version_req_matches("^0.7.1", &v("0.7.4-rc.1")), Ok(false));
+        assert_eq!(
+            version_req_matches("^0.7.4-rc.1", &v("0.7.4-rc.2")),
+            Ok(true)
+        );
+    }
+
+    #[test]
+    fn registry_version_alignment_pins_to_cli_and_rejects_mismatches() {
+        let dir = std::env::temp_dir().join(format!(
+            "bern-framework-align-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // No Cargo.lock yet: `^0.7.1` with CLI 0.7.1 pins glue to `=0.7.1`.
+        assert_eq!(
+            align_registry_version(&dir, "demo-core", "^0.7.1", "0.7.1").unwrap(),
+            Framework::Registry("=0.7.1".into())
+        );
+
+        // Incompatible Cargo.toml requirement is rejected immediately.
+        let err = align_registry_version(&dir, "demo-core", "=0.7.1", "0.7.4").unwrap_err();
+        assert!(
+            err.contains("requires `bern` `=0.7.1`") && err.contains("0.7.4"),
+            "{err}"
+        );
+        let err_old_cli = align_registry_version(&dir, "demo-core", "^0.7.4", "0.7.1").unwrap_err();
+        assert!(
+            err_old_cli.contains("requires `bern` `^0.7.4`") && err_old_cli.contains("0.7.1"),
+            "{err_old_cli}"
+        );
+
+        // Matching Cargo.lock at 0.7.1 with CLI 0.7.1 succeeds and pins `=0.7.1`.
+        std::fs::write(
+            dir.join("Cargo.lock"),
+            r#"version = 4
+
+[[package]]
+name = "bern"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+
+[[package]]
+name = "demo-core"
+version = "0.1.0"
+dependencies = [
+ "bern",
+]
+"#,
+        )
+        .unwrap();
+        assert_eq!(
+            align_registry_version(&dir, "demo-core", "^0.7.1", "0.7.1").unwrap(),
+            Framework::Registry("=0.7.1".into())
+        );
+
+        // Mismatched Cargo.lock (0.7.1 locked vs 0.7.4 CLI) fails with an actionable fix.
+        let lock_err = align_registry_version(&dir, "demo-core", "^0.7.1", "0.7.4").unwrap_err();
+        assert!(
+            lock_err.contains("Cargo.lock resolves `bern` 0.7.1")
+                && lock_err.contains("--precise 0.7.4"),
+            "{lock_err}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
