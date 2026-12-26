@@ -639,7 +639,7 @@ fn menu_types(opens: &bern_ir::OpensDef) -> String {
         let named = match kind {
             "video" => Some("video/*"),
             "audio" => Some("audio/*"),
-            "picture" => Some("image/*"),
+            "picture" | "photo" => Some("image/*"),
             "folder" => Some("inode/directory"),
             "any" => Some("all/all"),
             ext => ext
@@ -754,6 +754,20 @@ pub fn opened_types(app: &Application) -> Vec<&'static str> {
         ),
         (
             "picture",
+            &[
+                "image/png",
+                "image/jpeg",
+                "image/webp",
+                "image/gif",
+                "image/bmp",
+                "image/tiff",
+                "image/heif",
+                "image/avif",
+                "image/jxl",
+            ],
+        ),
+        (
+            "photo",
             &[
                 "image/png",
                 "image/jpeg",

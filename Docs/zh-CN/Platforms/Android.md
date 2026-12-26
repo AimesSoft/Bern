@@ -96,7 +96,7 @@ target/bern/wearos/bin/tasks --engine wearos window screenshot --output wear.png
 ## 平台行为与适配要点
 
 - **Material 3 与动态取色**：遵循 Material 3 设计语言，自动适配 Android 12+ 与 Wear OS 系统动态取色与深浅色切换。绑定 `WindowSet(dynamic_color: <bool>)` 可在运行时开关系统动态取色：为 `false` 时禁用 `dynamicDarkColorScheme` / `dynamicLightColorScheme`（以及 Wear OS 的 `dynamicColorScheme`），回退至 `[theme].brand_seed` 或标准 Material 3 配色方案。
-- **存储访问框架（`content://`）**：文件选择器返回 SAF `content://` URI。可直接传给 `MediaSource`，或用 `bern::files::list` / `bern::files::walk` 遍历目录——Bern 内部自动桥接 SAF 文件描述符，无需拷贝文件。
+- **存储访问框架（`content://`）与系统相册**：文件选择器返回 SAF `content://` URI，`files: "photo"` 会调用 Android 系统照片选择器（`PickVisualMedia` / `PickMultipleVisualMedia`）。可直接把返回的 URI 传给 `MediaSource`，或用 `bern::files::list` / `bern::files::walk` 遍历目录——Bern 内部自动桥接 SAF 文件描述符，无需拷贝文件。
 - **应用专属外部目录**：`bern::platform::external_files_dir()` 调用 `Context.getExternalFilesDir(null)`，首次调用时由系统自动创建 `<共享存储>/Android/data/<包名>/files` 且无需运行时存储权限；外部存储不可用或只读时返回 `None`。
 - **动态切换应用图标**：`[app.alternate_icons]` 自动生成 `<activity-alias>`，运行时通过 `WindowSet(icon:)` 切换桌面入口图标。
 - **横竖屏锁定**：`Window(landscape: true)` 可在手机与平板上将 Activity 锁定为横屏。

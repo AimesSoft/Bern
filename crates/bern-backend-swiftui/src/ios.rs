@@ -1237,6 +1237,8 @@ fn swiftc(
         "AVKit".into(),
         "-framework".into(),
         "Photos".into(),
+        "-framework".into(),
+        "PhotosUI".into(),
         "-module-cache-path".into(),
         path(&context.workspace_dir.join("target/bern-swift-module-cache")),
     ]);

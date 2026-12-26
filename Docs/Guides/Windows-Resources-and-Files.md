@@ -104,7 +104,7 @@ Runtime alternate icons can be declared under `[app.alternate_icons]` and switch
 
 Bern unifies user-selected files across desktop paths, Android SAF `content://` URIs, and Web `blob:` URLs through `MediaSource` and `bern::files`:
 
-- **File / folder picker**: `Button(id: open, label: ..., pick: draft.file, files: "video") => app.open(draft.file)` (use `files: "folder"` for directories, or bind a `Vec<MediaSource>` draft for multi-file selection).
+- **File / folder / photo picker**: `Button(id: open, label: ..., pick: draft.file, files: "video") => app.open(draft.file)` (use `files: "folder"` for directories, `files: "photo"` to open the system photo library picker on iOS and Android with automatic fallback to image file picking on desktop and Web, or bind a `Vec<MediaSource>` draft for multi-file selection).
 - **Native save dialog**: `Button(id: export, label: ..., save: draft.out, suggested_name: tr! { ... }) => app.export(draft.out)`.
 - **Drag and drop**: wrap a surface in `Drop(value: draft.dropped, files: "video") { ... } => app.open(draft.dropped)`.
 - **System file associations**: declare `[[app.opens]]` in `Bern.toml` so OS "Open With" routes files to your app:

@@ -2314,7 +2314,7 @@ B.hooks.landscape = (wanted) => {
 
 /// Extensions of the file kinds `files:` names, from the build.
 const KIND_EXTENSIONS = {};
-const KIND_TYPES = { video: "video/", audio: "audio/", picture: "image/" };
+const KIND_TYPES = { video: "video/", audio: "audio/", picture: "image/", photo: "image/" };
 
 export function fileKinds(table) {
   Object.assign(KIND_EXTENSIONS, table);

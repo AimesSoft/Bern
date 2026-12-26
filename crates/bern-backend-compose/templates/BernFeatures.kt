@@ -80,6 +80,7 @@ import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import androidx.activity.ComponentActivity
 import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.draganddrop.dragAndDropTarget
@@ -2594,7 +2595,9 @@ object BernFiles {
     private const val engineKinds = "/*bern:engine-opens*/"
     private var pick: ActivityResultLauncher<Array<String>>? = null
     private var pickFolder: ActivityResultLauncher<Uri?>? = null
+    private var pickPhoto: ActivityResultLauncher<PickVisualMediaRequest>? = null
     private var pickManyLauncher: ActivityResultLauncher<Array<String>>? = null
+    private var pickManyPhotos: ActivityResultLauncher<PickVisualMediaRequest>? = null
     private var saveLauncher: ActivityResultLauncher<String>? = null
     private var allFilesPage: ActivityResultLauncher<Intent>? = null
     private var storagePermissions: ActivityResultLauncher<Array<String>>? = null
@@ -2610,7 +2613,9 @@ object BernFiles {
         context = activity.applicationContext
         pick = activity.registerForActivityResult(ActivityResultContracts.OpenDocument()) { give(it) }
         pickFolder = activity.registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { give(it) }
+        pickPhoto = activity.registerForActivityResult(ActivityResultContracts.PickVisualMedia()) { give(it) }
         pickManyLauncher = activity.registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { giveMany(it) }
+        pickManyPhotos = activity.registerForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { giveMany(it) }
         saveLauncher = activity.registerForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { giveSaved(it) }
         allFilesPage = activity.registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { BernNative.allFilesAnswered() }
         storagePermissions = activity.registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { BernNative.allFilesAnswered() }
@@ -2721,7 +2726,13 @@ object BernFiles {
         }
         picked = then
         try {
-            if (words(kinds) == listOf("folder")) pickFolder!!.launch(null) else pick!!.launch(mimeTypes(kinds))
+            if (words(kinds) == listOf("photo") && pickPhoto != null) {
+                pickPhoto!!.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            } else if (words(kinds) == listOf("folder")) {
+                pickFolder!!.launch(null)
+            } else {
+                pick!!.launch(mimeTypes(kinds))
+            }
         } catch (missing: android.content.ActivityNotFoundException) {
             picked = null
             BernHost.failure = BernFailure(null, "platform_unavailable", "This device has no system document picker")
@@ -2739,7 +2750,11 @@ object BernFiles {
         }
         pickedMany = then
         try {
-            pickManyLauncher!!.launch(mimeTypes(kinds))
+            if (words(kinds) == listOf("photo") && pickManyPhotos != null) {
+                pickManyPhotos!!.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            } else {
+                pickManyLauncher!!.launch(mimeTypes(kinds))
+            }
         } catch (missing: android.content.ActivityNotFoundException) {
             pickedMany = null
             BernHost.failure = BernFailure(null, "platform_unavailable", "This device has no system document picker")
@@ -2775,7 +2790,7 @@ object BernFiles {
                 word.startsWith(".") -> types.add(mimeType(word.drop(1)))
                 word == "video" -> types.add("video/*")
                 word == "audio" -> types.add("audio/*")
-                word == "picture" -> types.add("image/*")
+                word == "picture" || word == "photo" -> types.add("image/*")
                 else -> types.add("*/*")
             }
             for (ext in extensions[word].orEmpty()) types.add(mimeType(ext))
@@ -2803,7 +2818,7 @@ object BernFiles {
                 else -> ext in extensions[word].orEmpty() || when (word) {
                     "video" -> type.startsWith("video/")
                     "audio" -> type.startsWith("audio/")
-                    "picture" -> type.startsWith("image/")
+                    "picture", "photo" -> type.startsWith("image/")
                     else -> false
                 }
             }
