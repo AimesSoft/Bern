@@ -5326,6 +5326,7 @@ inline void Tooltip(Parent const& p, Ctx const& ctx, TooltipProps props, Build c
 
                 using PointerHandler = xaml::Input::PointerEventHandler;
                 element.AddHandler(xaml::UIElement::PointerEnteredEvent(), winrt::box_value(PointerHandler([live, tip, detailBlock, detailDelay, hasDetailText, inside, expanded, timer, token, stopAndHide, relayoutTip](IInspectable const& sender, xaml::Input::PointerRoutedEventArgs const&) {
+                    if (!TooltipsEnabled()) return;
                     if (!*live || *inside) return;
                     stopAndHide();
                     *inside = true;
@@ -5350,7 +5351,7 @@ inline void Tooltip(Parent const& p, Ctx const& ctx, TooltipProps props, Build c
                     auto ms = static_cast<int64_t>((std::max)(1.0, std::round(detailDelay)));
                     t.Interval(std::chrono::milliseconds(ms));
                     *timer = t;
-                    *token = t.Tick([live, inside, expanded, hasDetailText, detailBlock, timer, token, relayoutTip](auto&&, auto&&) {
+                    *token = t.Tick([live, tip, inside, expanded, hasDetailText, detailBlock, timer, token, relayoutTip](auto&&, auto&&) {
                         if (*timer) {
                             timer->Stop();
                             if (token->value) {
@@ -5358,6 +5359,10 @@ inline void Tooltip(Parent const& p, Ctx const& ctx, TooltipProps props, Build c
                                 *token = {};
                             }
                             *timer = nullptr;
+                        }
+                        if (!TooltipsEnabled()) {
+                            tip.IsOpen(false);
+                            return;
                         }
                         if (*live && *inside && *hasDetailText) {
                             *expanded = true;

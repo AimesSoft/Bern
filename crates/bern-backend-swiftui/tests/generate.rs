@@ -4866,7 +4866,7 @@ pub fn app(app: tooltip_detail::Client, windows: AppWindows) -> impl View {
     for expected in [
         ".onHover { hovered = $0 }",
         "nsView.setHovered(hovered)",
-        "if active && bernMacProgressiveTooltips",
+        "if bernMacProgressiveTooltips",
         "if !trimmedDetail.isEmpty || bernMacProgressiveTooltips",
         "private final class BernMacProgressiveTooltipPanel: NSPanel",
         "override var canBecomeKey: Bool { false }",

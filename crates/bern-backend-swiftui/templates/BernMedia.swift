@@ -883,7 +883,7 @@ struct BernVideoControls: View {
             }
             .buttonStyle(.borderless)
             .disabled(!playable)
-            .help(playLabel)
+            .bernDefaultTooltip(playLabel)
             .bernControl(
                 "\(target).play_pause", role: "button", label: playLabel, enabled: playable,
                 actions: BernControlActions(activate: togglePlayback))
@@ -920,7 +920,7 @@ struct BernVideoControls: View {
             }
             .buttonStyle(.borderless)
             .disabled(!controllable)
-            .help(muteLabel)
+            .bernDefaultTooltip(muteLabel)
             .bernControl(
                 "\(target).mute", role: "switch", label: BernText.string("bern.media.mute"),
                 enabled: controllable,

@@ -9707,7 +9707,7 @@ struct BernSearchPalette<Results: View>: View {
                 }
                 .buttonStyle(BernGroupedButtonStyle(height: groupHeight))
                 .foregroundStyle(.primary)
-                .help(prompt)
+                .bernDefaultTooltip(prompt)
                 .focused($focused)
             } else {
                 Button(action: open) {
@@ -9721,7 +9721,7 @@ struct BernSearchPalette<Results: View>: View {
                                      actions: BernControlActions(activate: open, edit: { text.wrappedValue = $0 },
                                                                  submit: { palette.activate() }, value: { text.wrappedValue }, focus: open))
                 }
-                .help(prompt)
+                .bernDefaultTooltip(prompt)
                 .focused($focused)
             }
         } else {
@@ -13067,7 +13067,7 @@ private final class BernMacProgressiveTooltipController {
     }
 
     func show(for view: BernMacProgressiveTooltipView) {
-        guard view.window != nil else { return }
+        guard view.tooltipEnabled, view.window != nil else { return }
         expandWork?.cancel()
         expandWork = nil
         owner = view
@@ -13084,7 +13084,7 @@ private final class BernMacProgressiveTooltipController {
         if !immediate && !view.tooltipDetail.isEmpty {
             let work = DispatchWorkItem { [weak self, weak view] in
                 Task { @MainActor in
-                    guard let self, let view, self.owner === view, view.window != nil else { return }
+                    guard let self, let view, self.owner === view, view.tooltipEnabled, view.window != nil else { return }
                     guard !view.tooltipDetail.isEmpty else { return }
                     self.expanded = true
                     self.reposition(for: view)
@@ -13220,6 +13220,7 @@ private struct BernMacProgressiveTooltip: ViewModifier {
     let detail: String
     let placement: String?
     let detailDelayMs: Double
+    var enabled: Bool = true
     @State private var hovered = false
 
     func body(content: Content) -> some View {
@@ -13228,7 +13229,8 @@ private struct BernMacProgressiveTooltip: ViewModifier {
             .overlay {
                 BernMacProgressiveTooltipOverlay(
                     title: title, keys: keys, detail: detail,
-                    placement: placement, detailDelayMs: detailDelayMs, hovered: hovered
+                    placement: placement, detailDelayMs: detailDelayMs,
+                    hovered: hovered, enabled: enabled
                 )
                 .allowsHitTesting(false)
             }
@@ -13242,13 +13244,15 @@ private struct BernMacProgressiveTooltipOverlay: NSViewRepresentable {
     let placement: String?
     let detailDelayMs: Double
     let hovered: Bool
+    var enabled: Bool = true
 
     func makeNSView(context: Context) -> BernMacProgressiveTooltipView {
         BernMacProgressiveTooltipView()
     }
 
     func updateNSView(_ nsView: BernMacProgressiveTooltipView, context: Context) {
-        guard !title.isEmpty || !keys.isEmpty else {
+        nsView.setEnabled(enabled)
+        guard enabled && (!title.isEmpty || !keys.isEmpty) else {
             nsView.setHovered(false)
             return
         }
@@ -13268,6 +13272,7 @@ private final class BernMacProgressiveTooltipView: NSView {
     var tooltipDetail = ""
     var tooltipPlacement: String?
     var detailDelayMs: Double = 500
+    var tooltipEnabled = true
     private var hovered = false
 
     override func hitTest(_ point: NSPoint) -> NSView? {
@@ -13299,6 +13304,15 @@ private final class BernMacProgressiveTooltipView: NSView {
         BernMacProgressiveTooltipController.updateIfActive(for: self)
     }
 
+    func setEnabled(_ value: Bool) {
+        guard tooltipEnabled != value else { return }
+        tooltipEnabled = value
+        if !value {
+            stopWaitingForKeyWindow()
+            BernMacProgressiveTooltipController.hideIfActive(for: self)
+        }
+    }
+
     func setHovered(_ value: Bool) {
         guard hovered != value else { return }
         hovered = value
@@ -13313,7 +13327,7 @@ private final class BernMacProgressiveTooltipView: NSView {
     // Hover can precede attachment or activation. Only wait for the first
     // presentation, so dismissal never reopens the panel on a focus change.
     private func beginHover() {
-        guard let window else { return }
+        guard tooltipEnabled, let window else { return }
         if window.isKeyWindow {
             BernMacProgressiveTooltipController.shared.show(for: self)
         } else {
@@ -13330,7 +13344,7 @@ private final class BernMacProgressiveTooltipView: NSView {
 
     @objc private func windowBecameKey(_ notification: Notification) {
         stopWaitingForKeyWindow()
-        guard hovered, let window, window.isKeyWindow,
+        guard tooltipEnabled, hovered, let window, window.isKeyWindow,
               bounds.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil)) else { return }
         if let event = NSApp.currentEvent, [.leftMouseDown, .rightMouseDown, .otherMouseDown].contains(event.type) {
             return
@@ -13349,18 +13363,26 @@ private struct BernDefaultTooltipModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         #if os(macOS)
-        let active = BernTooltipSettings.shared.enabled && !hasTooltip && !text.isEmpty
-        if active && bernMacProgressiveTooltips {
-            content.bernTooltip(text)
+        let presentable = !hasTooltip && !text.isEmpty
+        let active = BernTooltipSettings.shared.enabled && presentable
+        if bernMacProgressiveTooltips {
+            content
+                .modifier(BernMacProgressiveTooltip(
+                    title: presentable ? text : "",
+                    keys: "",
+                    detail: "",
+                    placement: nil,
+                    detailDelayMs: 500,
+                    enabled: active
+                ))
+                .accessibilityHint(Text(verbatim: presentable ? text : ""))
         } else {
             content
                 .overlay {
-                    if active {
-                        BernMacTooltipOverlay(text: text)
-                            .allowsHitTesting(false)
-                    }
+                    BernMacTooltipOverlay(text: active ? text : "")
+                        .allowsHitTesting(false)
                 }
-                .accessibilityHint(Text(verbatim: active ? text : ""))
+                .accessibilityHint(Text(verbatim: presentable ? text : ""))
         }
         #elseif os(iOS)
         content.help(hasTooltip || !BernTooltipSettings.shared.enabled ? "" : text)
@@ -13381,6 +13403,7 @@ extension View {
         detailDelay: Double? = nil
     ) -> some View {
         #if os(macOS)
+        let enabled = BernTooltipSettings.shared.enabled
         let formattedKeys: String = {
             guard let keys, !keys.isEmpty else { return "" }
             return BernShortcuts.display(keys)
@@ -13391,26 +13414,21 @@ extension View {
         }()
         let trimmedDetail = detail?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let hint = [shown, trimmedDetail].filter { !$0.isEmpty }.joined(separator: "\n")
-        if !BernTooltipSettings.shared.enabled {
-            self
-                .environment(\.bernHasTooltip, true)
-                .accessibilityHint(Text(verbatim: hint))
-        } else if !trimmedDetail.isEmpty || bernMacProgressiveTooltips {
+        if !trimmedDetail.isEmpty || bernMacProgressiveTooltips {
             self
                 .environment(\.bernHasTooltip, true)
                 .modifier(BernMacProgressiveTooltip(
                     title: text, keys: formattedKeys, detail: trimmedDetail,
-                    placement: placement, detailDelayMs: detailDelay ?? 500
+                    placement: placement, detailDelayMs: detailDelay ?? 500,
+                    enabled: enabled
                 ))
                 .accessibilityHint(Text(verbatim: hint))
         } else {
             self
                 .environment(\.bernHasTooltip, true)
                 .overlay {
-                    if !shown.isEmpty {
-                        BernMacTooltipOverlay(text: shown)
-                            .allowsHitTesting(false)
-                    }
+                    BernMacTooltipOverlay(text: enabled ? shown : "")
+                        .allowsHitTesting(false)
                 }
                 .accessibilityHint(Text(verbatim: shown))
         }

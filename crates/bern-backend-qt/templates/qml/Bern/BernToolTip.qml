@@ -116,7 +116,7 @@ Popup {
 
     contentItem: Rectangle {
         id: card
-        implicitWidth: layout.implicitWidth + 18
+        implicitWidth: layout.width + 18
         implicitHeight: layout.implicitHeight + 12
         color: root.surfaceColor
         border.color: root.borderColor
@@ -128,7 +128,16 @@ Popup {
             x: 9
             y: 6
             spacing: 4
-            width: root._hasDetail ? 280 : Math.min(280, Math.max(header.implicitWidth, 0))
+            width: root._hasDetail
+                ? 280
+                : Math.min(
+                    280,
+                    Math.max(
+                        (titleText.visible ? titleText.implicitWidth : 0)
+                            + (root._hasKeys ? keyCap.width + (titleText.visible ? header.spacing : 0) : 0),
+                        0
+                    )
+                )
 
             Row {
                 id: header
@@ -142,8 +151,7 @@ Popup {
                     color: root.textColor
                     font.pixelSize: 12
                     font.weight: Font.Medium
-                    wrapMode: Text.NoWrap
-                    elide: Text.ElideRight
+                    wrapMode: Text.Wrap
                     width: root._hasKeys
                         ? Math.max(0, parent.width - keyCap.width - parent.spacing)
                         : parent.width

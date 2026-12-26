@@ -2047,6 +2047,15 @@ void HideBernTooltip(QObject* tip);
 namespace {
 bool g_bernTooltipsEnabled = true;
 QList<QPointer<QObject>> g_bernTooltips;
+
+void PruneDeadBernTooltips() {
+    g_bernTooltips.erase(
+        std::remove_if(
+            g_bernTooltips.begin(),
+            g_bernTooltips.end(),
+            [](QPointer<QObject> const& tip) { return tip.isNull(); }),
+        g_bernTooltips.end());
+}
 }
 
 bool BernTooltipsEnabled() {
@@ -2056,6 +2065,7 @@ bool BernTooltipsEnabled() {
 void SetBernTooltipsEnabled(bool enabled) {
     if (g_bernTooltipsEnabled == enabled) return;
     g_bernTooltipsEnabled = enabled;
+    PruneDeadBernTooltips();
     if (!enabled) {
         for (QPointer<QObject> const& tip : g_bernTooltips) {
             if (tip) HideBernTooltip(tip);
@@ -2064,6 +2074,7 @@ void SetBernTooltipsEnabled(bool enabled) {
 }
 
 QObject* CreateBernTooltip(QQuickItem* anchor) {
+    PruneDeadBernTooltips();
     return CreateQmlObject("qrc:/Bern/BernToolTip.qml", nullptr, anchor);
 }
 
@@ -2074,6 +2085,7 @@ void ShowBernTooltip(QObject* tip, QQuickItem* anchor, QString const& label, QSt
         HideBernTooltip(tip);
         return;
     }
+    PruneDeadBernTooltips();
     if (!g_bernTooltips.contains(tip)) g_bernTooltips.append(tip);
     if (label.isEmpty() && detail.isEmpty() && keys.isEmpty()) {
         HideBernTooltip(tip);

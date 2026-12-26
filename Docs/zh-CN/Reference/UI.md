@@ -577,7 +577,8 @@ Grid(min_width: 160, gap: 16, skeleton: app.loading, skeleton_count: 6) {
 
 ## 反馈提示、折叠面板、数字输入与动态选择器
 
-- **`Tooltip(content:)`**：为单个子控件附加悬停/聚焦提示，不改变布局。`keys: app.keys.play` 在文字后面用按键框写出这个快捷键（不注册快捷键），`placement: above` / `below` 让提示出现在子控件上方或下方；`Menu(placement:)`、`PopoverButton(placement:)` 也这样决定菜单和弹出层往哪边开，例如播放器底栏要往上弹。`detail:` 是立即显示的正文说明：指针悬停 `detail_delay` 毫秒（默认 `500`）后，标题 `content`（及同行右侧键帽）与下方 `detail` 一次性显示，移出或点击时立即隐藏且不抢占焦点，不再二次展开。全部七个后端均支持（Qt 6 通过窗口级 `BernToolTip.qml` 浮层支持 `content`、`keys`、`detail` 与方向定位；不传 `detail` 时 SwiftUI 保持系统原生提示并附上格式化按键文本；传入 `detail` 时 macOS 使用无焦点原生悬浮提示面板，iOS/iPadOS 将 `content`、`keys` 与 `detail` 拼接进 `.help(...)`；`PopoverButton` 通过 `arrowEdge` 控制弹出方向，`Menu` 由系统管理位置）。
+- **`Tooltip(content:)`**：为单个子控件附加悬停/聚焦提示，不改变布局。`keys: app.keys.play` 在文字后面用按键框写出这个快捷键（不注册快捷键），`placement: above` / `below` 让提示出现在子控件上方或下方；`Menu(placement:)`、`PopoverButton(placement:)` 也这样决定菜单和弹出层往哪边开，例如播放器底栏要往上弹。`detail:` 用于附加二级正文说明，并由 `detail_delay` 毫秒（默认 `500`）控制时机：GPUI 与 Qt 6 在悬停 `detail_delay` 后以单阶段一次性显示标题 `content`、快捷键与下方 `detail`；SwiftUI macOS、WinUI 3、GTK 4 与 Web 在悬停时先显示标题与快捷键，延迟 `detail_delay` 后再在下方展开 `detail`（iOS/iPadOS 将 `content`、`keys` 与 `detail` 拼接进 `.help(...)`，Compose 通过 Material 3 `TooltipBox` 呈现）。各端在指针移出或点击时均会立即隐藏且不抢占焦点。全部七个后端均支持（Qt 6 通过窗口级 `BernToolTip.qml` 浮层支持 `content`、`keys`、`detail` 与方向定位；不传 `detail` 时 SwiftUI 保持系统原生提示并附上格式化按键文本；传入 `detail` 时 macOS 使用无焦点原生悬浮提示面板；`PopoverButton` 通过 `arrowEdge` 控制弹出方向，`Menu` 由系统管理位置）。
+  - **全局提示开关**：悬停提示默认开启；关闭后端的全局提示开关后会立即隐藏当前已显示的提示，并抑制后续悬停提示，同时不改变布局并保留控件的无障碍标签与提示语义。
   - 在 `Bern.toml` 的 SwiftUI macOS 目标下设置 `progressive_tooltips = true`，可让单行提示和默认图标提示也使用同一面板，只显示标题和已有快捷键。滚动视图和带偏移的分栏中，提示跟随控件的实际悬浮位置。
 - **应用自己的图标**：`icon:` 写一个声明了的 `.svg` 资源，例如 `icon: "icons/play.svg"`，代替 Bern 图标集里的名字。构建时把它的填充、描线和文字转成一个填充轮廓，像系统图标一样按控件的前景色画。全部七个后端均支持（功能 `app_icons`）。
 - **`Slider(axis: vertical)`** 让滑块竖着放，`min` 在下面，高度跟着容器，例如弹出层里的音量滑块。全部七个后端均支持（功能 `vertical_sliders`）。

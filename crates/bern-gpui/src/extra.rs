@@ -352,8 +352,19 @@ impl TooltipBubble {
     }
 }
 
+struct EmptyTooltip;
+
+impl Render for EmptyTooltip {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
 impl Render for TooltipBubble {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        if !tooltips_enabled() {
+            return div().into_any_element();
+        }
         self.view()
     }
 }
@@ -363,10 +374,20 @@ impl Render for TooltipBubble {
 /// the same dark/light popup surface, and `detail` is shown immediately with
 /// the title after the configured hover delay.
 pub fn standard_tooltip(c: &Ctx, key: &'static str, props: TooltipProps, child: El) -> El {
+    let target_bounds = c.key(key);
+    let bounds_probe = canvas(
+        move |b, _, _| {
+            tooltip_record_bounds(target_bounds.clone(), b);
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0();
     if !tooltips_enabled() {
         return c
             .grow()
             .apply(div().id(c.element_id(key)).relative())
+            .child(bounds_probe)
             .child(child)
             .into_any_element();
     }
@@ -380,9 +401,11 @@ pub fn standard_tooltip(c: &Ctx, key: &'static str, props: TooltipProps, child: 
     let bubble_c = c.clone();
     let text = props.content;
     let keys = formatted_keys;
-    let detail = detail;
     let tooltip_id = gpui::ElementId::Name(format!("{}|tooltip", c.key(key)).into());
     let build_tooltip = move |_: &mut Window, cx: &mut App| {
+        if !tooltips_enabled() {
+            return cx.new(|_| EmptyTooltip).into();
+        }
         #[cfg(all(test, feature = "test-support"))]
         TOOLTIP_BUILD_COUNT.with(|count| count.set(count.get() + 1));
         let text = text.clone();
@@ -414,6 +437,7 @@ pub fn standard_tooltip(c: &Ctx, key: &'static str, props: TooltipProps, child: 
     let wrapper = div()
         .id(c.element_id(key))
         .relative()
+        .child(bounds_probe)
         .child(child)
         .child(overlay);
     c.grow().apply(wrapper).into_any_element()
@@ -2303,9 +2327,9 @@ mod gpui_tooltip_tests {
     use crate::ctx::Win;
     use crate::theme;
     use gpui::{
-        AnyWindowHandle, AppContext, Context, InputEvent, Modifiers, MouseButton, MouseDownEvent,
-        MouseUpEvent, Render, ScrollDelta, ScrollEvent, ScrollHandle, ScrollSource, TestAppContext,
-        TouchPhase, Window, point, px,
+        AnyWindowHandle, Context, InputEvent, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent,
+        Render, ScrollDelta, ScrollEvent, ScrollHandle, ScrollSource, TestAppContext, TouchPhase,
+        Window, point, px,
     };
     use std::cell::Cell;
     use std::time::Duration;
