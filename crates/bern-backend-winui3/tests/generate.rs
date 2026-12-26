@@ -10627,11 +10627,38 @@ fn set_tooltip_is_defined_before_all_call_sites_in_pch_include_order() {
 
     let mut combined = String::new();
     for (name, contents) in ordered_files {
+        assert!(
+            !contents.contains("winrt::IInspectable"),
+            "{name} must use `IInspectable` instead of invalid `winrt::IInspectable`"
+        );
         combined.push_str("\n// --- ");
         combined.push_str(name);
         combined.push_str(" ---\n");
         combined.push_str(contents);
     }
+
+    // `bern_ui_windows.inl` is outside `namespace B`, so every call must be `B::SetToolTip(`.
+    let windows = include_str!("../templates/cpp/bern_ui_windows.inl");
+    let mut win_cursor = 0usize;
+    let mut qualified_windows_calls = 0usize;
+    while let Some(rel) = windows[win_cursor..].find("SetToolTip(") {
+        let pos = win_cursor + rel;
+        win_cursor = pos + "SetToolTip(".len();
+        if pos >= "ToolTipService::".len()
+            && &windows[pos - "ToolTipService::".len()..pos] == "ToolTipService::"
+        {
+            continue;
+        }
+        assert!(
+            pos >= 3 && &windows[pos - 3..pos] == "B::",
+            "unqualified SetToolTip( in bern_ui_windows.inl at byte {pos}; must use B::SetToolTip("
+        );
+        qualified_windows_calls += 1;
+    }
+    assert!(
+        qualified_windows_calls >= 2,
+        "expected B::SetToolTip calls in bern_ui_windows.inl"
+    );
 
     for (symbol, def_needle, call_needle) in [
         ("SetToolTip", "inline void SetToolTip(", "SetToolTip("),
@@ -10667,7 +10694,9 @@ fn set_tooltip_is_defined_before_all_call_sites_in_pch_include_order() {
                 }
             }
             // Skip `ToolTipService::SetToolTip(` WinRT API calls and the definition itself.
-            if pos >= 2 && &combined[pos - 2..pos] == "::" {
+            if pos >= "ToolTipService::".len()
+                && &combined[pos - "ToolTipService::".len()..pos] == "ToolTipService::"
+            {
                 continue;
             }
             if pos >= def_pos && pos < def_pos + def_needle.len() {

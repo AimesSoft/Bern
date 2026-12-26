@@ -65,8 +65,8 @@ pub fn set_tooltips_enabled(enabled: bool) {
         TOOLTIP_EXPANDED.with(|set| set.borrow_mut().clear());
         TOOLTIP_GENERATIONS.with(|map| map.borrow_mut().clear());
         TOOLTIP_BOUNDS.with(|map| map.borrow_mut().clear());
-        crate::host::redraw();
     }
+    crate::host::redraw();
 }
 
 pub fn tooltips_enabled() -> bool {

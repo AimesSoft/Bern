@@ -12,7 +12,7 @@ inline bool& TooltipsEnabledFlag() {
 
 struct TooltipBinding {
     winrt::weak_ref<xaml::DependencyObject> element;
-    winrt::IInspectable value;
+    IInspectable value;
 };
 
 inline std::vector<TooltipBinding>& TooltipBindings() {
@@ -20,7 +20,7 @@ inline std::vector<TooltipBinding>& TooltipBindings() {
     return *bindings;
 }
 
-inline void RefreshTooltip(xaml::DependencyObject const& element, winrt::IInspectable const& value, bool enabled) {
+inline void RefreshTooltip(xaml::DependencyObject const& element, IInspectable const& value, bool enabled) {
     if (enabled) {
         controls::ToolTipService::SetToolTip(element, value);
     } else {
@@ -72,7 +72,7 @@ inline void UnregisterToolTip(xaml::DependencyObject const& element) {
 
 template <typename T>
 inline void SetToolTip(xaml::DependencyObject const& element, T const& value) {
-    winrt::IInspectable object = value;
+    IInspectable object = value;
     if (!element) return;
     auto& bindings = TooltipBindings();
     bool found = false;
