@@ -70,10 +70,13 @@ pub fn tooltip_record_bounds(target: String, bounds: Bounds<Pixels>) {
     });
 }
 
+/// Update tooltip visibility for `target_hover`. The complete tooltip (title,
+/// shortcut keys, and body) is revealed once after `delay_ms` and stays visible
+/// while the pointer remains inside; there is no second expansion stage.
 pub fn tooltip_handle_hover(
     target_hover: &str,
     inside: bool,
-    has_detail: bool,
+    _has_detail: bool,
     delay_ms: f64,
     cx: &mut App,
 ) {
@@ -83,34 +86,31 @@ pub fn tooltip_handle_hover(
         *entry = entry.wrapping_add(1);
         *entry
     });
-    let mut changed = TOOLTIP_HOVERED.with(|set| {
+    TOOLTIP_HOVERED.with(|set| {
         let mut set = set.borrow_mut();
         if inside {
+            set.insert(target_hover.to_string());
+        } else {
+            set.remove(target_hover);
+        }
+    });
+    let changed = TOOLTIP_EXPANDED.with(|set| {
+        let mut set = set.borrow_mut();
+        if inside && delay_ms <= 0.0 {
             set.insert(target_hover.to_string())
         } else {
             set.remove(target_hover)
         }
     });
-    if !inside || !has_detail {
-        if TOOLTIP_EXPANDED.with(|set| set.borrow_mut().remove(target_hover)) {
-            changed = true;
-        }
-    } else if delay_ms <= 0.0 {
-        if TOOLTIP_EXPANDED.with(|set| set.borrow_mut().insert(target_hover.to_string())) {
-            changed = true;
-        }
-    } else {
-        if TOOLTIP_EXPANDED.with(|set| set.borrow_mut().remove(target_hover)) {
-            changed = true;
-        }
-        let expand_key = target_hover.to_string();
+    if inside && delay_ms > 0.0 {
+        let show_key = target_hover.to_string();
         let dur = std::time::Duration::from_secs_f64(delay_ms / 1000.0);
         cx.spawn(async move |cx| {
             cx.background_executor().timer(dur).await;
             let still_valid = TOOLTIP_GENERATIONS
-                .with(|gens| gens.borrow().get(&expand_key).copied() == Some(token))
-                && TOOLTIP_HOVERED.with(|set| set.borrow().contains(&expand_key));
-            if still_valid && TOOLTIP_EXPANDED.with(|set| set.borrow_mut().insert(expand_key)) {
+                .with(|gens| gens.borrow().get(&show_key).copied() == Some(token))
+                && TOOLTIP_HOVERED.with(|set| set.borrow().contains(&show_key));
+            if still_valid && TOOLTIP_EXPANDED.with(|set| set.borrow_mut().insert(show_key)) {
                 cx.update(|_| crate::host::redraw());
             }
         })
@@ -334,13 +334,11 @@ impl Render for TooltipBubble {
     }
 }
 
-/// `Tooltip`: attaches a hover tooltip (with optional formatted shortcut keys,
-/// `above` / `below` placement, and progressive `detail`) to its single child.
-pub fn tooltip(c: &Ctx, key: &'static str, props: TooltipProps, child: El) -> El {
-    crate::kit::active().tooltip(c, key, props, child)
-}
-
-pub(crate) fn default_tooltip(c: &Ctx, key: &'static str, props: TooltipProps, child: El) -> El {
+/// Single-stage tooltip card shared by every GPUI kit in this fork. The
+/// surface uses the active theme's popup tokens so M3E and the default kit draw
+/// the same dark/light popup surface, and `detail` is shown immediately with
+/// the title after the configured hover delay.
+pub fn standard_tooltip(c: &Ctx, key: &'static str, props: TooltipProps, child: El) -> El {
     let formatted_keys = props
         .keys
         .as_deref()
@@ -348,36 +346,13 @@ pub(crate) fn default_tooltip(c: &Ctx, key: &'static str, props: TooltipProps, c
         .filter(|s| !s.is_empty());
     let detail = props.detail.filter(|d| !d.trim().is_empty());
     let has_detail = detail.is_some();
-    if props.placement.is_none() && !has_detail {
-        let grow = c.grow();
-        let c = c.clone();
-        let text = props.content;
-        let keys = formatted_keys;
-        return grow
-            .apply(div().id(c.element_id(key)))
-            .tooltip(move |_window, cx: &mut App| {
-                let c = c.clone();
-                let text = text.clone();
-                let keys = keys.clone();
-                cx.new(move |_| TooltipBubble {
-                    c,
-                    text,
-                    keys,
-                    detail: None,
-                })
-                .into()
-            })
-            .child(child)
-            .into_any_element();
-    }
     let target = c.key(key);
-    let hovered = TOOLTIP_HOVERED.with(|set| set.borrow().contains(&target));
-    let expanded = has_detail && TOOLTIP_EXPANDED.with(|set| set.borrow().contains(&target));
+    let visible = TOOLTIP_EXPANDED.with(|set| set.borrow().contains(&target));
     let bubble = TooltipBubble {
         c: c.clone(),
         text: props.content,
         keys: formatted_keys,
-        detail: if expanded { detail } else { None },
+        detail,
     };
     let delay_ms = props.detail_delay.unwrap_or(500.0).max(0.0);
     let target_hover = target.clone();
@@ -388,62 +363,10 @@ pub(crate) fn default_tooltip(c: &Ctx, key: &'static str, props: TooltipProps, c
     c.grow()
         .apply(div().id(c.element_id(key)).relative())
         .on_hover(move |inside, _window, cx| {
-            let token = TOOLTIP_GENERATIONS.with(|gens| {
-                let mut map = gens.borrow_mut();
-                let entry = map.entry(target_hover.clone()).or_insert(0);
-                *entry = entry.wrapping_add(1);
-                *entry
-            });
-            let mut changed = TOOLTIP_HOVERED.with(|set| {
-                let mut set = set.borrow_mut();
-                if *inside {
-                    set.insert(target_hover.clone())
-                } else {
-                    set.remove(&target_hover)
-                }
-            });
-            if !*inside || !has_detail {
-                if TOOLTIP_EXPANDED.with(|set| set.borrow_mut().remove(&target_hover)) {
-                    changed = true;
-                }
-            } else if delay_ms <= 0.0 {
-                if TOOLTIP_EXPANDED.with(|set| set.borrow_mut().insert(target_hover.clone())) {
-                    changed = true;
-                }
-            } else {
-                if TOOLTIP_EXPANDED.with(|set| set.borrow_mut().remove(&target_hover)) {
-                    changed = true;
-                }
-                let expand_key = target_hover.clone();
-                let dur = std::time::Duration::from_secs_f64(delay_ms / 1000.0);
-                cx.spawn(async move |cx| {
-                    cx.background_executor().timer(dur).await;
-                    let still_valid = TOOLTIP_GENERATIONS
-                        .with(|gens| gens.borrow().get(&expand_key).copied() == Some(token))
-                        && TOOLTIP_HOVERED.with(|set| set.borrow().contains(&expand_key));
-                    if still_valid
-                        && TOOLTIP_EXPANDED.with(|set| set.borrow_mut().insert(expand_key))
-                    {
-                        cx.update(|_| crate::host::redraw());
-                    }
-                })
-                .detach();
-            }
-            if changed {
-                crate::host::redraw();
-            }
+            tooltip_handle_hover(&target_hover, *inside, has_detail, delay_ms, cx);
         })
         .capture_any_mouse_down(move |_, _, _| {
-            TOOLTIP_GENERATIONS.with(|gens| {
-                let mut map = gens.borrow_mut();
-                let entry = map.entry(target_down.clone()).or_insert(0);
-                *entry = entry.wrapping_add(1);
-            });
-            let hid = TOOLTIP_HOVERED.with(|set| set.borrow_mut().remove(&target_down));
-            let collapsed = TOOLTIP_EXPANDED.with(|set| set.borrow_mut().remove(&target_down));
-            if hid || collapsed {
-                crate::host::redraw();
-            }
+            tooltip_handle_mouse_down(&target_down);
         })
         .child(
             canvas(
@@ -458,7 +381,7 @@ pub(crate) fn default_tooltip(c: &Ctx, key: &'static str, props: TooltipProps, c
             .inset_0(),
         )
         .child(child)
-        .when(hovered, |el| {
+        .when(visible, |el| {
             let placed = match bounds {
                 Some(rect) => {
                     let gap = px(6.0);
@@ -495,6 +418,68 @@ pub(crate) fn default_tooltip(c: &Ctx, key: &'static str, props: TooltipProps, c
             )
         })
         .into_any_element()
+}
+
+/// Shared visual card for GPUI native controls that own their hover surface.
+/// Mirrors the `Tooltip` IR: title, optional detail, popup surface/border, and
+/// the same geometry as the generic component.
+pub fn native_tooltip_card(
+    title: impl Into<String>,
+    detail: impl Into<String>,
+    surface: gpui::Rgba,
+    border: gpui::Rgba,
+    text_primary: gpui::Rgba,
+    text_secondary: gpui::Rgba,
+) -> gpui::AnyElement {
+    let title = title.into();
+    let detail = detail.into();
+    let has_detail = !detail.trim().is_empty();
+    let mut card = div()
+        .occlude()
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .px(px(9.0))
+        .py(px(6.0))
+        .rounded(px(6.0))
+        .bg(surface)
+        .border_1()
+        .border_color(border)
+        .shadow_md()
+        .when(has_detail, |el| el.w(px(298.0)))
+        .when(!has_detail, |el| el.max_w(px(298.0)))
+        .child(
+            div()
+                .min_w(px(0.0))
+                .text_size(px(12.0))
+                .line_height(px(16.0))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(text_primary)
+                .child(title),
+        );
+    if has_detail {
+        card = card.child(
+            div()
+                .w_full()
+                .min_w(px(0.0))
+                .text_size(px(11.5))
+                .line_height(px(16.0))
+                .text_color(text_secondary)
+                .child(detail),
+        );
+    }
+    card.into_any_element()
+}
+
+/// `Tooltip`: attaches a hover tooltip (with optional formatted shortcut keys,
+/// `above` / `below` placement, and a directly shown `detail` body) to its
+/// single child. `detail_delay` is the whole-tooltip reveal delay.
+pub fn tooltip(c: &Ctx, key: &'static str, props: TooltipProps, child: El) -> El {
+    crate::kit::active().tooltip(c, key, props, child)
+}
+
+pub(crate) fn default_tooltip(c: &Ctx, key: &'static str, props: TooltipProps, child: El) -> El {
+    standard_tooltip(c, key, props, child)
 }
 
 pub struct BannerProps {

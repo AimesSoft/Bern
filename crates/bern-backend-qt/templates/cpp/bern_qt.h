@@ -2121,6 +2121,11 @@ void DynamicPicker(Parent const& p, Ctx const& c, DynamicPickerProps props);
 void LanguagePicker(Parent const& p, Ctx const& c, char const* id, Str label, bool labelHidden);
 
 void Tooltip(Parent const& p, Ctx const& c, TooltipProps props, Build children);
+/// Shared Qt tooltip popup helpers used by generated `Tooltip()` and native views.
+QObject* CreateBernTooltip(QQuickItem* anchor);
+void ShowBernTooltip(QObject* tip, QQuickItem* anchor, QString const& label, QString const& detail,
+    QString const& keys, char const* placement = nullptr, double delayMs = 500.0);
+void HideBernTooltip(QObject* tip);
 void Banner(Parent const& p, Ctx const& c, BannerProps props, Build actions);
 void Disclosure(Parent const& p, Ctx const& c, DisclosureProps props, Build children);
 void Alert(Parent const& p, Ctx const& c, AlertProps props);

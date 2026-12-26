@@ -135,8 +135,9 @@ pub mod extra {
         parse_time_minutes, reorder_active_drag, reorder_cancel_drag, reorder_finish_drag,
         reorder_start_drag, reorder_update_over, set_disclosure_open, shift_date, split_bounds,
         split_is_dragging, split_ratio_get, split_ratio_set, split_record_bounds,
-        split_set_dragging, tooltip_bounds, tooltip_handle_hover, tooltip_handle_mouse_down,
-        tooltip_is_expanded, tooltip_is_hovered, tooltip_record_bounds, tree_expanded_get,
+        native_tooltip_card, split_set_dragging, standard_tooltip, tooltip_bounds,
+        tooltip_handle_hover, tooltip_handle_mouse_down, tooltip_is_expanded, tooltip_is_hovered,
+        tooltip_record_bounds, tree_expanded_get,
         tree_expanded_set, tree_selection_get, tree_selection_set,
     };
 }

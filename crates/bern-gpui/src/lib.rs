@@ -100,8 +100,9 @@ pub use ctx::{
 pub use extra::{
     AlertActionSpec, AvatarProps, BannerProps, BottomSheetProps, DatePickerProps, NumberInputProps,
     ReorderableProps, SplitPaneProps, TimePickerProps, TooltipProps, TreeViewProps, alert, avatar,
-    badge, banner, bottom_sheet, date_picker, disclosure, empty_state, number_input, refreshable,
-    reorderable, split_pane, time_picker, tooltip, tree_view,
+    badge, banner, bottom_sheet, date_picker, disclosure, empty_state, native_tooltip_card,
+    number_input, refreshable, reorderable, split_pane, standard_tooltip, time_picker, tooltip,
+    tree_view,
 };
 pub use filters::{blur_scope, glow};
 pub use form::{FormProps, SectionProps, form, section};

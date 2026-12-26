@@ -694,6 +694,31 @@ mod tests {
     }
 
     #[test]
+    fn tooltip_runtime_supports_detail_and_window_positioning() {
+        let runtime = |name: &str| {
+            crate::RUNTIME
+                .iter()
+                .find_map(|(file, contents)| (*file == name).then_some(*contents))
+                .unwrap_or_else(|| panic!("missing runtime file {name}"))
+        };
+        let controls = runtime("bern_qt_controls.cpp");
+        assert!(controls.contains("props.detail ? props.detail(c) : QString()"));
+        assert!(controls.contains("ShowBernTooltip(weakTip, weakWrap, text, detail, keys"));
+        assert!(controls.contains("QMetaObject::invokeMethod(tip, \"present\")"));
+        assert!(controls.contains("QMetaObject::invokeMethod(tip, \"hideNow\")"));
+        let qml = crate::QML
+            .iter()
+            .find_map(|(file, contents)| (*file == "Bern/BernToolTip.qml").then_some(*contents))
+            .expect("missing BernToolTip.qml");
+        assert!(qml.contains("Popup {"));
+        assert!(qml.contains("property string detailText"));
+        assert!(qml.contains("property real showDelay"));
+        assert!(qml.contains("function positionAtAnchor()"));
+        assert!(qml.contains("anchorItem.mapToItem(parent, 0, 0)"));
+        assert!(!qml.contains("QtQuick.Controls.ToolTip"));
+    }
+
+    #[test]
     fn designated_initializers_skip_missing_fields() {
         assert_eq!(
             designated(&[
