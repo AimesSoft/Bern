@@ -4605,7 +4605,21 @@ impl Window {
             };
             let mut element = tooltip_request.tooltip.view.clone().into_any_element();
             let mouse_position = tooltip_request.tooltip.mouse_position;
-            let tooltip_size = element.layout_as_root(AvailableSpace::min_size(), self, cx);
+            let first_pass_size = element.layout_as_root(AvailableSpace::min_size(), self, cx);
+            // A max-width clamp can only be applied after the intrinsic width is known. Re-measure
+            // height against that clamped width so wrapped text is included in the tooltip bounds.
+            let tooltip_size = if first_pass_size.width > Pixels::ZERO {
+                element.layout_as_root(
+                    size(
+                        AvailableSpace::Definite(first_pass_size.width),
+                        AvailableSpace::MinContent,
+                    ),
+                    self,
+                    cx,
+                )
+            } else {
+                first_pass_size
+            };
 
             let mut tooltip_bounds =
                 Bounds::new(mouse_position + point(px(1.), px(1.)), tooltip_size);
