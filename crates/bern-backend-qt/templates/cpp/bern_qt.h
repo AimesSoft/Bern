@@ -1256,6 +1256,7 @@ struct ScrollProps {
     Get restoreKey;
     Get scrollTo;
     Get scrollKey;
+    Get clip;
 };
 
 struct FormProps {

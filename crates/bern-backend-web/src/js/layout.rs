@@ -406,6 +406,19 @@ impl Generator<'_> {
         });
         let scroll_to = self.value_prop(element, "scroll_to");
         let scroll_key = self.value_prop(element, "scroll_key");
+        let clip = match element.expr("clip") {
+            Some(expr) => match &expr.kind {
+                ExprKind::Literal {
+                    value: Value::Bool(value),
+                } => Some(if *value {
+                    "true".into()
+                } else {
+                    "false".into()
+                }),
+                _ => Some(format!("() => {}", self.expr(expr))),
+            },
+            None => None,
+        };
         let has_scroll_to = scroll_to.is_some() && scroll_key.is_some();
         let snapping =
             element.keyword("snap").is_some() || position.is_some() || browsing.is_some();
@@ -438,6 +451,7 @@ impl Generator<'_> {
             ("restoreKey", restore_key),
             ("scrollTo", scroll_to),
             ("scrollKey", scroll_key),
+            ("clip", clip),
         ]);
         let first = self.layout_lines(element, &[]);
         self.children_with(

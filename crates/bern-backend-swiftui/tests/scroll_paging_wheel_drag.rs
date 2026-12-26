@@ -505,3 +505,228 @@ fn scroll_paging_algorithm_matches_exact_viewport_item_boundaries() {
         String::from_utf8_lossy(&run.stderr)
     );
 }
+
+#[test]
+fn scroll_view_clip_generation_and_ios16_compat() {
+    let root = workspace();
+    let dir = target_dir().join("bern-test/swiftui-scroll-clip");
+    let _ = std::fs::remove_dir_all(&dir);
+    let protocol = r#"
+#[bern::protocol(namespace = "strip", version = 1)]
+pub mod strip {
+    use bern::prelude::*;
+    #[state]
+    pub struct State {
+        pub count: i64,
+    }
+    #[commands]
+    pub trait Commands {
+        fn ping(&mut self) -> Result<(), CommandError>;
+    }
+}
+"#;
+    let ui = r#"
+use bern::prelude::*;
+
+#[bern::session]
+pub struct ClipDraft {
+    pub clipped: bool,
+}
+
+#[component]
+pub fn app(app: strip::Client, windows: AppWindows, #[session] draft: ClipDraft) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Strip" }, initial: open) {
+                Column(gap: 12) {
+                    // 1. Default horizontal: keeps `.scrollClipDisabled()` and no `.clipped()`.
+                    ScrollView(axis: horizontal) {
+                        Row(gap: 8) { Text(content: tr! { "en" => "DefaultHorizontal" }) }
+                    }
+                    // 2. Explicit `clip: true` horizontal: omits `.scrollClipDisabled()` and emits `.clipped()`.
+                    ScrollView(axis: horizontal, clip: true) {
+                        Row(gap: 8) { Text(content: tr! { "en" => "ClippedHorizontal" }) }
+                    }
+                    // 3. Explicit `clip: false` horizontal: emits `.scrollClipDisabled()`.
+                    ScrollView(axis: horizontal, clip: false) {
+                        Row(gap: 8) { Text(content: tr! { "en" => "UnclippedHorizontal" }) }
+                    }
+                    // 4. Dynamic `clip` horizontal: emits `.bernScrollClip(...)`.
+                    ScrollView(axis: horizontal, clip: draft.clipped) {
+                        Row(gap: 8) { Text(content: tr! { "en" => "DynamicHorizontal" }) }
+                    }
+                    // 5. Explicit `clip: true` vertical: emits `.clipped()`.
+                    ScrollView(clip: true) {
+                        Column(gap: 8) { Text(content: tr! { "en" => "ClippedVertical" }) }
+                    }
+                    // 6. Explicit `clip: false` vertical: emits `.scrollClipDisabled()`.
+                    ScrollView(clip: false) {
+                        Column(gap: 8) { Text(content: tr! { "en" => "UnclippedVertical" }) }
+                    }
+                }
+            }
+        }
+    }
+}
+"#;
+    for (package, source) in [
+        ("strip-protocol", protocol),
+        ("strip-ui", ui),
+        ("strip-core", ""),
+    ] {
+        std::fs::create_dir_all(dir.join(package).join("src")).unwrap();
+        std::fs::write(
+            dir.join(package).join("Cargo.toml"),
+            format!("[package]\nname = \"{package}\"\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join(package).join("src/lib.rs"), source).unwrap();
+    }
+    std::fs::write(
+        dir.join("Bern.toml"),
+        r#"
+[app]
+id = "strip"
+bundle_id = "dev.bern.strip"
+version = "0.1.0"
+name = { "en" = "Strip" }
+
+[languages]
+supported = ["en"]
+default = "en"
+
+[protocol]
+package = "strip-protocol"
+source = "strip-protocol/src/lib.rs"
+
+[engine]
+package = "strip-core"
+type = "strip_core::Engine"
+
+[ui]
+package = "strip-ui"
+sources = ["strip-ui/src/lib.rs"]
+root = "app"
+
+[targets.macos]
+platform = "macos"
+
+[targets.ios]
+platform = "ios"
+"#,
+    )
+    .unwrap();
+    let config = bern_compiler::config::load(&dir.join("Bern.toml")).unwrap();
+    let compiled = bern_compiler::compile(&config).unwrap();
+    let output = target_dir().join("bern-test/swiftui-scroll-clip-out");
+    let _ = std::fs::remove_dir_all(&output);
+
+    for (platform, backend) in [
+        ("macos", &SwiftUiMacos as &dyn Target),
+        ("ios", &SwiftUiIos as &dyn Target),
+    ] {
+        let app = compiled.app.on_platform(platform);
+        let target = config
+            .targets
+            .iter()
+            .find(|t| t.platform == platform)
+            .unwrap()
+            .clone();
+        let problems = backend.check(&app, &target);
+        assert!(problems.is_empty(), "{platform}: {problems:?}");
+        let platform_out = output.join(platform);
+        let context = BuildContext {
+            project_dir: config.dir.clone(),
+            workspace_dir: root.clone(),
+            output_dir: platform_out.clone(),
+            target,
+            protocol_package: config.protocol_package.name.clone(),
+            protocol_path: config.protocol_package.dir.clone(),
+            protocol_module: compiled.protocol_module.clone(),
+            engine_package: config.engine_package.name.clone(),
+            engine_path: config.engine_package.dir.clone(),
+            engine_type: config.engine_type.clone(),
+            modules: Vec::new(),
+            framework: Framework::Path(root.join("crates")),
+            release: false,
+        };
+        let files = backend.generate(&app, &context).unwrap();
+        for file in &files {
+            let path = platform_out.join(&file.path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, &file.contents).unwrap();
+        }
+        for file in files.iter().filter(|f| {
+            f.path
+                .file_name()
+                .is_some_and(|n| n == "BernGenerated.swift")
+        }) {
+            let swift = std::str::from_utf8(&file.contents).unwrap();
+            let is_ios16 = platform == "ios" && file.path.starts_with("Sources/");
+            // ClippedHorizontal & ClippedVertical emit `.clipped()` and never `.scrollClipDisabled()`.
+            assert_eq!(
+                swift.matches(".clipped()").count(),
+                2,
+                "{platform}:\n{swift}"
+            );
+            assert!(
+                swift.contains(".bernScrollClip(session_ClipDraft.clipped)"),
+                "{platform}:\n{swift}"
+            );
+            if is_ios16 {
+                // iOS 16 rewrite strips bare `.scrollClipDisabled()`.
+                assert!(
+                    !swift.contains(".scrollClipDisabled()"),
+                    "iOS 16 must strip bare .scrollClipDisabled():\n{swift}"
+                );
+            } else {
+                // DefaultHorizontal, UnclippedHorizontal, UnclippedVertical -> 3 calls.
+                assert_eq!(
+                    swift.matches(".scrollClipDisabled()").count(),
+                    3,
+                    "{platform}:\n{swift}"
+                );
+            }
+        }
+    }
+
+    // Type-check iOS 16 and iOS 17+ front ends via simulator SDK when installed.
+    support::check_ios(&root, &output.join("ios"));
+
+    // Type-check macOS generated Swift with Swift 6 strict concurrency.
+    #[cfg(target_os = "macos")]
+    {
+        let mac_sources = output.join("macos/Sources");
+        let swift_files: Vec<PathBuf> = std::fs::read_dir(&mac_sources)
+            .unwrap()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().is_some_and(|ext| ext == "swift"))
+            .collect();
+        let header = mac_sources.join("bern.h");
+        let cache = target_dir().join("bern-swift-module-cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        let result = Command::new("xcrun")
+            .args([
+                "swiftc",
+                "-swift-version",
+                "6",
+                "-parse-as-library",
+                "-wmo",
+                "-emit-sil",
+                "-o",
+                "/dev/null",
+                "-import-objc-header",
+            ])
+            .arg(&header)
+            .arg("-module-cache-path")
+            .arg(&cache)
+            .args(&swift_files)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "macOS Swift 6 check failed:\n{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+}

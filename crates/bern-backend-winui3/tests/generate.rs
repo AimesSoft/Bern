@@ -7089,6 +7089,58 @@ pub fn app(app: inline_app::Client, windows: AppWindows, #[session] draft: JumpD
     }
 }
 
+/// `ScrollView` passes `clip` (literal and dynamic) into `ScrollProps` while omitting it by default.
+#[test]
+fn scroll_view_generates_clip() {
+    let ui = r#"
+use bern::prelude::*;
+use inline_app_protocol::inline_app;
+
+#[bern::session]
+pub struct ClipDraft {
+    pub clipped: bool,
+}
+
+#[component]
+pub fn app(app: inline_app::Client, windows: AppWindows, #[session] draft: ClipDraft) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Clip" }, initial: open) {
+                Column {
+                    ScrollView(axis: horizontal) {
+                        Row { Text(content: tr! { "en" => "Default" }) }
+                    }
+                    ScrollView(axis: horizontal, clip: true) {
+                        Row { Text(content: tr! { "en" => "Clipped" }) }
+                    }
+                    ScrollView(axis: horizontal, clip: draft.clipped) {
+                        Row { Text(content: tr! { "en" => "Dynamic" }) }
+                    }
+                }
+            }
+        }
+    }
+}
+"#;
+    let (problems, files) = generate_inline("scroll-clip", ui, "", &[]);
+    assert!(problems.is_empty(), "{problems:?}");
+    let generated = generated_text(&files, "app/app_ui.inl");
+    for expected in [
+        r#"B::ScrollView(p, c, {.axis = "horizontal", .nudgeMotion = &M_jelly},"#,
+        r#"B::ScrollView(p, c, {.axis = "horizontal", .nudgeMotion = &M_jelly, .clip = [](Ctx const& c) { return Value::Bool(true); }},"#,
+        r#"B::ScrollView(p, c, {.axis = "horizontal", .nudgeMotion = &M_jelly, .clip = [](Ctx const& c) { return c.Session(0, 0); }},"#,
+    ] {
+        assert!(
+            generated.contains(expected),
+            "WinUI 3 generated UI lacks `{expected}`:\n{generated}"
+        );
+    }
+    let features = include_str!("../templates/cpp/bern_ui_features.inl");
+    for part in ["Get clip;", "if (props.clip)", "clipGeom.Rect("] {
+        assert!(features.contains(part), "WinUI 3 template lacks `{part}`");
+    }
+}
+
 #[test]
 fn text_streaming_generates_binding_and_keeps_plain_text_unchanged() {
     let ui = r#"

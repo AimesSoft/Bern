@@ -1511,6 +1511,10 @@ button:disabled {
   overflow-x: hidden;
 }
 
+.bern-scroll-clipped {
+  overflow-clip-margin: 0;
+}
+
 /* Vertical scroll areas keep the scroll bar's room whether it shows or not,
    so content does not move when it becomes long enough to scroll. Overlay
    scroll bars take no room either way. */

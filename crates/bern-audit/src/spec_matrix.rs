@@ -640,6 +640,7 @@ pub const BUILTIN_PROPS_FIELDS: &[(&str, &[&str])] = &[
             "restore_key",
             "scroll_to",
             "scroll_key",
+            "clip",
         ],
     ),
     (

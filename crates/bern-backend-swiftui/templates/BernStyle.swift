@@ -4669,6 +4669,23 @@ extension View {
         modifier(BernScrollDrag(enabled: enabled, axis: axis))
     }
 
+    /// Controls whether a scroll view clips overflowing content to its bounds.
+    @ViewBuilder func bernScrollClip(_ clipped: Bool) -> some View {
+        if #available(macOS 14.0, iOS 17.0, tvOS 17.0, watchOS 10.0, *) {
+            if clipped {
+                self.scrollClipDisabled(false).clipped()
+            } else {
+                self.scrollClipDisabled(true)
+            }
+        } else {
+            if clipped {
+                self.clipped()
+            } else {
+                self
+            }
+        }
+    }
+
     /// Where the pointer is over this window, for the views in it that glow.
     func bernGlowRoot() -> some View {
         modifier(BernGlowRoot())

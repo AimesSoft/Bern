@@ -154,6 +154,8 @@ struct ScrollProps {
     Get scrollTo;
     /// `scroll_key`: trigger token whose changes after mount scroll to `scroll_to`.
     Get scrollKey;
+    /// `clip`: explicitly clip overflowing content to the scroll view's bounds.
+    Get clip;
 };
 
 struct ScrollSpan {
@@ -1661,6 +1663,34 @@ inline void ScrollView(Parent const& p, Ctx const& ctx, ScrollProps props, Build
     inner.scroll = scroll;
     children(Parent::Of(panel), inner);
     p.Add(scroller);
+    if (props.clip) {
+        media::RectangleGeometry clipGeom;
+        auto clipActive = std::make_shared<bool>(false);
+        auto lastW = std::make_shared<float>(-1.0f);
+        auto lastH = std::make_shared<float>(-1.0f);
+        auto weakClip = winrt::make_weak(scroller);
+        auto syncClip = [weakClip, clipGeom, clipActive, lastW, lastH]() {
+            auto viewer = weakClip.get();
+            if (!viewer) return;
+            if (!*clipActive) {
+                if (viewer.Clip()) viewer.Clip(nullptr);
+                return;
+            }
+            float w = static_cast<float>(viewer.ActualWidth());
+            float h = static_cast<float>(viewer.ActualHeight());
+            if (!(w > 0.0f && h > 0.0f)) return;
+            if (std::abs(w - *lastW) <= 0.5f && std::abs(h - *lastH) <= 0.5f && viewer.Clip()) return;
+            *lastW = w;
+            *lastH = h;
+            clipGeom.Rect({0.0f, 0.0f, w, h});
+            if (!viewer.Clip()) viewer.Clip(clipGeom);
+        };
+        scroller.SizeChanged([syncClip](auto const&, auto const&) { syncClip(); });
+        Reactive::Run([ctx, readClip = props.clip, clipActive, syncClip] {
+            *clipActive = R::Truthy(readClip(ctx));
+            syncClip();
+        });
+    }
     bool hasInitialSavedRestore = false;
     std::function<void()> cancelRestorePending;
     if (props.restoreKey) {

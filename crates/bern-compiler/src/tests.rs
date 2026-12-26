@@ -7204,6 +7204,86 @@ fn scroll_view_scroll_to_and_scroll_key_property() {
 }
 
 #[test]
+fn scroll_view_clip_property() {
+    let source = |body: &str| {
+        format!(
+            r#"
+        use bern::prelude::*;
+        use demo_protocol::demo;
+
+        #[bern::session]
+        pub struct ClipDraft {{
+            pub clipped: bool,
+            pub count: i64,
+        }}
+
+        #[component]
+        pub fn app(app: demo::Client, windows: AppWindows, #[session] draft: ClipDraft) -> impl View {{
+            ui! {{
+                WindowSet(handle: AppWindows, primary: main) {{
+                    Window(id: main, title: tr! {{ "en" => "Clip", "ja" => "Clip" }}, initial: open) {{
+                        Column {{
+                            {body}
+                        }}
+                    }}
+                }}
+            }}
+        }}
+        "#
+        )
+    };
+
+    let compiled = compile_ui(&source(
+        r#"
+            ScrollView(axis: horizontal) { Spacer }
+            ScrollView(axis: horizontal, clip: true) { Spacer }
+            ScrollView(axis: horizontal, clip: false) { Spacer }
+            ScrollView(axis: horizontal, clip: draft.clipped) { Spacer }
+            ScrollView(clip: true) { Spacer }
+        "#,
+    ))
+    .expect("valid ScrollView clip properties");
+
+    let mut clips = Vec::new();
+    compiled.app.walk(&mut |node, _| {
+        if let ir::Node::Element(el) = node
+            && el.kind == "ScrollView"
+        {
+            clips.push(el.expr("clip").cloned());
+        }
+    });
+    assert_eq!(clips.len(), 5);
+    assert!(clips[0].is_none());
+    assert!(matches!(
+        &clips[1],
+        Some(expr) if expr.ty == Type::Bool && matches!(expr.kind, ir::ExprKind::Literal { value: Value::Bool(true) })
+    ));
+    assert!(matches!(
+        &clips[2],
+        Some(expr) if expr.ty == Type::Bool && matches!(expr.kind, ir::ExprKind::Literal { value: Value::Bool(false) })
+    ));
+    assert!(matches!(&clips[3], Some(expr) if expr.ty == Type::Bool));
+    assert!(matches!(
+        &clips[4],
+        Some(expr) if expr.ty == Type::Bool && matches!(expr.kind, ir::ExprKind::Literal { value: Value::Bool(true) })
+    ));
+
+    for bad in [
+        r#"ScrollView(clip: "yes") { Spacer }"#,
+        r#"ScrollView(clip: draft.count) { Spacer }"#,
+    ] {
+        let message = compile_ui(&source(bad))
+            .err()
+            .expect("expected compile error for non-bool clip")
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(message.contains("must be bool"), "{bad}: {message}");
+    }
+}
+
+#[test]
 fn borderless_floating_attached_windows_hovered_and_text_effect() {
     let valid = compile_ui(
         r#"

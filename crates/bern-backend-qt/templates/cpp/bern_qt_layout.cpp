@@ -2074,6 +2074,15 @@ Flickable {
 
     QQuickItem* flick = qobject_cast<QQuickItem*>(sv->property("flickable").value<QObject*>());
     if (!flick) flick = sv;
+    if (props.clip) {
+        QPointer<QQuickItem> weakSvClip(sv);
+        QPointer<QQuickItem> weakFlickClip(flick);
+        Reactive::Run([weakSvClip, weakFlickClip, c, readClip = props.clip] {
+            bool clipped = R::Truthy(readClip(c));
+            if (weakSvClip) weakSvClip->setClip(clipped);
+            if (weakFlickClip) weakFlickClip->setClip(clipped);
+        });
+    }
     QQuickItem* contentHost = qobject_cast<QQuickItem*>(sv->property("contentHost").value<QObject*>());
     if (!contentHost) contentHost = qobject_cast<QQuickItem*>(flick->property("contentItem").value<QObject*>());
     auto* inner = new BernBoxItem(horizontal ? BoxMode::Row : BoxMode::Column, contentHost ? contentHost : flick);
