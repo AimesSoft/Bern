@@ -378,24 +378,40 @@ pub fn standard_tooltip(c: &Ctx, key: &'static str, props: TooltipProps, child: 
     let bubble_c = c.clone();
     let text = props.content;
     let keys = formatted_keys;
+    let detail = detail;
+    let tooltip_id = gpui::ElementId::Name(format!("{}|tooltip", c.key(key)).into());
+    let build_tooltip = move |_: &mut Window, cx: &mut App| {
+        let text = text.clone();
+        let keys = keys.clone();
+        let detail = detail.clone();
+        let bubble_c = bubble_c.clone();
+        cx.new(move |_| TooltipBubble {
+            c: bubble_c,
+            text,
+            keys,
+            detail,
+        })
+        .into()
+    };
+    // Some interactive children (for example MaterialButton in M3E) install a
+    // `BlockMouseExceptScroll` hitbox. GPUI's hit test stops collecting hover
+    // hitboxes at that control, so a tooltip attached to the ancestor wrapper
+    // would never be considered hovered. Put the native tooltip on a
+    // transparent overlay after the child so its normal hitbox sits above the
+    // blocking control, while clicks and scrolling still reach the child.
+    let overlay = div()
+        .id(tooltip_id)
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .tooltip(build_tooltip)
+        .tooltip_show_delay(std::time::Duration::from_secs_f64(delay_ms / 1000.0));
     let wrapper = div()
         .id(c.element_id(key))
         .relative()
         .child(child)
-        .tooltip(move |_, cx| {
-            let text = text.clone();
-            let keys = keys.clone();
-            let detail = detail.clone();
-            let bubble_c = bubble_c.clone();
-            cx.new(move |_| TooltipBubble {
-                c: bubble_c,
-                text,
-                keys,
-                detail,
-            })
-            .into()
-        })
-        .tooltip_show_delay(std::time::Duration::from_secs_f64(delay_ms / 1000.0));
+        .child(overlay);
     c.grow().apply(wrapper).into_any_element()
 }
 
