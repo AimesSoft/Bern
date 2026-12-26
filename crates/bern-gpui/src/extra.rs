@@ -40,6 +40,8 @@ thread_local! {
     static TOOLTIP_BOUNDS: RefCell<HashMap<String, Bounds<Pixels>>> = RefCell::new(HashMap::new());
     static REORDER_DRAG: RefCell<Option<(String, usize, usize)>> = const { RefCell::new(None) };
     static TOOLTIPS_ENABLED: Cell<bool> = const { Cell::new(true) };
+    #[cfg(all(test, feature = "test-support"))]
+    static TOOLTIP_BUILD_COUNT: Cell<u64> = const { Cell::new(0) };
 }
 
 pub fn disclosure_open(key: &str) -> bool {
@@ -381,6 +383,8 @@ pub fn standard_tooltip(c: &Ctx, key: &'static str, props: TooltipProps, child: 
     let detail = detail;
     let tooltip_id = gpui::ElementId::Name(format!("{}|tooltip", c.key(key)).into());
     let build_tooltip = move |_: &mut Window, cx: &mut App| {
+        #[cfg(all(test, feature = "test-support"))]
+        TOOLTIP_BUILD_COUNT.with(|count| count.set(count.get() + 1));
         let text = text.clone();
         let keys = keys.clone();
         let detail = detail.clone();
@@ -2291,4 +2295,182 @@ pub(crate) fn default_refreshable(
     });
     let ir = ir_refreshable(RefreshableSpec { refreshing });
     GpuiRenderer::new(c).slot_one("body", child).render(&ir)
+}
+
+#[cfg(all(test, feature = "test-support"))]
+mod gpui_tooltip_tests {
+    use super::*;
+    use crate::ctx::Win;
+    use crate::theme;
+    use gpui::{
+        AnyWindowHandle, AppContext, Context, InputEvent, Modifiers, MouseButton, MouseDownEvent,
+        MouseUpEvent, Render, ScrollDelta, ScrollEvent, ScrollHandle, ScrollSource, TestAppContext,
+        TouchPhase, Window, point, px,
+    };
+    use std::cell::Cell;
+    use std::time::Duration;
+
+    struct TooltipHitTestView {
+        win: Rc<Win>,
+        clicks: Rc<Cell<u32>>,
+        scroll: ScrollHandle,
+    }
+
+    impl Render for TooltipHitTestView {
+        fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let viewport = window.viewport_size();
+            self.win.width.set(f32::from(viewport.width));
+            self.win.height.set(f32::from(viewport.height));
+            let c = Ctx::root(
+                theme::of(false, None),
+                (None, None),
+                Rc::clone(&self.win),
+                "tooltip-regression",
+                None,
+            );
+            let clicks = Rc::clone(&self.clicks);
+            let button = div()
+                .id("blocking-child")
+                .flex()
+                .items_center()
+                .justify_center()
+                .w(px(96.0))
+                .h(px(32.0))
+                .block_mouse_except_scroll()
+                .on_click(move |_, _, _| clicks.set(clicks.get() + 1))
+                .child("Button")
+                .into_any_element();
+            let tooltip = standard_tooltip(
+                &c,
+                "regression-tip",
+                TooltipProps {
+                    content: "Tooltip title".to_string(),
+                    keys: Some("cmd+k".to_string()),
+                    placement: None,
+                    detail: Some("Tooltip detail".to_string()),
+                    detail_delay: Some(0.0),
+                },
+                button,
+            );
+            let content = div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .child(div().h(px(8.0)))
+                .child(tooltip)
+                .child(div().h(px(300.0)));
+            div().size_full().child(
+                div()
+                    .id("scroll-region")
+                    .w(px(200.0))
+                    .h(px(120.0))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .child(content),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn overlay_tooltip_survives_blocking_child_and_preserves_click_and_scroll(
+        cx: &mut TestAppContext,
+    ) {
+        set_tooltips_enabled(true);
+        TOOLTIP_BUILD_COUNT.with(|count| count.set(0));
+
+        let win = Win::new(
+            0,
+            1,
+            "tooltip-regression".into(),
+            Vec::new(),
+            (400.0, 400.0),
+            None,
+        );
+        let clicks = Rc::new(Cell::new(0));
+        let scroll = ScrollHandle::new();
+        let window = cx.add_window({
+            let win = Rc::clone(&win);
+            let clicks = Rc::clone(&clicks);
+            let scroll = scroll.clone();
+            move |_, _| TooltipHitTestView {
+                win,
+                clicks,
+                scroll,
+            }
+        });
+        let handle = AnyWindowHandle::from(window);
+
+        for _ in 0..2 {
+            cx.update_window(handle, |_, window, cx| window.draw(cx).clear(cx))
+                .unwrap();
+        }
+
+        let point_on_button = point(px(48.0), px(24.0));
+
+        // The child has a `BlockMouseExceptScroll` hitbox. The tooltip's
+        // overlay hitbox sits after it and must still trigger a native tooltip.
+        cx.update_window(handle, |_, window, cx| {
+            window.simulate_mouse_move(point_on_button, cx);
+        })
+        .unwrap();
+        cx.executor().advance_clock(Duration::from_millis(20));
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+
+        assert!(
+            TOOLTIP_BUILD_COUNT.with(Cell::get) > 0,
+            "native tooltip should be built while hovering over the blocking child"
+        );
+
+        // The transparent overlay must not intercept button clicks.
+        cx.update_window(handle, |_, window, cx| {
+            window.dispatch_event(
+                MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: point_on_button,
+                    modifiers: Modifiers::default(),
+                    click_count: 1,
+                    first_mouse: false,
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.dispatch_event(
+                MouseUpEvent {
+                    button: MouseButton::Left,
+                    position: point_on_button,
+                    modifiers: Modifiers::default(),
+                    click_count: 1,
+                }
+                .to_platform_input(),
+                cx,
+            );
+        })
+        .unwrap();
+        assert_eq!(clicks.get(), 1, "child button click should still fire");
+
+        // Scrolling over the tooltip target must still move the scroll view.
+        cx.update_window(handle, |_, window, cx| {
+            window.dispatch_event(
+                ScrollEvent {
+                    position: point_on_button,
+                    delta: ScrollDelta::Pixels(point(px(0.0), px(-30.0))),
+                    modifiers: Modifiers::default(),
+                    touch_phase: TouchPhase::Moved,
+                    source: ScrollSource::default(),
+                }
+                .to_platform_input(),
+                cx,
+            );
+        })
+        .unwrap();
+        cx.update_window(handle, |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+        assert!(
+            scroll.offset().y < px(0.0),
+            "scroll wheel over the tooltip target should still scroll, got {:?}",
+            scroll.offset()
+        );
+    }
 }
