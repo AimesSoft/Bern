@@ -350,7 +350,7 @@ Button(id: import, label: tr! { "zh-Hans" => "从剪贴板导入", "en" => "Impo
 
 ## 相册
 
-`[app].photos = true` 让引擎用 `bern::platform::save_image(path)` 把一张 PNG 或 JPEG 存到系统保存用户照片的地方，供其他应用选用。iOS 第一次会询问用户，原因按每种支持的语言写好；Android 10 及以上不需要权限。调用会等系统的回答，引擎应在工作线程上调用；`refused` 表示用户没有允许，其他平台回答 `platform_unavailable`。
+`[app].photos = true` 让引擎用 `bern::platform::save_image(path)` 保存图片（PNG 或 JPEG），或用 `bern::platform::save_video(path)` 保存视频（如 MP4 或 MOV）到系统媒体库，供其他应用选用：iOS 存入系统相册（第一次会询问用户，原因按每种支持的语言写好），Android 10 及以上分别存入 `MediaStore` 的“图片”与“影片”目录（不需要额外权限）。调用会等待系统回答，引擎应在工作线程上调用；`refused` 表示用户没有允许，其他平台回答 `platform_unavailable`。
 
 ## 系统字体、外部链接与文件定位
 
