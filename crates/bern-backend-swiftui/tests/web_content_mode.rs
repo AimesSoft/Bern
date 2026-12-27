@@ -228,3 +228,21 @@ fn native_content_mode_is_configured_before_the_web_view_is_created() {
     assert!(page.contains("if !userAgent.isEmpty { view.customUserAgent = userAgent }"));
     assert!(!page.contains("navigator.platform"));
 }
+
+#[test]
+fn embedded_media_playback_is_configured_before_the_web_view_is_created() {
+    let template = include_str!("../templates/BernWebPage.swift");
+    let page = &template[template.find("private struct BernWebPageView").unwrap()..];
+    let autoplay = page
+        .find("configuration.mediaTypesRequiringUserActionForPlayback = []")
+        .unwrap();
+    let ios_block = page.find("#if os(iOS)").unwrap();
+    let inline = page
+        .find("configuration.allowsInlineMediaPlayback = true")
+        .unwrap();
+    let ios_end = page[ios_block..].find("#endif").unwrap() + ios_block;
+    let created = page.find("let view = WKWebView").unwrap();
+    assert!(autoplay < created);
+    assert!(ios_block < inline && inline < ios_end);
+    assert!(inline < created);
+}
