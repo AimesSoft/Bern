@@ -100,6 +100,27 @@ struct Ctx {
     layers: bool,
     /// Directly inside a `Stack`: an unsized `NativeView` fills both axes.
     in_stack: bool,
+    /// Depth inside Swift closures that introduce local bindings (`ForEach`,
+    /// `IfLet`, `Match` with bindings, `Query`, `Table`, `navigationDestination`,
+    /// anchor/repeat triggers). Outlining only runs when this is `0`.
+    local_scope_depth: u32,
+    /// True only at the immediate root of a `View` struct (`component` or
+    /// outlined sub-view) so the root element is not wrapped again.
+    in_outline_root: bool,
+    /// True only at the immediate top sibling slice of an outlined chunk view
+    /// so it does not re-chunk itself.
+    in_chunk_root: bool,
+    /// True directly inside a `Grid(cell_ratio: ...)` `SwiftUI.Group` whose
+    /// `.bernGridCell()` modifier must apply 1-to-1 to each direct cell view.
+    in_fixed_grid_cells: bool,
+}
+
+pub(super) struct OutlineState {
+    pub(super) owner: String,
+    pub(super) header_lines: Vec<String>,
+    pub(super) call_args: String,
+    pub(super) next_id: usize,
+    pub(super) emitted: Vec<String>,
 }
 
 /// The system the Swift is generated for. SwiftUI is shared; windows,
@@ -134,15 +155,188 @@ pub struct Generator<'a> {
     app: &'a Application,
     platform: Platform,
     app_icons: Vec<(String, Vec<bern_target_api::app_icon::Contour>)>,
+    pub(super) outliner: std::cell::RefCell<Option<OutlineState>>,
 }
 
 impl<'a> Generator<'a> {
+    /// Minimum IR node weight for a component to enable automatic SwiftUI
+    /// sub-view outlining. Keeps small components untouched while bounding
+    /// SwiftUI generic `View` value-type sizes well below the 1 MB iOS/iPadOS
+    /// main-thread stack limit.
+    pub(super) const OUTLINE_COMPONENT_THRESHOLD: usize = 32;
+    const OUTLINE_ELEMENT_THRESHOLD: usize = 10;
+    const OUTLINE_CHUNK_MIN_NODES: usize = 4;
+    const OUTLINE_CHUNK_MIN_WEIGHT: usize = 20;
+    const OUTLINE_CHUNK_TARGET_WEIGHT: usize = 14;
+
     pub fn new(app: &'a Application, platform: Platform) -> Self {
         Self {
             app,
             platform,
             app_icons: Vec::new(),
+            outliner: std::cell::RefCell::new(None),
         }
+    }
+
+    pub(super) fn node_weight(node: &Node) -> usize {
+        match node {
+            Node::Component(_) => 1,
+            Node::Element(element) => Self::element_weight(element),
+            Node::If(if_node) => {
+                1 + if_node
+                    .branches
+                    .iter()
+                    .map(|(_, body)| Self::nodes_weight(body))
+                    .sum::<usize>()
+                    + Self::nodes_weight(&if_node.otherwise)
+            }
+            Node::IfLet(if_let) => {
+                1 + Self::nodes_weight(&if_let.then) + Self::nodes_weight(&if_let.otherwise)
+            }
+            Node::Match(match_node) => {
+                1 + match_node
+                    .arms
+                    .iter()
+                    .map(|arm| Self::nodes_weight(&arm.body))
+                    .sum::<usize>()
+            }
+        }
+    }
+
+    fn element_weight(element: &Element) -> usize {
+        1 + Self::nodes_weight(&element.children)
+            + element
+                .skeleton
+                .as_ref()
+                .map(|s| Self::nodes_weight(s))
+                .unwrap_or(0)
+    }
+
+    fn nodes_weight(nodes: &[Node]) -> usize {
+        nodes.iter().map(Self::node_weight).sum()
+    }
+
+    fn node_has_hoisted_chrome(node: &Node) -> bool {
+        match node {
+            Node::Component(_) => false,
+            Node::Element(element) => Self::element_has_hoisted_chrome(element),
+            Node::If(if_node) => {
+                if_node
+                    .branches
+                    .iter()
+                    .any(|(_, body)| body.iter().any(Self::node_has_hoisted_chrome))
+                    || if_node.otherwise.iter().any(Self::node_has_hoisted_chrome)
+            }
+            Node::IfLet(if_let) => {
+                if_let.then.iter().any(Self::node_has_hoisted_chrome)
+                    || if_let.otherwise.iter().any(Self::node_has_hoisted_chrome)
+            }
+            Node::Match(match_node) => match_node
+                .arms
+                .iter()
+                .any(|arm| arm.body.iter().any(Self::node_has_hoisted_chrome)),
+        }
+    }
+
+    fn element_has_hoisted_chrome(element: &Element) -> bool {
+        if matches!(
+            element.kind.as_str(),
+            "Toolbar" | "Inspector" | "Backdrop" | "Rail"
+        ) {
+            return true;
+        }
+        element.children.iter().any(Self::node_has_hoisted_chrome)
+    }
+
+    fn outline_context_allows(&self, ctx: &Ctx) -> bool {
+        self.outliner.borrow().is_some()
+            && ctx.local_scope_depth == 0
+            && !ctx.toolbar
+            && !ctx.layers
+            && ctx.snap_level == 0
+            && !ctx.scroll_items
+            && ctx.accordion_corner.is_none()
+    }
+
+    fn can_outline_element(&self, element: &Element, ctx: &Ctx) -> bool {
+        if ctx.in_outline_root || !self.outline_context_allows(ctx) {
+            return false;
+        }
+        if element.skeleton.is_some() {
+            return false;
+        }
+        if !matches!(
+            element.kind.as_str(),
+            "ScrollView"
+                | "Column"
+                | "Row"
+                | "Stack"
+                | "Grid"
+                | "Flow"
+                | "Menu"
+                | "Section"
+                | "Card"
+                | "Group"
+                | "Modal"
+                | "PopoverButton"
+                | "Form"
+        ) {
+            return false;
+        }
+        Self::element_weight(element) >= Self::OUTLINE_ELEMENT_THRESHOLD
+            && !Self::element_has_hoisted_chrome(element)
+    }
+
+    fn is_chunk_safe_sibling(&self, node: &Node, next: Option<&Node>, ctx: &Ctx) -> bool {
+        if self.is_toolbar_only(node) || Self::node_has_hoisted_chrome(node) || is_side_effect(node)
+        {
+            return false;
+        }
+        if ctx.row && !ctx.flow && ctx.fold_row_spacer && bern_ir::leads_row(node, next) {
+            return false;
+        }
+        if let Node::Element(element) = node {
+            if bern_ir::lowered_list_align(element).is_some() {
+                return false;
+            }
+            if matches!(
+                element.kind.as_str(),
+                "Spacer" | "Divider" | "Inspector" | "Toolbar" | "Backdrop" | "Rail"
+            ) {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn emit_outlined_subview(&self, emit_body: impl FnOnce(&mut Out)) -> String {
+        let (sub_name, header_lines, call_args) = {
+            let mut slot = self.outliner.borrow_mut();
+            let state = slot.as_mut().expect("active outline state");
+            state.next_id += 1;
+            let sub_name = format!("{}__Sub{}", state.owner, state.next_id);
+            (
+                sub_name,
+                state.header_lines.clone(),
+                state.call_args.clone(),
+            )
+        };
+        let mut sub = Out::default();
+        sub.open(format!("private struct {sub_name}: View {{"));
+        for line in &header_lines {
+            sub.line(line);
+        }
+        sub.line("");
+        sub.open("var body: some View {");
+        emit_body(&mut sub);
+        sub.close("}");
+        sub.close("}");
+        sub.line("");
+        let code = sub.finish();
+        if let Some(state) = self.outliner.borrow_mut().as_mut() {
+            state.emitted.push(code);
+        }
+        format!("{sub_name}({call_args})")
     }
 
     /// Outlined `.svg` application icons, emitted into `BernAppIconCatalog`.
@@ -520,11 +714,81 @@ impl<'a> Generator<'a> {
             snap_level: ctx.snap_level - 1,
             ..ctx.clone()
         });
+        let can_chunk = !ctx.in_chunk_root
+            && !ctx.in_fixed_grid_cells
+            && attached_effects.is_empty()
+            && self.outline_context_allows(ctx)
+            && active_nodes.len() >= Self::OUTLINE_CHUNK_MIN_NODES
+            && Self::nodes_weight(active_nodes) >= Self::OUTLINE_CHUNK_MIN_WEIGHT;
         let mut spacer_taken = false;
-        for (index, node) in active_nodes.iter().enumerate() {
+        let mut index = 0usize;
+        while index < active_nodes.len() {
             if std::mem::take(&mut spacer_taken) {
+                index += 1;
                 continue;
             }
+            if can_chunk
+                && self.is_chunk_safe_sibling(
+                    &active_nodes[index],
+                    active_nodes.get(index + 1),
+                    ctx,
+                )
+            {
+                let mut run_end = index + 1;
+                while run_end < active_nodes.len()
+                    && self.is_chunk_safe_sibling(
+                        &active_nodes[run_end],
+                        active_nodes.get(run_end + 1),
+                        ctx,
+                    )
+                {
+                    run_end += 1;
+                }
+                let run = &active_nodes[index..run_end];
+                if run.len() >= Self::OUTLINE_CHUNK_MIN_NODES
+                    && Self::nodes_weight(run) >= Self::OUTLINE_CHUNK_MIN_WEIGHT
+                {
+                    let mut chunk_start = 0usize;
+                    while chunk_start < run.len() {
+                        let mut chunk_end = chunk_start;
+                        let mut weight = 0usize;
+                        while chunk_end < run.len() {
+                            let w = Self::node_weight(&run[chunk_end]);
+                            if chunk_end > chunk_start
+                                && weight + w > Self::OUTLINE_CHUNK_TARGET_WEIGHT
+                            {
+                                break;
+                            }
+                            weight += w;
+                            chunk_end += 1;
+                        }
+                        let chunk = &run[chunk_start..chunk_end];
+                        if chunk.len() >= 2 {
+                            let chunk_ctx = Ctx {
+                                in_outline_root: false,
+                                in_chunk_root: true,
+                                ..ctx.clone()
+                            };
+                            let call = self.emit_outlined_subview(|sub| {
+                                self.nodes(sub, chunk, &chunk_ctx);
+                            });
+                            out.line(call);
+                        } else {
+                            let single_ctx = Ctx {
+                                in_outline_root: false,
+                                in_chunk_root: false,
+                                ..ctx.clone()
+                            };
+                            self.node(out, &chunk[0], &single_ctx);
+                        }
+                        emitted = true;
+                        chunk_start = chunk_end;
+                    }
+                    index = run_end;
+                    continue;
+                }
+            }
+            let node = &active_nodes[index];
             // A list lowered to a lazy column is its rows, built by the
             // lazy stack the column becomes (`bern_ir::lower_lists`).
             if let Node::Element(element) = node
@@ -532,12 +796,14 @@ impl<'a> Generator<'a> {
             {
                 self.nodes(out, &element.children, ctx);
                 emitted = true;
+                index += 1;
                 continue;
             }
             // Toolbars and side panels attach to their container.
             if self.is_toolbar_only(node)
                 || matches!(node, Node::Element(element) if element.kind == "Inspector")
             {
+                index += 1;
                 continue;
             }
             // SwiftUI draws a layer it is taking away behind the others
@@ -550,12 +816,15 @@ impl<'a> Generator<'a> {
                     node,
                     &Ctx {
                         layers: false,
+                        in_outline_root: false,
+                        in_chunk_root: false,
                         ..ctx.clone()
                     },
                 );
                 out.close("}");
                 out.line(format!(".zIndex({index}.0)"));
                 emitted = true;
+                index += 1;
                 continue;
             }
             // The words that lead a row take the spacer's room: the row
@@ -576,6 +845,7 @@ impl<'a> Generator<'a> {
                 }
                 spacer_taken = true;
                 emitted = true;
+                index += 1;
                 continue;
             }
             match (&inner, ctx.snap_level) {
@@ -598,6 +868,7 @@ impl<'a> Generator<'a> {
                 self.emit_modifier_effects(out, &attached_effects);
             }
             emitted = true;
+            index += 1;
         }
         if !emitted {
             out.line("SwiftUI.EmptyView()");
@@ -609,7 +880,11 @@ impl<'a> Generator<'a> {
             && element.kind == "Query"
         {
             self.query_scope(out, element, ctx);
-            self.node_view(out, node, ctx);
+            let query_ctx = Ctx {
+                local_scope_depth: ctx.local_scope_depth + 1,
+                ..ctx.clone()
+            };
+            self.node_view(out, node, &query_ctx);
             out.close("}");
         } else {
             self.node_view(out, node, ctx);
@@ -701,17 +976,24 @@ impl<'a> Generator<'a> {
                 if let Some(step) = stagger {
                     out.open(format!("BernStaggerScope(step: {}) {{", double(step)));
                 }
-                let appearance_ctx;
-                let element_ctx = if let Some(appearance) = element.keyword("appearance") {
-                    appearance_ctx = Ctx {
-                        appearance: Some(appearance.to_owned()),
-                        ..ctx.clone()
-                    };
-                    &appearance_ctx
-                } else {
-                    ctx
+                let element_ctx = Ctx {
+                    appearance: element
+                        .keyword("appearance")
+                        .map(str::to_owned)
+                        .or_else(|| ctx.appearance.clone()),
+                    in_outline_root: false,
+                    in_chunk_root: false,
+                    in_fixed_grid_cells: false,
+                    ..ctx.clone()
                 };
-                self.element(out, element, element_ctx);
+                if self.can_outline_element(element, ctx) {
+                    let call = self.emit_outlined_subview(|sub| {
+                        self.element(sub, element, &element_ctx);
+                    });
+                    out.line(call);
+                } else {
+                    self.element(out, element, &element_ctx);
+                }
                 if element.kind != "Modal" {
                     self.motion_modifiers(out, element);
                 }
@@ -821,11 +1103,22 @@ impl<'a> Generator<'a> {
             member(&node.var),
             self.expr(&node.value)
         ));
-        self.nodes(out, &node.then, ctx);
+        let then_ctx = Ctx {
+            local_scope_depth: ctx.local_scope_depth + 1,
+            in_outline_root: false,
+            in_chunk_root: false,
+            ..ctx.clone()
+        };
+        self.nodes(out, &node.then, &then_ctx);
         if !node.otherwise.is_empty() {
             out.indent -= 1;
             out.open("} else {");
-            self.nodes(out, &node.otherwise, ctx);
+            let else_ctx = Ctx {
+                in_outline_root: false,
+                in_chunk_root: false,
+                ..ctx.clone()
+            };
+            self.nodes(out, &node.otherwise, &else_ctx);
         }
         out.close("}");
     }
@@ -844,7 +1137,13 @@ impl<'a> Generator<'a> {
         out.open(format!("switch {} {{", self.expr(&node.value)));
         for arm in &node.arms {
             out.open(format!("{}:", case_pattern(def, arm)));
-            self.nodes(out, &arm.body, ctx);
+            let arm_ctx = Ctx {
+                local_scope_depth: ctx.local_scope_depth + u32::from(!arm.bindings.is_empty()),
+                in_outline_root: false,
+                in_chunk_root: false,
+                ..ctx.clone()
+            };
+            self.nodes(out, &arm.body, &arm_ctx);
             out.indent -= 1;
         }
         out.close("}");
