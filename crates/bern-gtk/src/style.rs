@@ -528,7 +528,11 @@ pub(crate) fn surface(style: &'static StyleDef, widget: &crate::layout::Layers) 
         widget.set_solid(true);
         let motion = gtk::EventControllerMotion::new();
         let entered = widget.clone();
-        motion.connect_enter(move |_, _, _| entered.add_css_class("bern-hover"));
+        motion.connect_enter(move |_, _, _| {
+            if entered.can_target() {
+                entered.add_css_class("bern-hover");
+            }
+        });
         let left = widget.clone();
         motion.connect_leave(move |_| left.remove_css_class("bern-hover"));
         widget.add_controller(motion);

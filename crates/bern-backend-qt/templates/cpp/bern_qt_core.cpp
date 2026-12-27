@@ -889,14 +889,10 @@ static void ApplyStyleWithDark(QQuickItem* item, Win const* win, bool dark, Styl
         } else {
             item->setProperty("color", bg);
         }
-    } else if (style->hover && style->hover->background) {
+    } else if (style->hover && style->hover->background && !item->property("hasCustomBg").isValid()) {
         QColor clear(Qt::transparent);
         item->setProperty("bernBgColor", clear);
-        if (item->property("hasCustomBg").isValid()) {
-            item->setProperty("bgColor", clear);
-        } else {
-            item->setProperty("color", clear);
-        }
+        item->setProperty("color", clear);
     }
     if (effective.foreground) {
         QColor fg = ColorOf(win, dark, *effective.foreground);

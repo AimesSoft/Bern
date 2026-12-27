@@ -715,7 +715,7 @@ fun BernStack(
     val interaction = remember { BernInteractions() }
     val hovered = interaction.hovered
     val hoverBackground = style?.hover?.background
-    if (hoverBackground != null && enabled) surface = surface.hoverable(interaction)
+    if (hoverBackground != null) surface = surface.hoverable(interaction, enabled = enabled)
     val background = if (hovered && enabled) hoverBackground else style?.base?.background
     background?.let { surface = surface.background(palette.color(it)) }
     style?.base?.border?.let {

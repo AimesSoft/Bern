@@ -176,7 +176,9 @@ pub fn styled(c: &Ctx, element: Div, style: Option<&Style>) -> Div {
             .border(px(width))
             .border_color(color(c, border_color));
     }
-    if let Some(hover_bg) = style.hover_background {
+    if c.enabled()
+        && let Some(hover_bg) = style.hover_background
+    {
         let hover_bg = color(c, hover_bg);
         element = element.hover(move |s| s.bg(hover_bg));
     }
@@ -674,7 +676,8 @@ pub fn stack(c: &Ctx, props: Layers, children: Vec<El>) -> El {
     let element = element.children(layers);
     // GPUI only listens for hover changes and schedules repaints on elements
     // with an id, so a Stack whose style reacts to the pointer gets one.
-    if !props.key.is_empty()
+    if c.enabled()
+        && !props.key.is_empty()
         && props
             .style
             .is_some_and(|style| style.hover_background.is_some())
@@ -1928,6 +1931,83 @@ mod stack_hover_tests {
         assert!(
             renders.get() > before,
             "moving off a hovered Stack must schedule a repaint"
+        );
+    }
+
+    #[gpui::test]
+    fn disabled_stack_does_not_schedule_hover_repaints(cx: &mut gpui::TestAppContext) {
+        use crate::ctx::{Ctx, Win};
+        use gpui::{
+            AppContext as _, Context, IntoElement, ParentElement, Render, Window, div, point, px,
+        };
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        static HOVER: Style = Style {
+            hover_background: Some(Color::Fixed {
+                light: (200, 200, 200),
+                dark: (200, 200, 200),
+            }),
+            ..Style::NONE
+        };
+
+        struct DisabledStackView {
+            renders: Rc<Cell<usize>>,
+        }
+
+        impl Render for DisabledStackView {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                self.renders.set(self.renders.get() + 1);
+                let win = Win::new(0, 0, "main".into(), vec![], (800.0, 600.0), None);
+                let ctx = Ctx::root(
+                    crate::theme::of(true, None),
+                    (None, None),
+                    win,
+                    "main",
+                    None,
+                )
+                .with_enabled(false);
+                div().size_full().child(stack(
+                    &ctx,
+                    Layers {
+                        key: "stack.hover.disabled",
+                        width: Len::Fixed(100.0),
+                        height: Len::Fixed(100.0),
+                        style: Some(&HOVER),
+                        ..Default::default()
+                    },
+                    vec![],
+                ))
+            }
+        }
+
+        let renders = Rc::new(Cell::new(0));
+        let window = cx.add_window({
+            let renders = Rc::clone(&renders);
+            move |_, _| DisabledStackView { renders }
+        });
+        let handle = gpui::AnyWindowHandle::from(window);
+        cx.update_window(handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            window.simulate_mouse_move(point(px(300.0), px(300.0)), cx);
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+
+        let before = renders.get();
+        cx.update_window(handle, |_, window, cx| {
+            window.simulate_mouse_move(point(px(50.0), px(50.0)), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            renders.get(),
+            before,
+            "disabled Stack must not schedule hover repaints"
         );
     }
 }

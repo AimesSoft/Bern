@@ -3870,35 +3870,45 @@ fn stack_content_shadow_stays_in_root_region_and_behind_conditional_children() {
 }
 
 #[test]
-fn stack_hover_overlay_is_tracked_in_root_region() {
+fn stack_hover_replaces_single_background_and_clears_when_disabled() {
     let widgets = include_str!("../templates/cpp/bern_ui_widgets.inl");
     let start = widgets
-        .find("if (style->hover && style->hover->background) {")
+        .find("if (hasHoverBackground) {")
         .expect("Stack hover style branch");
     let end = widgets[start..]
         .find("// Its texts, icons, pictures and shapes cast the shadow")
         .map(|offset| start + offset)
         .expect("end of Stack hover style branch");
     let block = &widgets[start..end];
-    let root_pos = block
-        .find("auto root = RootRegion(layers);")
-        .expect("hover overlay must resolve the layers root region");
-    let entry_pos = block
-        .find("root->items.insert(root->items.begin(), Region::Entry{hover});")
-        .expect("hover overlay must register in the root region");
-    let insert_pos = block
-        .find("layers.Children().InsertAt(0, hover);")
-        .expect("hover overlay must be inserted into the layers children");
     assert!(
-        root_pos < entry_pos && entry_pos < insert_pos,
-        "hover overlay must register in the root region before insertion:\n{block}"
+        block.contains("grid.Background(brushFor(grid, hoverBg));"),
+        "Stack hover must replace the single Grid background:\n{block}"
     );
-    assert_eq!(
-        block
-            .matches("layers.Children().InsertAt(0, hover);")
-            .count(),
-        1,
-        "hover overlay must have exactly one insertion site:\n{block}"
+    assert!(
+        block.contains("grid.Background(brushFor(grid, *baseBg));"),
+        "Stack hover must restore base background when unhovered:\n{block}"
+    );
+    assert!(
+        block.contains("layers.ActualThemeChanged([syncHover]"),
+        "Stack hover must refresh brushes on theme change:\n{block}"
+    );
+    assert!(
+        !block.contains("controls::Border hover;"),
+        "Stack hover must not stack a separate Border over base.background:\n{block}"
+    );
+    let enable_start = widgets[end..]
+        .find("if (auto isEnabled = Enabled(ctx, props.enabled))")
+        .map(|offset| end + offset)
+        .expect("Layers enabled reactive block");
+    let enable_end = widgets[enable_start..]
+        .find("Place(p, holder);")
+        .map(|offset| enable_start + offset)
+        .expect("end of Layers enabled reactive block");
+    let enable_block = &widgets[enable_start..enable_end];
+    assert!(
+        enable_block.contains("if (!enabled && hoverState) hoverState->hover = false;")
+            && enable_block.contains("if (syncHover) syncHover();"),
+        "disabling a Stack must clear and repaint hover state:\n{enable_block}"
     );
 }
 

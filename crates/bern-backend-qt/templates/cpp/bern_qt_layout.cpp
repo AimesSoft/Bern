@@ -1639,19 +1639,19 @@ void Layers(Parent const& p, Ctx const& c, LayersProps props, Build children) {
     if (tracksHover) {
         box->setAcceptHoverEvents(true);
         hoverFilter = new BernInteractionFilter(box);
-        hoverFilter->handler = [hover, weakBox = QPointer<BernBoxItem>(box)](QObject*, QEvent* ev) {
+        hoverFilter->handler = [hover, weakBox = QPointer<BernBoxItem>(box)](QObject* obj, QEvent* ev) {
             bool const isHoverEvent = ev->type() == QEvent::HoverEnter || ev->type() == QEvent::HoverMove || ev->type() == QEvent::HoverLeave;
             if (isHoverEvent && weakBox) {
                 auto* he = static_cast<QHoverEvent*>(ev);
                 bool inside = weakBox->contains(weakBox->mapFromScene(he->scenePosition()));
                 if (ev->type() == QEvent::HoverLeave) {
-                    inside = false;
-                    if (QWindow* win = weakBox->window()) {
-                        QPoint const global = QCursor::pos();
-                        if (QGuiApplication::topLevelAt(global) == win) {
-                            QPointF const scene = win->mapFromGlobal(global);
-                            inside = weakBox->contains(weakBox->mapFromScene(scene));
-                        }
+                    // When the container itself receives HoverLeave (leaving the
+                    // stack, leaving the window, or being covered by an in-window
+                    // popup/overlay), clear hover unconditionally instead of
+                    // probing QCursor::pos(). Only child leaves re-check bounds
+                    // using the event's scene position.
+                    if (obj == weakBox.data()) {
+                        inside = false;
                     }
                 }
                 hover->Set(inside && weakBox->isEnabled());
