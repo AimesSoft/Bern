@@ -14370,6 +14370,10 @@ private final class BernIOSRepeatTouchRecognizer: UIGestureRecognizer, UIGesture
         delegate = self
     }
 
+    override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool {
+        false
+    }
+
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
         host?.handleTouchesBegan(touches, event: event, recognizer: self)
     }
@@ -15108,6 +15112,16 @@ private final class BernIOSTooltipWindowHost: NSObject, UIGestureRecognizerDeleg
         // than `anchor` (e.g. an in-scene floating panel or `.zIndex` overlay).
         if hasHigherZPosition(hitView, over: anchor, in: window) {
             return false
+        }
+
+        // Because `.background` anchors return `nil` from `hitTest` and SwiftUI
+        // flattens container surfaces (such as a toolbar strip's `_UIGraphicsView`)
+        // into sibling views under `_UIHostingView`, a touch on an unoccluded
+        // control's icon or transparent padding lands on a sibling painted *behind*
+        // `anchor`. Since `window.hitTest` walks strictly front-to-back, hitting a
+        // view behind `anchor` proves no foreground sibling occluded it.
+        if let visualOrder = compareVisualOrder(hitView, anchor, in: window), visualOrder < 0 {
+            return true
         }
 
         // A genuine foreground control owning `.background(anchor)` stays bounded
