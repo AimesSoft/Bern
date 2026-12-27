@@ -129,10 +129,14 @@ impl Generator<'_> {
                 string(name),
                 !ctx.toolbar
             ));
-        }
-        self.button_inner(out, element, ctx, anchor);
-        if anchor.is_some() {
+            let inner_ctx = Ctx {
+                local_scope_depth: ctx.local_scope_depth + 1,
+                ..ctx.clone()
+            };
+            self.button_inner(out, element, &inner_ctx, anchor);
             out.close("}");
+        } else {
+            self.button_inner(out, element, ctx, anchor);
         }
     }
 
@@ -154,10 +158,14 @@ impl Generator<'_> {
             out.line(&action);
             out.close("}) { bernRepeatAction in");
             out.indent += 1;
+            let inner_ctx = Ctx {
+                local_scope_depth: ctx.local_scope_depth + 1,
+                ..ctx.clone()
+            };
             self.button_body(
                 out,
                 element,
-                ctx,
+                &inner_ctx,
                 anchor,
                 &action,
                 "bernRepeatAction()",
@@ -1579,7 +1587,13 @@ impl Generator<'_> {
             "BernTreeView(target: {}, label: {label}, entries: ({items}).map {{ BernTreeEntry(item: $0, key: $0.{key_prop}, parent: $0.{parent_prop}) }}, selection: {selection}, externalExpanded: {expanded}, onActivate: {on_activate}, keyToString: {{ String(describing: $0) }}) {{ {var} in",
             self.target(element, ctx)
         ));
-        self.nodes(out, &element.children, ctx);
+        let item_ctx = Ctx {
+            local_scope_depth: ctx.local_scope_depth + 1,
+            in_outline_root: false,
+            in_chunk_root: false,
+            ..ctx.clone()
+        };
+        self.nodes(out, &element.children, &item_ctx);
         out.close("}");
     }
 
@@ -1648,6 +1662,9 @@ impl Generator<'_> {
             &element.children,
             &Ctx {
                 row: true,
+                local_scope_depth: ctx.local_scope_depth + 1,
+                in_outline_root: false,
+                in_chunk_root: false,
                 ..ctx.clone()
             },
         );
