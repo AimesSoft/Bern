@@ -1816,6 +1816,11 @@ mod tests {
             value_key_hash(&Value::Text("item-2".into()))
         );
     }
+}
+
+#[cfg(all(test, feature = "test-support"))]
+mod stack_hover_tests {
+    use super::*;
 
     #[gpui::test]
     fn stack_hover_repaints_immediately_without_any_tooltip(cx: &mut gpui::TestAppContext) {

@@ -458,7 +458,7 @@ fn layers_background_isolation_wrapper_forwarding_and_frame_sink_ffi() {
     }
     for expected in [
         "relayoutMounted",
-        "ApplyShadow(weak, props.style);",
+        "ApplyShadow(weak, props.style, hovered);",
         "weakSv->setImplicitHeight(ih);",
     ] {
         assert!(
