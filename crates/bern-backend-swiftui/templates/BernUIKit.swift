@@ -2437,10 +2437,512 @@ final class BernHingeView: UIView {
     }
 }
 
-/// Answers the system with the orientations the windows allow now.
-final class BernOrientationDelegate: NSObject, UIApplicationDelegate {
+// MARK: - iPadOS native menu bar (UIMenuBuilder)
+
+/// System menu role for a top-level `CommandMenu` in `BernIOSMenuBar`.
+enum BernIOSMenuRole {
+    case app, about, file, edit, view, window, help
+}
+
+/// An item, divider, or nested submenu inside an iPadOS `UIMenuBuilder` menu.
+indirect enum BernIOSMenuEntry {
+    case divider
+    case item(
+        target: String,
+        label: String,
+        enabled: Bool,
+        checked: Bool?,
+        shortcut: KeyboardShortcut?,
+        action: @MainActor () -> Void
+    )
+    case submenu(label: String, items: [BernIOSMenuEntry])
+}
+
+/// A top-level menu declared in `MenuBar` for UIKit's `UIMenuSystem.main`.
+struct BernIOSMenuGroup {
+    let role: BernIOSMenuRole?
+    let label: String?
+    let entries: [BernIOSMenuEntry]
+}
+
+/// Builds the iPadOS system menu bar directly through UIKit's `UIMenuBuilder`
+/// instead of SwiftUI `CommandGroup(replacing:)`, which on UIKit turns any
+/// menu containing a `Divider` into sibling inline menus without replacing
+/// system File/Edit items and causes UIKitCore to reject conflicting shortcut
+/// groups wholesale.
+@MainActor
+final class BernIOSMenuBarRuntime {
+    static let shared = BernIOSMenuBarRuntime()
+
+    private struct CommandEntry {
+        let enabled: Bool
+        let action: @MainActor () -> Void
+    }
+
+    private var buildGroups: (@MainActor () -> [BernIOSMenuGroup])?
+    private var hasSettingsWindow = false
+    private var settingsTitleKey: String?
+    private var settingsWindowID: String?
+    private var actions: [String: CommandEntry] = [:]
+    private var rebuildScheduled = false
+
+    var isInstalled: Bool { buildGroups != nil }
+
+    func install(
+        hasSettingsWindow: Bool,
+        settingsTitleKey: String?,
+        settingsWindowID: String?,
+        buildGroups: @escaping @MainActor () -> [BernIOSMenuGroup]
+    ) {
+        self.hasSettingsWindow = hasSettingsWindow
+        self.settingsTitleKey = settingsTitleKey
+        self.settingsWindowID = settingsWindowID
+        self.buildGroups = buildGroups
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+                self.warmRegisterAndRebuild()
+            }
+        }
+    }
+
+    func scheduleRebuild() {
+        guard buildGroups != nil, !rebuildScheduled else { return }
+        rebuildScheduled = true
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+                self.rebuildScheduled = false
+                UIMenuSystem.main.setNeedsRebuild()
+            }
+        }
+    }
+
+    private func warmRegisterAndRebuild() {
+        guard buildGroups != nil else { return }
+        let groups = collectObservedGroups()
+        registerAllMenuItems(in: groups)
+        UIMenuSystem.main.setNeedsRebuild()
+    }
+
+    private func collectObservedGroups() -> [BernIOSMenuGroup] {
+        guard let buildGroups else { return [] }
+        let read: @MainActor () -> [BernIOSMenuGroup] = {
+            _ = BernLanguage.shared.current
+            _ = BernHost.shared.windowRevision
+            return buildGroups()
+        }
+        if #available(iOS 17.0, *) {
+            return withObservationTracking {
+                read()
+            } onChange: {
+                Task { @MainActor in
+                    BernIOSMenuBarRuntime.shared.scheduleRebuild()
+                }
+            }
+        } else {
+            return read()
+        }
+    }
+
+    private func registerAllMenuItems(in groups: [BernIOSMenuGroup]) {
+        for group in groups {
+            registerEntries(group.entries)
+        }
+    }
+
+    private func registerEntries(_ entries: [BernIOSMenuEntry]) {
+        for entry in entries {
+            switch entry {
+            case .divider:
+                break
+            case let .item(target, label, enabled, _, shortcut, action):
+                _ = BernMenuItems.register(target, label: label, enabled: enabled, shortcut: shortcut, activate: action)
+            case let .submenu(_, items):
+                registerEntries(items)
+            }
+        }
+    }
+
+    private static func shortcutKey(input: String, modifiers: UIKeyModifierFlags) -> String {
+        "\(modifiers.rawValue):\(input.lowercased())"
+    }
+
+    private func collectShortcuts(in entries: [BernIOSMenuEntry], into out: inout Set<String>) {
+        for entry in entries {
+            switch entry {
+            case .divider:
+                break
+            case let .item(_, _, _, _, shortcut, _):
+                if let shortcut, let (input, modifiers) = BernShortcuts.uiKeyCommand(shortcut) {
+                    out.insert(Self.shortcutKey(input: input, modifiers: modifiers))
+                }
+            case let .submenu(_, items):
+                collectShortcuts(in: items, into: &out)
+            }
+        }
+    }
+
+    private func filterConflictingElements(
+        _ elements: [UIMenuElement],
+        conflicting: Set<String>
+    ) -> [UIMenuElement] {
+        var result: [UIMenuElement] = []
+        result.reserveCapacity(elements.count)
+        for element in elements {
+            if let keyCmd = element as? UIKeyCommand, let input = keyCmd.input {
+                let key = Self.shortcutKey(input: input, modifiers: keyCmd.modifierFlags)
+                if conflicting.contains(key) {
+                    continue
+                }
+            }
+            if let submenu = element as? UIMenu {
+                let filtered = filterConflictingElements(submenu.children, conflicting: conflicting)
+                if filtered.isEmpty && submenu.options.contains(.displayInline) {
+                    continue
+                }
+                result.append(submenu.replacingChildren(filtered))
+            } else {
+                result.append(element)
+            }
+        }
+        return result
+    }
+
+    private func stripConflicts(in menuID: UIMenu.Identifier, builder: any UIMenuBuilder, conflicting: Set<String>) {
+        guard !conflicting.isEmpty, builder.menu(for: menuID) != nil else { return }
+        builder.replaceChildren(ofMenu: menuID) { children in
+            self.filterConflictingElements(children, conflicting: conflicting)
+        }
+    }
+
+    private func buildElements(
+        from entries: [BernIOSMenuEntry],
+        usedShortcuts: inout Set<String>,
+        nextCommandIndex: inout Int
+    ) -> [UIMenuElement] {
+        var sections: [[UIMenuElement]] = [[]]
+        for entry in entries {
+            switch entry {
+            case .divider:
+                if !(sections.last?.isEmpty ?? true) {
+                    sections.append([])
+                }
+            case let .item(target, label, enabled, checked, shortcut, action):
+                _ = BernMenuItems.register(target, label: label, enabled: enabled, shortcut: shortcut, activate: action)
+                let attributes: UIMenuElement.Attributes = enabled ? [] : .disabled
+                let state: UIMenuElement.State = checked == true ? .on : .off
+                var addedKeyCommand = false
+                if let shortcut, let (input, modifiers) = BernShortcuts.uiKeyCommand(shortcut) {
+                    let dedupKey = Self.shortcutKey(input: input, modifiers: modifiers)
+                    if !usedShortcuts.contains(dedupKey) {
+                        usedShortcuts.insert(dedupKey)
+                        let commandID = "bern.cmd.\(nextCommandIndex)"
+                        nextCommandIndex += 1
+                        actions[commandID] = CommandEntry(enabled: enabled, action: action)
+                        let cmd = UIKeyCommand(
+                            title: label,
+                            image: nil,
+                            action: #selector(BernOrientationDelegate.bernInvokeMenuCommand(_:)),
+                            input: input,
+                            modifierFlags: modifiers,
+                            propertyList: commandID,
+                            alternates: [],
+                            discoverabilityTitle: nil,
+                            attributes: attributes,
+                            state: state
+                        )
+                        sections[sections.count - 1].append(cmd)
+                        addedKeyCommand = true
+                    }
+                }
+                if !addedKeyCommand {
+                    let act = UIAction(title: label, attributes: attributes, state: state) { _ in
+                        MainActor.assumeIsolated { action() }
+                    }
+                    sections[sections.count - 1].append(act)
+                }
+            case let .submenu(label, items):
+                let children = buildElements(
+                    from: items,
+                    usedShortcuts: &usedShortcuts,
+                    nextCommandIndex: &nextCommandIndex
+                )
+                let menu = UIMenu(title: label, image: nil, identifier: nil, options: [], children: children)
+                sections[sections.count - 1].append(menu)
+            }
+        }
+        let nonEmpty = sections.filter { !$0.isEmpty }
+        if nonEmpty.isEmpty { return [] }
+        if nonEmpty.count == 1 { return nonEmpty[0] }
+        return nonEmpty.map { section in
+            UIMenu(title: "", image: nil, identifier: nil, options: .displayInline, children: section)
+        }
+    }
+
+    private func inlineGroup(_ elements: [UIMenuElement], identifier: String) -> UIMenu {
+        UIMenu(
+            title: "",
+            image: nil,
+            identifier: UIMenu.Identifier(identifier),
+            options: .displayInline,
+            children: elements
+        )
+    }
+
+    private func nextSystemAnchor(after index: Int, in groups: [BernIOSMenuGroup]) -> UIMenu.Identifier? {
+        guard index + 1 < groups.count else { return nil }
+        for candidate in groups[(index + 1)...] {
+            switch candidate.role {
+            case .file: return .file
+            case .edit: return .edit
+            case .view: return .view
+            case .window: return .window
+            case .help: return .help
+            case .app, .about, nil: continue
+            }
+        }
+        return nil
+    }
+
+    func buildMenu(with builder: any UIMenuBuilder) {
+        guard builder.system === UIMenuSystem.main, buildGroups != nil else { return }
+        let groups = collectObservedGroups()
+        actions.removeAll(keepingCapacity: true)
+
+        var usedShortcuts = Set<String>()
+        var nextCommandIndex = 0
+
+        // Bern's `MenuBar` has no Format role; UIKit's default Format menu
+        // reserves `Cmd+T/B/I/U`, which collides with app commands.
+        builder.remove(menu: .format)
+
+        var appShortcuts = Set<String>()
+        var declaredRoles = Set<BernIOSMenuRole>()
+        for group in groups {
+            if let role = group.role {
+                declaredRoles.insert(role)
+            }
+            collectShortcuts(in: group.entries, into: &appShortcuts)
+        }
+        if hasSettingsWindow {
+            appShortcuts.insert(Self.shortcutKey(input: ",", modifiers: [.command]))
+        }
+
+        // Phase 1: clear every system menu that this `MenuBar` replaces before
+        // inserting any app items or custom menus, so declaration order (e.g.
+        // a custom menu binding `Cmd+A` declared before `role: edit`) can never
+        // collide with still-present UIKit default commands.
+        if declaredRoles.contains(.about), builder.menu(for: .about) != nil {
+            builder.replaceChildren(ofMenu: .about) { _ in [] }
+        }
+        if (hasSettingsWindow || declaredRoles.contains(.app)), builder.menu(for: .preferences) != nil {
+            builder.replaceChildren(ofMenu: .preferences) { _ in [] }
+        }
+        if declaredRoles.contains(.file), builder.menu(for: .file) != nil {
+            builder.replaceChildren(ofMenu: .file) { _ in [] }
+        }
+        if declaredRoles.contains(.edit), builder.menu(for: .edit) != nil {
+            builder.replaceChildren(ofMenu: .edit) { _ in [] }
+        }
+        if declaredRoles.contains(.help), builder.menu(for: .help) != nil {
+            builder.replaceChildren(ofMenu: .help) { _ in [] }
+        }
+
+        // Strip any colliding system shortcuts from system menus that are not
+        // fully replaced so UIKitCore never drops app menu groups on conflict.
+        stripConflicts(in: .application, builder: builder, conflicting: appShortcuts)
+        if !declaredRoles.contains(.file) {
+            stripConflicts(in: .file, builder: builder, conflicting: appShortcuts)
+        }
+        if !declaredRoles.contains(.edit) {
+            stripConflicts(in: .edit, builder: builder, conflicting: appShortcuts)
+        }
+        stripConflicts(in: .view, builder: builder, conflicting: appShortcuts)
+        stripConflicts(in: .window, builder: builder, conflicting: appShortcuts)
+        if !declaredRoles.contains(.help) {
+            stripConflicts(in: .help, builder: builder, conflicting: appShortcuts)
+        }
+
+        // Install the Settings window's `⌘,` item in `.preferences` when the
+        // app declares a `role: settings` window alongside a `MenuBar`.
+        if hasSettingsWindow, let titleKey = settingsTitleKey, let windowID = settingsWindowID {
+            let commandID = "bern.cmd.settings"
+            usedShortcuts.insert(Self.shortcutKey(input: ",", modifiers: [.command]))
+            actions[commandID] = CommandEntry(enabled: true) {
+                BernHost.shared.open(windowID)
+            }
+            let settingsCmd = UIKeyCommand(
+                title: BernText.string(titleKey) + "…",
+                image: nil,
+                action: #selector(BernOrientationDelegate.bernInvokeMenuCommand(_:)),
+                input: ",",
+                modifierFlags: [.command],
+                propertyList: commandID
+            )
+            if builder.menu(for: .preferences) != nil {
+                builder.replaceChildren(ofMenu: .preferences) { _ in [settingsCmd] }
+            } else if builder.menu(for: .application) != nil {
+                builder.insertChild(
+                    inlineGroup([settingsCmd], identifier: "bern.ios.settings"),
+                    atStartOfMenu: .application
+                )
+            }
+        }
+
+        for (index, group) in groups.enumerated() {
+            let elements = buildElements(
+                from: group.entries,
+                usedShortcuts: &usedShortcuts,
+                nextCommandIndex: &nextCommandIndex
+            )
+            switch group.role {
+            case .about:
+                if builder.menu(for: .about) != nil {
+                    builder.replaceChildren(ofMenu: .about) { _ in elements }
+                } else if !elements.isEmpty, builder.menu(for: .application) != nil {
+                    builder.insertChild(
+                        inlineGroup(elements, identifier: "bern.ios.about.\(index)"),
+                        atStartOfMenu: .application
+                    )
+                }
+            case .app:
+                if hasSettingsWindow {
+                    if !elements.isEmpty {
+                        let inline = inlineGroup(elements, identifier: "bern.ios.app.\(index)")
+                        if builder.menu(for: .preferences) != nil {
+                            builder.insertSibling(inline, afterMenu: .preferences)
+                        } else if builder.menu(for: .application) != nil {
+                            builder.insertChild(inline, atStartOfMenu: .application)
+                        }
+                    }
+                } else if builder.menu(for: .preferences) != nil {
+                    builder.replaceChildren(ofMenu: .preferences) { _ in elements }
+                } else if !elements.isEmpty, builder.menu(for: .application) != nil {
+                    builder.insertChild(
+                        inlineGroup(elements, identifier: "bern.ios.app.\(index)"),
+                        atStartOfMenu: .application
+                    )
+                }
+            case .file:
+                if builder.menu(for: .file) != nil {
+                    builder.replaceChildren(ofMenu: .file) { _ in elements }
+                } else if !elements.isEmpty {
+                    let menu = UIMenu(title: "File", image: nil, identifier: .file, options: [], children: elements)
+                    if builder.menu(for: .application) != nil {
+                        builder.insertSibling(menu, afterMenu: .application)
+                    } else {
+                        builder.insertChild(menu, atStartOfMenu: .root)
+                    }
+                }
+            case .edit:
+                if builder.menu(for: .edit) != nil {
+                    builder.replaceChildren(ofMenu: .edit) { _ in elements }
+                } else if !elements.isEmpty {
+                    let menu = UIMenu(title: "Edit", image: nil, identifier: .edit, options: [], children: elements)
+                    if builder.menu(for: .file) != nil {
+                        builder.insertSibling(menu, afterMenu: .file)
+                    } else if builder.menu(for: .application) != nil {
+                        builder.insertSibling(menu, afterMenu: .application)
+                    } else {
+                        builder.insertChild(menu, atEndOfMenu: .root)
+                    }
+                }
+            case .view:
+                guard !elements.isEmpty else { continue }
+                let inline = inlineGroup(elements, identifier: "bern.ios.view.\(index)")
+                if builder.menu(for: .toolbar) != nil {
+                    builder.insertSibling(inline, beforeMenu: .toolbar)
+                } else if builder.menu(for: .view) != nil {
+                    builder.insertChild(inline, atStartOfMenu: .view)
+                } else {
+                    let menu = UIMenu(title: "View", image: nil, identifier: .view, options: [], children: elements)
+                    if builder.menu(for: .window) != nil {
+                        builder.insertSibling(menu, beforeMenu: .window)
+                    } else {
+                        builder.insertChild(menu, atEndOfMenu: .root)
+                    }
+                }
+            case .window:
+                guard !elements.isEmpty else { continue }
+                let inline = inlineGroup(elements, identifier: "bern.ios.window.\(index)")
+                if builder.menu(for: .window) != nil {
+                    builder.insertChild(inline, atEndOfMenu: .window)
+                } else {
+                    let menu = UIMenu(title: "Window", image: nil, identifier: .window, options: [], children: elements)
+                    builder.insertChild(menu, atEndOfMenu: .root)
+                }
+            case .help:
+                if builder.menu(for: .help) != nil {
+                    builder.replaceChildren(ofMenu: .help) { _ in elements }
+                } else if !elements.isEmpty {
+                    let menu = UIMenu(title: "Help", image: nil, identifier: .help, options: [], children: elements)
+                    builder.insertChild(menu, atEndOfMenu: .root)
+                }
+            case nil:
+                let title = group.label ?? ""
+                let menu = UIMenu(
+                    title: title,
+                    image: nil,
+                    identifier: UIMenu.Identifier("bern.ios.menu.\(index)"),
+                    options: [],
+                    children: elements
+                )
+                if let anchor = nextSystemAnchor(after: index, in: groups), builder.menu(for: anchor) != nil {
+                    builder.insertSibling(menu, beforeMenu: anchor)
+                } else if builder.menu(for: .help) != nil {
+                    builder.insertSibling(menu, beforeMenu: .help)
+                } else {
+                    builder.insertChild(menu, atEndOfMenu: .root)
+                }
+            }
+        }
+    }
+
+    func canPerform(commandID: String) -> Bool {
+        actions[commandID]?.enabled ?? false
+    }
+
+    func validate(_ command: UICommand) {
+        guard let id = command.propertyList as? String, let entry = actions[id] else { return }
+        command.attributes = entry.enabled ? [] : .disabled
+    }
+
+    func invoke(_ command: UICommand) {
+        guard let id = command.propertyList as? String, let entry = actions[id], entry.enabled else { return }
+        entry.action()
+    }
+}
+
+/// Answers the system with the orientations the windows allow now and builds
+/// the native iPadOS system menu bar via `UIMenuBuilder`.
+final class BernOrientationDelegate: UIResponder, UIApplicationDelegate {
     func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
         MainActor.assumeIsolated { BernOrientation.mask(for: window) }
+    }
+
+    override func buildMenu(with builder: any UIMenuBuilder) {
+        super.buildMenu(with: builder)
+        BernIOSMenuBarRuntime.shared.buildMenu(with: builder)
+    }
+
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if action == #selector(bernInvokeMenuCommand(_:)) {
+            if let command = sender as? UICommand, let id = command.propertyList as? String {
+                return BernIOSMenuBarRuntime.shared.canPerform(commandID: id)
+            }
+            return BernIOSMenuBarRuntime.shared.isInstalled
+        }
+        return super.canPerformAction(action, withSender: sender)
+    }
+
+    override func validate(_ command: UICommand) {
+        super.validate(command)
+        if command.action == #selector(bernInvokeMenuCommand(_:)) {
+            BernIOSMenuBarRuntime.shared.validate(command)
+        }
+    }
+
+    @objc func bernInvokeMenuCommand(_ sender: UICommand) {
+        BernIOSMenuBarRuntime.shared.invoke(sender)
     }
 }
 #endif

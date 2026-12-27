@@ -110,6 +110,37 @@ enum BernShortcuts {
     }
     #endif
 
+    #if os(iOS)
+    /// Converts a SwiftUI `KeyboardShortcut` into UIKit `UIKeyCommand` input
+    /// and modifier flags for native `UIMenuBuilder` menu items.
+    /// Uses `==` lookup rather than `switch` so the `swiftui-16` frontend
+    /// (where `KeyEquivalent: Equatable` is iOS 17+) compiles cleanly.
+    static func uiKeyCommand(_ shortcut: KeyboardShortcut) -> (input: String, modifiers: UIKeyModifierFlags)? {
+        let keys: [(KeyEquivalent, String)] = [
+            (.space, " "), (.escape, UIKeyCommand.inputEscape), (.return, "\r"),
+            (.tab, "\t"), (.delete, "\u{8}"),
+            (.upArrow, UIKeyCommand.inputUpArrow), (.downArrow, UIKeyCommand.inputDownArrow),
+            (.leftArrow, UIKeyCommand.inputLeftArrow), (.rightArrow, UIKeyCommand.inputRightArrow),
+            (.home, UIKeyCommand.inputHome), (.end, UIKeyCommand.inputEnd),
+            (.pageUp, UIKeyCommand.inputPageUp), (.pageDown, UIKeyCommand.inputPageDown),
+        ]
+        let input: String
+        if let mapped = keys.first(where: { $0.0 == shortcut.key })?.1 {
+            input = mapped
+        } else {
+            let ch = String(shortcut.key.character)
+            guard !ch.isEmpty else { return nil }
+            input = ch
+        }
+        var flags: UIKeyModifierFlags = []
+        if shortcut.modifiers.contains(.command) { flags.insert(.command) }
+        if shortcut.modifiers.contains(.control) { flags.insert(.control) }
+        if shortcut.modifiers.contains(.option) { flags.insert(.alternate) }
+        if shortcut.modifiers.contains(.shift) { flags.insert(.shift) }
+        return (input, flags)
+    }
+    #endif
+
     #if os(tvOS)
     /// The Siri Remote's button for a text: Back for `escape`, Play/Pause
     /// for `space`, the clickpad's edges for the arrows; none for others.
