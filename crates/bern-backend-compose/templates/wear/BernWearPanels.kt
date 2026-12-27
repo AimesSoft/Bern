@@ -346,6 +346,7 @@ fun BernTooltip(
     placement: String? = null,
     detail: String? = null,
     detailDelay: Double? = null,
+    enableLongPress: Boolean = true,
     child: @Composable () -> Unit,
 ) {
     child()

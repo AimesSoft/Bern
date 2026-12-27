@@ -162,6 +162,42 @@ impl Checker<'_> {
                 self.error(span, "`hold_after` on `Shortcut` must be greater than 0");
             }
         }
+        if matches!(parts.kind.as_str(), "Button" | "IconButton") {
+            for prop_name in ["repeat_delay", "repeat_interval"] {
+                if let Some(ir::Prop::Number { value }) = parts.props.get(prop_name) {
+                    let span = element
+                        .prop(prop_name)
+                        .map_or(element.span, |prop| prop.value.span());
+                    if !parts.props.contains_key("repeat") {
+                        self.error(
+                            span,
+                            format!("`{prop_name}` on `{}` requires `repeat`", parts.kind),
+                        );
+                    } else if !value.is_finite() || *value <= 0.0 {
+                        self.error(
+                            span,
+                            format!("`{prop_name}` on `{}` must be greater than 0", parts.kind),
+                        );
+                    }
+                }
+            }
+            if parts.props.contains_key("repeat") {
+                for conflicting in ["pick", "save", "paste", "window_drag"] {
+                    if parts.props.contains_key(conflicting) {
+                        let span = element
+                            .prop("repeat")
+                            .map_or(element.span, |prop| prop.name.span());
+                        self.error(
+                            span,
+                            format!(
+                                "`repeat` on `{}` cannot be combined with `{conflicting}`",
+                                parts.kind
+                            ),
+                        );
+                    }
+                }
+            }
+        }
         if parts.kind == "Hover"
             && let Some(ir::Prop::Number { value }) = parts.props.get("delay")
             && (!value.is_finite() || *value < 0.0)
@@ -309,6 +345,20 @@ impl Checker<'_> {
                     "an `Alert` has at most one `AlertAction` with `role: cancel`",
                 );
             }
+        }
+        if parts.kind == "Button"
+            && parts.props.contains_key("repeat")
+            && children
+                .iter()
+                .any(|child| matches!(child, ir::Node::Element(el) if el.kind == "DoubleTap"))
+        {
+            let span = element
+                .prop("repeat")
+                .map_or(element.span, |prop| prop.name.span());
+            self.error(
+                span,
+                "`repeat` on `Button` cannot be combined with `DoubleTap`",
+            );
         }
         if let (Some(ir::Prop::Number { value: min }), Some(ir::Prop::Number { value: max })) =
             (parts.props.get("min"), parts.props.get("max"))

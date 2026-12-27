@@ -242,6 +242,9 @@ pub const COMPONENTS: &[(&str, &[&str])] = &[
             "clears",
             "default_focus",
             "window_drag",
+            "repeat",
+            "repeat_delay",
+            "repeat_interval",
         ],
     ),
     (
@@ -266,6 +269,9 @@ pub const COMPONENTS: &[(&str, &[&str])] = &[
             "variant",
             "shortcut",
             "default_focus",
+            "repeat",
+            "repeat_delay",
+            "repeat_interval",
         ],
     ),
     (
@@ -4141,8 +4147,9 @@ pub fn app() -> b::AppDef {{
                     .expr("window_drag")
                     .map(|expr| self.condition(expr))
                     .unwrap_or_else(|| "false".into());
+                let (repeat, repeat_delay, repeat_interval) = self.repeat_props(element);
                 let props = format!(
-                    "b::ButtonProps {{ double_tap: {double_tap}, label: {}, icon: {}, prominence: b::Prominence::{prominence}, role: b::Role::{role}, enabled: {}, shape: {}, height: {}, style: {}, pick: {}, paste: {}, shortcut: {}, cursor: {}, window_drag: {window_drag} }}",
+                    "b::ButtonProps {{ double_tap: {double_tap}, label: {}, icon: {}, prominence: b::Prominence::{prominence}, role: b::Role::{role}, enabled: {}, shape: {}, height: {}, style: {}, pick: {}, paste: {}, shortcut: {}, cursor: {}, window_drag: {window_drag}, repeat: {repeat}, repeat_delay: {repeat_delay}, repeat_interval: {repeat_interval} }}",
                     text("label"),
                     self.icon(element.icon("icon")),
                     self.enabled(element),
@@ -4190,35 +4197,38 @@ pub fn app() -> b::AppDef {{
                     _ => button,
                 }
             }
-            "IconButton" => format!(
-                "b::icon_button(c, {}, {}, b::IconButtonProps {{ label: {}, prominence: b::Prominence::{}, color: {}, enabled: {}, height: {}, size: {}, style: {}, pick: {}, paste: {}, shortcut: {}, icon_progress: {}, badge_icon: {}, badge_visible: {} }}, {})",
-                id(),
-                string(self.icon_name(element.icon("icon").unwrap_or("questionmark"))),
-                text("label"),
-                match element.keyword("prominence") {
-                    Some("prominent") => "Prominent",
-                    Some("plain") => "Plain",
-                    _ => "Standard",
-                },
-                match element.keyword("color") {
-                    Some(color) => format!("Some({})", string(color)),
-                    None => "None".into(),
-                },
-                self.enabled(element),
-                self.optional_length(element, "height"),
-                self.optional_length(element, "font_size"),
-                self.control_style(element),
-                self.pick(element),
-                self.paste_field(element),
-                self.shortcut(element),
-                self.optional_length(element, "icon_progress"),
-                self.icon(element.icon("badge_icon")),
-                element
-                    .expr("badge_visible")
-                    .map(|value| self.condition(value))
-                    .unwrap_or_else(|| "true".into()),
-                self.action(element)
-            ),
+            "IconButton" => {
+                let (repeat, repeat_delay, repeat_interval) = self.repeat_props(element);
+                format!(
+                    "b::icon_button(c, {}, {}, b::IconButtonProps {{ label: {}, prominence: b::Prominence::{}, color: {}, enabled: {}, height: {}, size: {}, style: {}, pick: {}, paste: {}, shortcut: {}, icon_progress: {}, badge_icon: {}, badge_visible: {}, repeat: {repeat}, repeat_delay: {repeat_delay}, repeat_interval: {repeat_interval} }}, {})",
+                    id(),
+                    string(self.icon_name(element.icon("icon").unwrap_or("questionmark"))),
+                    text("label"),
+                    match element.keyword("prominence") {
+                        Some("prominent") => "Prominent",
+                        Some("plain") => "Plain",
+                        _ => "Standard",
+                    },
+                    match element.keyword("color") {
+                        Some(color) => format!("Some({})", string(color)),
+                        None => "None".into(),
+                    },
+                    self.enabled(element),
+                    self.optional_length(element, "height"),
+                    self.optional_length(element, "font_size"),
+                    self.control_style(element),
+                    self.pick(element),
+                    self.paste_field(element),
+                    self.shortcut(element),
+                    self.optional_length(element, "icon_progress"),
+                    self.icon(element.icon("badge_icon")),
+                    element
+                        .expr("badge_visible")
+                        .map(|value| self.condition(value))
+                        .unwrap_or_else(|| "true".into()),
+                    self.action(element)
+                )
+            }
             "Switch" => {
                 let model = if element.keyword("login_item") == Some("true") {
                     "b::login_model()".to_string()
@@ -5856,6 +5866,28 @@ pub fn app() -> b::AppDef {{
             Some(expr) => self.condition(expr),
             None => "true".into(),
         }
+    }
+
+    fn repeat_props(&self, element: &Element) -> (String, String, String) {
+        let repeat = match element.expr("repeat") {
+            Some(expr) => self.condition(expr),
+            None => match element.keyword("repeat") {
+                Some("true") => "true".into(),
+                _ => "false".into(),
+            },
+        };
+        let seconds = |name: &str, default: f64| match element.prop(name) {
+            Some(Prop::Number { value }) => format!("{value:?}"),
+            Some(Prop::Expr { expr }) => {
+                format!("rt::as_f64(&{})", self.expr(expr, Some(&element.source)))
+            }
+            _ => format!("{default:?}"),
+        };
+        (
+            repeat,
+            seconds("repeat_delay", 0.35),
+            seconds("repeat_interval", 0.1),
+        )
     }
 
     fn icon_name<'n>(&self, name: &'n str) -> &'n str {

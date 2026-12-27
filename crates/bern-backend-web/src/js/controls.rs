@@ -16,6 +16,11 @@ impl Generator<'_> {
         let enabled = element
             .expr("enabled")
             .map(|expr| format!("() => {}", self.expr(expr)));
+        let repeat = element
+            .expr("repeat")
+            .map(|expr| format!("() => {}", self.expr(expr)));
+        let repeat_delay = element.number("repeat_delay").map(number);
+        let repeat_interval = element.number("repeat_interval").map(number);
         let (action, set_file, kinds) = self.file_actions(element);
         let style = crate::style::reference(self.app, &element.kind, element.keyword("variant"));
         let default_focus =
@@ -26,6 +31,9 @@ impl Generator<'_> {
                 ("label", self.text_prop(element, "label")),
                 ("cursor", Self::keyword(element, "cursor")),
                 ("enabled", enabled),
+                ("repeat", repeat),
+                ("repeatDelay", repeat_delay),
+                ("repeatInterval", repeat_interval),
                 ("style", style),
                 ("shape", Self::keyword(element, "shape")),
                 ("height", self.length(element, "height")),
@@ -74,6 +82,9 @@ impl Generator<'_> {
                             .flatten()
                     ),
                     ("enabled", enabled),
+                    ("repeat", repeat),
+                    ("repeatDelay", repeat_delay),
+                    ("repeatInterval", repeat_interval),
                     ("style", style),
                     ("shape", Self::keyword(element, "shape")),
                     ("height", self.length(element, "height")),

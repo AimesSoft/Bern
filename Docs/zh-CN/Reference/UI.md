@@ -404,6 +404,8 @@ Video(id: screen, player: players.main, controls: none, label: tr! { "zh-Hans" =
 
 在桌面端，`Button` 还支持可选布尔属性 `window_drag: <bool>`（默认 `false`）。当 `window_drag` 为 `true` 且当前窗口**非全屏**时，按下鼠标左键并拖动超过拖拽阈值（4 pt/px）会启动系统原生窗口移动，并取消本次单击与 `DoubleTap`；若未超过阈值即松手，则完整保留原有的单击与 `DoubleTap` 消歧逻辑（不触发标题栏双击缩放）；处于全屏或 `window_drag` 为 `false` 时，单击与双击照常执行。Web、移动端及不支持系统拖窗的目标会安全忽略该属性。
 
+`Button` 与 `IconButton` 均支持可选布尔属性 `repeat: <bool>`（默认 `false`），以及可选的 `repeat_delay: <秒数>`（默认 `0.35`，须大于 `0`）与 `repeat_interval: <秒数>`（默认 `0.1`，须大于 `0`）。当 `repeat` 为 `true` 且按钮处于启用状态时，按住满 `repeat_delay` 后会立即触发一次动作，随后每隔 `repeat_interval` 持续触发，且松手时不会额外再触发一次单击；短按松手与键盘激活仍按常规单次触发。松手、指针移出按钮、滚动接管、窗口失焦、按钮变为禁用或 `repeat` 切为 `false` 时会立即停止连发。在触屏目标上，启用 `repeat` 的按钮会自动抑制触屏长按 Tooltip，避免长按提示打断连发；桌面悬停提示与非连发按钮不受影响。`repeat` 不能与 `pick`、`save`、`paste`、`window_drag` 或 `DoubleTap` 同时使用。
+
 ### 悬停（Hover）
 
 `Hover` 用于在宿主元素（包括 `Row`、`Column`、`Stack`、`Image`、`Button`、`NavLink` 等所有指针事件宿主）上跟踪指针悬停，且不拦截内部子控件的点击。它支持绑定布尔会话字段 `hovered:`、绑定动作 `=> ...`，或二者同时使用：

@@ -374,6 +374,9 @@ pub const BUILTIN_PROPS_FIELDS: &[(&str, &[&str])] = &[
             "shortcut",
             "cursor",
             "window_drag",
+            "repeat",
+            "repeat_delay",
+            "repeat_interval",
         ],
     ),
     (
@@ -392,6 +395,9 @@ pub const BUILTIN_PROPS_FIELDS: &[(&str, &[&str])] = &[
             "icon_progress",
             "badge_icon",
             "badge_visible",
+            "repeat",
+            "repeat_delay",
+            "repeat_interval",
         ],
     ),
     (

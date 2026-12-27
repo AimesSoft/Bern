@@ -1233,6 +1233,9 @@ pub struct ButtonProps {
     pub double_tap: Option<Act>,
     pub cursor: Option<&'static str>,
     pub window_drag: Option<Get>,
+    pub repeat: Option<Get>,
+    pub repeat_delay: Option<f64>,
+    pub repeat_interval: Option<f64>,
 }
 
 fn register_button(
@@ -1326,12 +1329,19 @@ pub fn Button(p: &Parent, ctx: &Ctx, props: ButtonProps, action: Option<Act>) {
         let get = Rc::clone(get);
         Rc::new(move || crate::value::truthy(&get(&at))) as Rc<dyn Fn() -> bool>
     });
+    let repeat = crate::gestures::repeat_config(
+        ctx,
+        &props.repeat,
+        props.repeat_delay,
+        props.repeat_interval,
+    );
     crate::gestures::button_clicks(
         ctx.win(),
         &button,
         run.clone(),
         bound_action(ctx, &props.double_tap),
         window_drag,
+        repeat,
     );
     register_button(
         ctx,
@@ -1386,6 +1396,9 @@ pub struct IconButtonProps {
     pub badge_icon: Option<&'static str>,
     pub badge_visible: Option<Get>,
     pub color: Option<&'static str>,
+    pub repeat: Option<Get>,
+    pub repeat_delay: Option<f64>,
+    pub repeat_interval: Option<f64>,
 }
 
 #[allow(non_snake_case)]
@@ -1448,7 +1461,15 @@ pub fn IconButton(p: &Parent, ctx: &Ctx, props: IconButtonProps, action: Option<
     let (run, set_file) =
         crate::features::picking(ctx, props.pick.clone(), bound_action(ctx, &action));
     let run = crate::features::pasting(ctx, props.paste, run);
-    if let Some(run) = run.clone() {
+    let repeat = crate::gestures::repeat_config(
+        ctx,
+        &props.repeat,
+        props.repeat_delay,
+        props.repeat_interval,
+    );
+    if repeat.is_some() {
+        crate::gestures::button_clicks(ctx.win(), &button, run.clone(), None, None, repeat);
+    } else if let Some(run) = run.clone() {
         button.connect_clicked(move |_| run());
     }
     register_button(

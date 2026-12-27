@@ -5754,3 +5754,154 @@ test("a styled Stack layers surface paints its hover background from the semanti
   assert.equal(layers.style.background, "var(--bern-surface-raised)");
   scope.dispose();
 });
+
+function repeatButtonFixture(kind = "button", { delay, interval, initialRepeat = true } = {}) {
+  const env = runtime();
+  const { B, F, Element } = env;
+  const root = new Element("root"), scope = new B.Scope();
+  const calls = [], enabled = B.cell(true), repeat = B.cell(initialRepeat);
+  const props = {
+    label: () => "Step",
+    enabled: () => enabled.get(),
+    repeat: () => repeat.get(),
+    ...(delay !== undefined ? { repeatDelay: delay } : {}),
+    ...(interval !== undefined ? { repeatInterval: interval } : {}),
+  };
+  B.within(scope, () => {
+    if (kind === "content") {
+      F.ContentButton(root, {}, props, () => calls.push("step"), () => {});
+    } else if (kind === "icon") {
+      B.IconButton(root, {}, { ...props, icon: "plus" }, () => calls.push("step"));
+    } else {
+      B.Button(root, {}, props, () => calls.push("step"));
+    }
+  });
+  const node = root.children[0];
+  node.rect = { left: 10, top: 10, width: 40, height: 40 };
+  const fireNextTimer = () => {
+    const next = env.timers.find((t) => !t.cancelled && !t.done);
+    if (!next) return null;
+    next.done = true;
+    next.callback();
+    return next.delay;
+  };
+  const pendingTimers = () => env.timers.filter((t) => !t.cancelled && !t.done);
+  return { ...env, node, root, scope, calls, enabled, repeat, fireNextTimer, pendingTimers };
+}
+
+test("Button, ContentButton and IconButton support press-and-hold repeat without release double-fire", () => {
+  for (const kind of ["button", "content", "icon"]) {
+    const f = repeatButtonFixture(kind);
+    assert.equal(f.node.classList.contains("bern-repeat-button"), true, kind);
+
+    // Short press (released before delay): single normal click.
+    f.node.dispatch("pointerdown", { button: 0, pointerId: 1, clientX: 20, clientY: 20 });
+    assert.equal(f.pendingTimers().length, 1, kind);
+    assert.equal(f.pendingTimers()[0].delay, 350, kind);
+    for (const cb of [...f.document.listeners.pointerup]) cb({ pointerId: 1, clientX: 20, clientY: 20 });
+    assert.equal(f.pendingTimers().length, 0, kind);
+    assert.equal(f.node.dispatch("click", { detail: 1, clientX: 20, clientY: 20 }), false, kind);
+    assert.equal(f.calls.length, 1, kind);
+
+    // Hold past delay -> initial fire + repeated interval fires; release click suppressed.
+    f.calls.length = 0;
+    f.node.dispatch("pointerdown", { button: 0, pointerId: 2, clientX: 20, clientY: 20 });
+    assert.equal(f.fireNextTimer(), 350, kind);
+    assert.equal(f.calls.length, 1, kind);
+    assert.equal(f.fireNextTimer(), 100, kind);
+    assert.equal(f.fireNextTimer(), 100, kind);
+    assert.equal(f.calls.length, 3, kind);
+    for (const cb of [...f.document.listeners.pointerup]) cb({ pointerId: 2, clientX: 20, clientY: 20 });
+    assert.equal(f.pendingTimers().length, 0, kind);
+    assert.equal(f.node.dispatch("click", { detail: 1, clientX: 20, clientY: 20 }), true, kind);
+    assert.equal(f.calls.length, 3, kind);
+
+    // Keyboard activation (detail === 0) always fires once immediately.
+    assert.equal(f.node.dispatch("click", { detail: 0 }), false, kind);
+    assert.equal(f.calls.length, 4, kind);
+
+    f.scope.dispose();
+  }
+});
+
+test("Repeat timers stop immediately on drag, leaving bounds, cancel, contextmenu, blur, hidden, disable, repeat=false and cleanup", () => {
+  const fCustom = repeatButtonFixture("button", { delay: 0.5, interval: 0.05 });
+  fCustom.node.dispatch("pointerdown", { button: 0, pointerId: 1, clientX: 20, clientY: 20 });
+  assert.equal(fCustom.fireNextTimer(), 500);
+  assert.equal(fCustom.fireNextTimer(), 50);
+  assert.equal(fCustom.calls.length, 2);
+  fCustom.scope.dispose();
+  assert.equal(fCustom.pendingTimers().length, 0);
+
+  // Touch long-press contextmenu must prevent default menu WITHOUT aborting repeat.
+  {
+    const f = repeatButtonFixture("icon");
+    f.node.dispatch("pointerdown", { button: 0, pointerType: "touch", pointerId: 1, clientX: 12, clientY: 12 });
+    assert.equal(f.fireNextTimer(), 350);
+    assert.equal(f.calls.length, 1);
+    assert.equal(f.node.dispatch("contextmenu", { button: 0, pointerType: "touch" }), true);
+    assert.equal(f.pendingTimers().length, 1, "touch contextmenu must keep repeat running");
+    assert.equal(f.fireNextTimer(), 100);
+    assert.equal(f.calls.length, 2);
+    for (const cb of [...f.document.listeners.pointerup]) cb({ pointerId: 1, clientX: 12, clientY: 12 });
+    assert.equal(f.node.dispatch("click", { detail: 1 }), true, "release click after touch repeat stays suppressed");
+    assert.equal(f.calls.length, 2);
+    f.scope.dispose();
+  }
+
+  for (const how of ["drag", "outside", "pointercancel", "contextmenu", "blur", "hidden", "disabled", "repeatOff", "dispose"]) {
+    const f = repeatButtonFixture("icon");
+    f.node.dispatch("pointerdown", { button: 0, pointerType: "mouse", pointerId: 1, clientX: 12, clientY: 12 });
+    assert.equal(f.fireNextTimer(), 350, how);
+    assert.equal(f.calls.length, 1, how);
+    assert.equal(f.pendingTimers().length, 1, how);
+    const repeatTimer = f.pendingTimers()[0];
+
+    if (how === "drag") {
+      for (const cb of [...f.document.listeners.pointermove]) cb({ pointerId: 1, clientX: 30, clientY: 12 });
+    } else if (how === "outside") {
+      // Moved only 4px (< 10px threshold) but outside left edge (rect.left = 10).
+      for (const cb of [...f.document.listeners.pointermove]) cb({ pointerId: 1, clientX: 8, clientY: 12 });
+    } else if (how === "pointercancel") {
+      for (const cb of [...f.document.listeners.pointercancel]) cb({ pointerId: 1, clientX: 12, clientY: 12 });
+    } else if (how === "contextmenu") {
+      assert.equal(f.node.dispatch("contextmenu", { button: 2, pointerType: "mouse" }), true, "secondary mouse contextmenu must prevent default and stop repeat");
+    } else if (how === "blur") {
+      for (const cb of [...f.listeners.blur]) cb();
+    } else if (how === "hidden") {
+      f.document.hidden = true;
+      for (const cb of [...f.document.listeners.visibilitychange]) cb();
+      f.document.hidden = false;
+    } else if (how === "disabled") {
+      f.enabled.set(false);
+      f.flushMicrotasks();
+    } else if (how === "repeatOff") {
+      f.repeat.set(false);
+      f.flushMicrotasks();
+      assert.equal(f.node.classList.contains("bern-repeat-button"), false);
+    } else if (how === "dispose") {
+      f.scope.dispose();
+    }
+
+    assert.equal(repeatTimer.cancelled, true, how);
+    if (how !== "hidden") {
+      assert.equal(f.pendingTimers().length, 0, how);
+    }
+    assert.equal(f.calls.length, 1, how);
+    // Even after leaving bounds without a click, a subsequent keyboard activation still works.
+    if (how === "outside") {
+      for (const cb of [...f.document.listeners.pointerup]) cb({ pointerId: 1, clientX: 8, clientY: 12 });
+      assert.equal(f.node.dispatch("click", { detail: 0 }), false);
+      assert.equal(f.calls.length, 2);
+    }
+    f.scope.dispose();
+  }
+
+  // Non-repeating state never starts repeat timers or prevents contextmenu.
+  const fOff = repeatButtonFixture("button", { initialRepeat: false });
+  assert.equal(fOff.node.classList.contains("bern-repeat-button"), false);
+  fOff.node.dispatch("pointerdown", { button: 0, pointerId: 1, clientX: 20, clientY: 20 });
+  assert.equal(fOff.pendingTimers().length, 0);
+  assert.equal(fOff.node.dispatch("contextmenu"), false);
+  fOff.scope.dispose();
+});

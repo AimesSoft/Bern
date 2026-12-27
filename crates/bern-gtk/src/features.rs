@@ -643,6 +643,9 @@ pub struct ContentButtonProps {
     pub double_tap: Option<Act>,
     pub cursor: Option<&'static str>,
     pub window_drag: Option<Get>,
+    pub repeat: Option<Get>,
+    pub repeat_delay: Option<f64>,
+    pub repeat_interval: Option<f64>,
 }
 
 /// A button showing its content instead of a label: no frame of its own,
@@ -702,12 +705,19 @@ pub fn ContentButton(
         let get = Rc::clone(get);
         Rc::new(move || crate::value::truthy(&get(&at))) as Rc<dyn Fn() -> bool>
     });
+    let repeat = crate::gestures::repeat_config(
+        ctx,
+        &props.repeat,
+        props.repeat_delay,
+        props.repeat_interval,
+    );
     crate::gestures::button_clicks(
         ctx.win(),
         &button,
         run.clone(),
         bound_action(ctx, &props.double_tap),
         window_drag,
+        repeat,
     );
     controls::register(
         ctx,

@@ -46,10 +46,12 @@ fun BernProgressRing(value: Double, total: Double, width: Dp, strokeWidth: Doubl
 @Composable
 fun BernButton(label: String, icon: ImageVector?, prominence: BernProminence, destructive: Boolean = false,
     enabled: Boolean = true, style: BernStyle? = null, shape: BernShape? = null, fill: Boolean = false,
-    modifier: Modifier = Modifier, onDoubleTap: (() -> Unit)? = null, onClick: () -> Unit) {
+    modifier: Modifier = Modifier, onDoubleTap: (() -> Unit)? = null,
+    repeat: Boolean = false, repeatDelayMs: Long = 350L, repeatIntervalMs: Long = 100L, onClick: () -> Unit) {
     var sized = modifier.bernDoubleTap(enabled, onClick, onDoubleTap)
     if (fill) sized = sized.fillMaxWidth()
     if (shape?.height != null) sized = sized.height(shape.height)
+    sized = sized.bernRepeat(enabled, repeat, repeatDelayMs, repeatIntervalMs, onClick)
     val textStyle = when (style?.size) {
         BernControlSize.Small -> MaterialTheme.typography.labelSmall
         BernControlSize.Large -> MaterialTheme.typography.titleMedium
@@ -81,7 +83,8 @@ fun BernButton(label: String, icon: ImageVector?, prominence: BernProminence, de
 fun BernIconButton(label: String, icon: ImageVector?, enabled: Boolean, modifier: Modifier = Modifier,
     style: BernStyle? = null, iconSize: Float? = null, diameter: Dp? = null,
     prominence: BernProminence = BernProminence.Standard, iconProgress: Double? = null,
-    badgeIcon: ImageVector? = null, badgeVisible: Boolean = true, color: BernColor? = null, onClick: () -> Unit) {
+    badgeIcon: ImageVector? = null, badgeVisible: Boolean = true, color: BernColor? = null,
+    repeat: Boolean = false, repeatDelayMs: Long = 350L, repeatIntervalMs: Long = 100L, onClick: () -> Unit) {
     val tintColor = color?.let { bernPalette().color(it) }
     val glyph: @Composable () -> Unit = {
         val draw: @Composable () -> Unit = {
@@ -91,7 +94,8 @@ fun BernIconButton(label: String, icon: ImageVector?, enabled: Boolean, modifier
         if (tintColor != null) CompositionLocalProvider(LocalContentColor provides tintColor) { draw() }
         else draw()
     }
-    val sized = if (diameter != null) modifier.size(diameter) else modifier
+    val sized = (if (diameter != null) modifier.size(diameter) else modifier)
+        .bernRepeat(enabled, repeat, repeatDelayMs, repeatIntervalMs, onClick)
     val material: @Composable (Modifier, MutableInteractionSource?) -> Unit = { m, interaction ->
         when (prominence) {
             BernProminence.Prominent -> FilledIconButton(onClick = onClick, enabled = enabled, modifier = m, interactionSource = interaction) { glyph() }
@@ -122,8 +126,11 @@ fun VerticalDivider(modifier: Modifier = Modifier) {
 @Composable
 fun BernContentButton(label: String, enabled: Boolean, style: BernStyle?, modifier: Modifier = Modifier,
     shape: BernShape? = null, prominent: Boolean = false, onDoubleTap: (() -> Unit)? = null,
+    repeat: Boolean = false, repeatDelayMs: Long = 350L, repeatIntervalMs: Long = 100L,
     onClick: () -> Unit, content: @Composable () -> Unit) {
-    val tapping = modifier.bernDoubleTap(enabled, onClick, onDoubleTap)
+    val tapping = modifier
+        .bernDoubleTap(enabled, onClick, onDoubleTap)
+        .bernRepeat(enabled, repeat, repeatDelayMs, repeatIntervalMs, onClick)
     if (shape?.capsule == true || prominent) {
         val height = shape?.height
         val sized = (if (height != null) tapping.height(height) else tapping)

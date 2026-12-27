@@ -2576,7 +2576,7 @@ function listenForLaunches() {
 
 /// A button showing its content instead of a label: no frame of its own,
 /// the content as it is; a style's corner clips it.
-export function ContentButton(p, ctx, { id, label, cursor, enabled, style, shape, height, setFile, fileKinds: kinds, defaultFocus, menu, doubleTap }, action, content) {
+export function ContentButton(p, ctx, { id, label, cursor, enabled, repeat, repeatDelay, repeatInterval, style, shape, height, setFile, fileKinds: kinds, defaultFocus, menu, doubleTap }, action, content) {
   // A capsule is the platform's button around the content, as it is around
   // a label; otherwise the content is all there is.
   const framed = shape === "capsule";
@@ -2589,7 +2589,8 @@ export function ContentButton(p, ctx, { id, label, cursor, enabled, style, shape
     node.disabled = !isEnabled();
   });
   B.mark(node, ctx, id);
-  B.buttonActivation(node, action, doubleTap, isEnabled);
+  const repeatConfig = repeat ? { enabled: repeat, delay: repeatDelay, interval: repeatInterval } : null;
+  B.buttonActivation(node, action, doubleTap, isEnabled, repeatConfig);
   B.control(ctx, {
     target: () => B.target(ctx, id), role: "button", label, enabled: isEnabled,
     actions: { activate: () => action?.(), ...(setFile ? { setFile, fileKinds: kinds } : {}) },

@@ -3592,3 +3592,105 @@ ui = "gpui"
         "{code}"
     );
 }
+
+#[test]
+fn button_and_icon_button_repeat_generate_in_gpui() {
+    use bern_ir::{Binding, Expr, ExprKind, Node, Prop};
+    use bern_protocol::{Type, Value};
+
+    let (mut app, mut repeat_button, _) = button_and_event();
+    let mut plain_button = repeat_button.clone();
+    plain_button.id = Some("plain_btn".into());
+
+    repeat_button.id = Some("repeat_btn".into());
+    repeat_button.props.insert(
+        "repeat".into(),
+        Prop::Expr {
+            expr: Expr {
+                ty: Type::Bool,
+                kind: ExprKind::Literal {
+                    value: Value::Bool(true),
+                },
+            },
+        },
+    );
+    repeat_button
+        .props
+        .insert("repeat_delay".into(), Prop::Number { value: 0.4 });
+    repeat_button
+        .props
+        .insert("repeat_interval".into(), Prop::Number { value: 0.08 });
+
+    let mut plain_icon_btn = plain_button.clone();
+    plain_icon_btn.kind = "IconButton".into();
+    plain_icon_btn.id = Some("plain_icon".into());
+    plain_icon_btn.props.retain(|name, _| name == "label");
+    plain_icon_btn.props.insert(
+        "icon".into(),
+        Prop::Icon {
+            name: "arrow.uturn.backward".into(),
+        },
+    );
+
+    let mut repeat_icon_btn = plain_icon_btn.clone();
+    repeat_icon_btn.id = Some("repeat_icon".into());
+    repeat_icon_btn.props.insert(
+        "repeat".into(),
+        Prop::Expr {
+            expr: Expr {
+                ty: Type::Bool,
+                kind: ExprKind::Binding {
+                    binding: Binding::Window {
+                        field: "touch".into(),
+                    },
+                },
+            },
+        },
+    );
+
+    let stack = bern_ir::Element {
+        kind: "Stack".into(),
+        path: "page/0".into(),
+        id: None,
+        props: Default::default(),
+        children: vec![
+            Node::Element(plain_button),
+            Node::Element(repeat_button),
+            Node::Element(plain_icon_btn),
+            Node::Element(repeat_icon_btn),
+        ],
+        action: None,
+        template: None,
+        skeleton: None,
+        source: bern_ir::SourceLocation {
+            file: "test.rs".into(),
+            line: 1,
+            column: 1,
+        },
+    };
+    app.components[0].body = Node::Element(stack);
+
+    let generator = bern_backend_gpui::Generator::new(&app, "macos");
+    let problems = generator.check();
+    assert!(
+        !problems.iter().any(|p| p.message.contains("repeat")),
+        "repeat props must be accepted by GPUI backend: {problems:?}"
+    );
+    let code = first_component(&app);
+    assert!(
+        code.contains("repeat: false, repeat_delay: 0.35, repeat_interval: 0.1 }"),
+        "{code}"
+    );
+    assert!(
+        code.contains(
+            "repeat: rt::truthy(&bern_ffi::protocol::Value::Bool(true)), repeat_delay: 0.4, repeat_interval: 0.08 }"
+        ),
+        "{code}"
+    );
+    assert!(
+        code.contains(
+            "repeat: rt::truthy(&c.window(\"touch\")), repeat_delay: 0.35, repeat_interval: 0.1 }"
+        ),
+        "{code}"
+    );
+}

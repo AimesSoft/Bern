@@ -2820,3 +2820,75 @@ fn split_view_detail_top_level_when_opts_into_keep_alive_only_without_transition
         "SplitView Detail switch with appear/disappear transition must not enable keepAlive:\n{animated}"
     );
 }
+
+#[test]
+fn repeat_props_emit_for_button_content_button_and_icon_button() {
+    let app = app();
+    let bool_expr = |value| Prop::Expr {
+        expr: Expr {
+            kind: ExprKind::Literal {
+                value: Value::Bool(value),
+            },
+            ty: Type::Bool,
+        },
+    };
+
+    // Plain Button without repeat emits no repeat props.
+    let plain_btn = element("Button");
+    let mut out = Out::default();
+    Generator::new(&app).element(&mut out, &plain_btn);
+    let plain_code = out.finish();
+    assert!(plain_code.contains("B.Button("), "{plain_code}");
+    assert!(!plain_code.contains("repeat:"), "{plain_code}");
+    assert!(!plain_code.contains("repeatDelay:"), "{plain_code}");
+    assert!(!plain_code.contains("repeatInterval:"), "{plain_code}");
+
+    // Button with repeat + custom delay/interval.
+    let mut repeat_btn = element("Button");
+    repeat_btn.props.insert("repeat".into(), bool_expr(true));
+    repeat_btn
+        .props
+        .insert("repeat_delay".into(), Prop::Number { value: 0.5 });
+    repeat_btn
+        .props
+        .insert("repeat_interval".into(), Prop::Number { value: 0.05 });
+    let mut out = Out::default();
+    Generator::new(&app).element(&mut out, &repeat_btn);
+    let btn_code = out.finish();
+    assert!(btn_code.contains("B.Button("), "{btn_code}");
+    assert!(btn_code.contains("repeat: () => true"), "{btn_code}");
+    assert!(btn_code.contains("repeatDelay: 0.5"), "{btn_code}");
+    assert!(btn_code.contains("repeatInterval: 0.05"), "{btn_code}");
+
+    // ContentButton with repeat.
+    let mut content_btn = element("Button");
+    content_btn.props.insert("repeat".into(), bool_expr(true));
+    content_btn
+        .props
+        .insert("repeat_delay".into(), Prop::Number { value: 0.4 });
+    content_btn.children.push(Node::Element(element("Text")));
+    let mut out = Out::default();
+    Generator::new(&app).element(&mut out, &content_btn);
+    let content_code = out.finish();
+    assert!(content_code.contains("F.ContentButton("), "{content_code}");
+    assert!(
+        content_code.contains("repeat: () => true"),
+        "{content_code}"
+    );
+    assert!(content_code.contains("repeatDelay: 0.4"), "{content_code}");
+    assert!(!content_code.contains("repeatInterval:"), "{content_code}");
+
+    // IconButton with repeat.
+    let mut icon_btn = element("IconButton");
+    icon_btn.props.insert("repeat".into(), bool_expr(true));
+    icon_btn
+        .props
+        .insert("repeat_interval".into(), Prop::Number { value: 0.08 });
+    let mut out = Out::default();
+    Generator::new(&app).element(&mut out, &icon_btn);
+    let icon_code = out.finish();
+    assert!(icon_code.contains("B.IconButton("), "{icon_code}");
+    assert!(icon_code.contains("repeat: () => true"), "{icon_code}");
+    assert!(icon_code.contains("repeatInterval: 0.08"), "{icon_code}");
+    assert!(!icon_code.contains("repeatDelay:"), "{icon_code}");
+}

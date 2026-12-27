@@ -222,23 +222,37 @@ fn button_of(
             (_, Some("default")) => element.cursor_default(),
             _ => element,
         };
+        let state_key = format!("{}/{}#tap", c.win().id, c.key(id));
         if !enabled {
+            bern_gpui::host_kit::cancel_button_gesture(&state_key);
             return element.into_any_element();
         }
-        if double_tap.is_some() || props.window_drag {
-            let double = double_tap.map(|action| {
-                let context = c.clone();
-                Rc::new(move |_: &mut App| action(&context)) as bern_gpui::host_kit::Press
+        if double_tap.is_some()
+            || props.window_drag
+            || props.repeat
+            || bern_gpui::host_kit::button_gesture_suppressing_release(&state_key)
+        {
+            let double = double_tap
+                .map(|action| bern_gpui::host_kit::controls::press(c, None, Some(action)));
+            let repeat = props.repeat.then(|| {
+                bern_gpui::host_kit::RepeatConfig::from_secs(
+                    props.repeat_delay,
+                    props.repeat_interval,
+                )
             });
             return bern_gpui::host_kit::ButtonGesture {
                 key: ElementId::Name(format!("{}#tap", c.key(id)).into()),
+                state_key,
                 element,
                 press,
                 double,
                 window_drag: props.window_drag,
+                repeat,
+                attach_click: true,
             }
             .into_any_element();
         }
+        bern_gpui::host_kit::cancel_button_gesture(&state_key);
         return element
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();
@@ -246,6 +260,18 @@ fn button_of(
             })
             .into_any_element();
     }
+
+    let state_key = format!("{}/{}#tap", c.win().id, c.key(id));
+    let use_gesture = enabled
+        && (double_tap.is_some()
+            || props.window_drag
+            || props.repeat
+            || bern_gpui::host_kit::button_gesture_suppressing_release(&state_key));
+    let double = if use_gesture {
+        double_tap.map(|action| bern_gpui::host_kit::controls::press(c, None, Some(action)))
+    } else {
+        None
+    };
 
     let variant = map_button_variant(props.prominence, props.role);
     let tone = map_button_tone(props.role);
@@ -282,7 +308,25 @@ fn button_of(
         btn = btn.child(props.label.clone());
     }
 
-    if enabled && double_tap.is_none() && !props.window_drag {
+    if use_gesture {
+        // MaterialButton uses `BlockMouseExceptScroll` and owns keyboard focus,
+        // so forward its `on_click` through the outer ButtonGesture's shared
+        // state while disabling ButtonGesture's own wrapper `on_click` to
+        // prevent double-firing.
+        let click_key = state_key.clone();
+        let click_press = Rc::clone(&press);
+        let click_double = double.clone();
+        btn = btn.on_click(move |event, window, cx| {
+            bern_gpui::host_kit::dispatch_button_gesture_click(
+                &click_key,
+                event,
+                &click_press,
+                click_double.as_ref(),
+                window,
+                cx,
+            );
+        });
+    } else if enabled {
         let press_cb = Rc::clone(&press);
         btn = btn.on_click(move |_, _, cx| {
             cx.stop_propagation();
@@ -322,10 +366,9 @@ fn button_of(
         _ => btn,
     };
 
-    if (double_tap.is_some() || props.window_drag) && enabled {
-        let double = double_tap.map(|action| {
-            let context = c.clone();
-            Rc::new(move |_: &mut App| action(&context)) as bern_gpui::host_kit::Press
+    if use_gesture {
+        let repeat = props.repeat.then(|| {
+            bern_gpui::host_kit::RepeatConfig::from_secs(props.repeat_delay, props.repeat_interval)
         });
         let wrapper = grow.apply(
             div()
@@ -337,14 +380,18 @@ fn button_of(
         );
         return bern_gpui::host_kit::ButtonGesture {
             key: ElementId::Name(format!("{}#tap", c.key(id)).into()),
+            state_key,
             element: wrapper,
             press,
             double,
             window_drag: props.window_drag,
+            repeat,
+            attach_click: false,
         }
         .into_any_element();
     }
 
+    bern_gpui::host_kit::cancel_button_gesture(&state_key);
     let wrap = div()
         .min_w(px(0.0))
         .when(!grow.width && !grow.flex, |el| el.flex_none())
@@ -408,6 +455,9 @@ pub(crate) fn icon_button(
         }
     };
 
+    let state_key = format!("{}/{}#tap", c.win().id, c.key(id));
+    let use_gesture = enabled
+        && (props.repeat || bern_gpui::host_kit::button_gesture_suppressing_release(&state_key));
     let has_decoration =
         props.icon_progress.is_some() || (props.badge_visible && props.badge_icon.is_some());
 
@@ -449,10 +499,24 @@ pub(crate) fn icon_button(
                 .px(px(0.0))
                 .overflow_hidden()
                 .child(md3_icons::render_icon(icon, icon_px, icon_fg));
-            if enabled {
+            if use_gesture {
+                let click_key = state_key.clone();
+                let click_press = Rc::clone(&press);
+                btn = btn.on_click(move |event, window, cx| {
+                    bern_gpui::host_kit::dispatch_button_gesture_click(
+                        &click_key,
+                        event,
+                        &click_press,
+                        None,
+                        window,
+                        cx,
+                    );
+                });
+            } else if enabled {
+                let press_cb = Rc::clone(&press);
                 btn = btn.on_click(move |_, _, cx| {
                     cx.stop_propagation();
-                    press(cx);
+                    press_cb(cx);
                 });
             }
             btn.into_any_element()
@@ -470,10 +534,24 @@ pub(crate) fn icon_button(
             .size(px(h))
             .min_w(px(0.0))
             .overflow_hidden();
-            if enabled {
+            if use_gesture {
+                let click_key = state_key.clone();
+                let click_press = Rc::clone(&press);
+                btn = btn.on_click(move |event, window, cx| {
+                    bern_gpui::host_kit::dispatch_button_gesture_click(
+                        &click_key,
+                        event,
+                        &click_press,
+                        None,
+                        window,
+                        cx,
+                    );
+                });
+            } else if enabled {
+                let press_cb = Rc::clone(&press);
                 btn = btn.on_click(move |_, _, cx| {
                     cx.stop_propagation();
-                    press(cx);
+                    press_cb(cx);
                 });
             }
             btn.into_any_element()
@@ -490,16 +568,54 @@ pub(crate) fn icon_button(
         .shape(shape)
         .disabled(!enabled);
 
-        if enabled {
+        if use_gesture {
+            let click_key = state_key.clone();
+            let click_press = Rc::clone(&press);
+            btn = btn.on_click(move |event, window, cx| {
+                bern_gpui::host_kit::dispatch_button_gesture_click(
+                    &click_key,
+                    event,
+                    &click_press,
+                    None,
+                    window,
+                    cx,
+                );
+            });
+        } else if enabled {
+            let press_cb = Rc::clone(&press);
             btn = btn.on_click(move |_, _, cx| {
                 cx.stop_propagation();
-                press(cx);
+                press_cb(cx);
             });
         }
         btn.into_any_element()
     };
 
     if !has_decoration {
+        if use_gesture {
+            let wrapper = div()
+                .id(c.element_id(&format!("{id}#gesture")))
+                .flex_none()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(btn);
+            return bern_gpui::host_kit::ButtonGesture {
+                key: ElementId::Name(format!("{}#tap", c.key(id)).into()),
+                state_key,
+                element: wrapper,
+                press,
+                double: None,
+                window_drag: false,
+                repeat: props.repeat.then(|| {
+                    bern_gpui::host_kit::RepeatConfig::from_secs(
+                        props.repeat_delay,
+                        props.repeat_interval,
+                    )
+                }),
+                attach_click: false,
+            }
+            .into_any_element();
+        }
+        bern_gpui::host_kit::cancel_button_gesture(&state_key);
         let wrap = div()
             .flex_none()
             .when(enabled, |el| {
@@ -553,6 +669,34 @@ pub(crate) fn icon_button(
                 )
         });
 
+    if use_gesture {
+        let wrapper = div()
+            .id(c.element_id(&format!("{id}#gesture")))
+            .relative()
+            .flex_none()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(btn)
+            .children(progress_bar)
+            .children(badge_el);
+        return bern_gpui::host_kit::ButtonGesture {
+            key: ElementId::Name(format!("{}#tap", c.key(id)).into()),
+            state_key,
+            element: wrapper,
+            press,
+            double: None,
+            window_drag: false,
+            repeat: props.repeat.then(|| {
+                bern_gpui::host_kit::RepeatConfig::from_secs(
+                    props.repeat_delay,
+                    props.repeat_interval,
+                )
+            }),
+            attach_click: false,
+        }
+        .into_any_element();
+    }
+
+    bern_gpui::host_kit::cancel_button_gesture(&state_key);
     div()
         .relative()
         .flex_none()
