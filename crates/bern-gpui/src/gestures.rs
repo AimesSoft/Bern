@@ -6,11 +6,108 @@ use crate::ctx::{Act, Ctx, Field, Press};
 use crate::protocol::Value;
 use crate::session::{Actions, Control};
 use gpui::{
-    App, ClickEvent, DispatchPhase, Div, ElementId, HitboxBehavior, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, RenderOnce, Stateful, Subscription, Task,
-    TouchEvent, TouchId, TouchPhase, Window, canvas, div, prelude::*,
+    App, ClickEvent, DispatchPhase, Div, ElementId, HitboxBehavior, KeyDownEvent, LongPressEvent,
+    MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, RenderOnce,
+    ScrollEvent, Stateful, Subscription, Task, TouchEvent, TouchId, TouchPhase, Window, canvas,
+    div, prelude::*,
 };
-use std::{cell::RefCell, rc::Rc, time::Duration};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    rc::{Rc, Weak},
+    time::Duration,
+};
+
+pub const DEFAULT_REPEAT_DELAY: f64 = 0.35;
+pub const DEFAULT_REPEAT_INTERVAL: f64 = 0.1;
+
+/// Timing configuration for press-and-hold action repeat on buttons.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RepeatConfig {
+    pub delay: Duration,
+    pub interval: Duration,
+}
+
+impl RepeatConfig {
+    pub fn from_secs(delay: f64, interval: f64) -> Self {
+        let delay = if delay.is_finite() && delay > 0.0 {
+            delay
+        } else {
+            DEFAULT_REPEAT_DELAY
+        };
+        let interval = if interval.is_finite() && interval > 0.0 {
+            interval
+        } else {
+            DEFAULT_REPEAT_INTERVAL
+        };
+        Self {
+            delay: Duration::from_secs_f64(delay.max(0.001)),
+            interval: Duration::from_secs_f64(interval.max(0.001)),
+        }
+    }
+}
+
+thread_local! {
+    static ACTIVE_BUTTON_GESTURES: RefCell<HashMap<String, Weak<RefCell<TapState>>>> =
+        RefCell::new(HashMap::new());
+}
+
+fn register_button_gesture(key: &str, state: &Rc<RefCell<TapState>>) {
+    ACTIVE_BUTTON_GESTURES.with(|map| {
+        map.borrow_mut()
+            .insert(key.to_string(), Rc::downgrade(state));
+    });
+}
+
+fn unregister_button_gesture(key: &str, state: &Rc<RefCell<TapState>>) {
+    ACTIVE_BUTTON_GESTURES.with(|map| {
+        let mut map = map.borrow_mut();
+        let remove = map.get(key).is_some_and(|weak| {
+            weak.upgrade()
+                .is_none_or(|existing| Rc::ptr_eq(&existing, state))
+        });
+        if remove {
+            map.remove(key);
+        }
+    });
+}
+
+/// Returns `true` while an active button gesture for `state_key` has already
+/// fired at least one repeat tick and the pointer is still held, so callers can
+/// keep [`ButtonGesture`] mounted (with `repeat: None`) until release consumes
+/// the suppressed click even if `repeat` dynamically flips to `false`.
+pub fn button_gesture_suppressing_release(state_key: &str) -> bool {
+    ACTIVE_BUTTON_GESTURES.with(|map| {
+        map.borrow()
+            .get(state_key)
+            .and_then(Weak::upgrade)
+            .is_some_and(|state| {
+                let tap = state.borrow();
+                tap.repeated && (tap.down.is_some() || tap.touch.is_some())
+            })
+    })
+}
+
+/// Immediately cancel any in-flight tap/repeat gesture for `state_key` (for
+/// example when a button becomes disabled or turns off `repeat` and stops
+/// mounting [`ButtonGesture`]).
+pub fn cancel_button_gesture(state_key: &str) {
+    let state = ACTIVE_BUTTON_GESTURES.with(|map| {
+        let mut map = map.borrow_mut();
+        let entry = map.get(state_key).and_then(Weak::upgrade);
+        if entry.is_none() {
+            map.remove(state_key);
+        }
+        entry
+    });
+    if let Some(state) = state {
+        let mut tap = state.borrow_mut();
+        tap.enabled = false;
+        tap.repeat = None;
+        tap.cancel();
+        tap.touch = None;
+    }
+}
 
 const SLOP: f64 = 10.0;
 const WINDOW_DRAG_THRESHOLD: f64 = 4.0;
@@ -53,7 +150,6 @@ enum TapClick {
     Wait,
 }
 
-#[derive(Default)]
 struct TapState {
     down: Option<Position>,
     touch: Option<TouchId>,
@@ -61,9 +157,38 @@ struct TapState {
     waiting: bool,
     second: bool,
     task: Option<Task<()>>,
+    enabled: bool,
+    repeat: Option<RepeatConfig>,
+    press: Option<Press>,
+    repeated: bool,
+    repeat_token: u64,
+    repeat_task: Option<Task<()>>,
+}
+impl Default for TapState {
+    fn default() -> Self {
+        Self {
+            down: None,
+            touch: None,
+            dragged: false,
+            waiting: false,
+            second: false,
+            task: None,
+            enabled: true,
+            repeat: None,
+            press: None,
+            repeated: false,
+            repeat_token: 0,
+            repeat_task: None,
+        }
+    }
 }
 impl TapState {
+    fn stop_repeat(&mut self) {
+        self.repeat_token = self.repeat_token.wrapping_add(1);
+        self.repeat_task = None;
+    }
     fn cancel(&mut self) {
+        self.stop_repeat();
         self.task = None;
         self.waiting = false;
         self.second = false;
@@ -71,6 +196,8 @@ impl TapState {
         self.dragged = true;
     }
     fn down(&mut self, at: Position, count: usize) {
+        self.stop_repeat();
+        self.repeated = false;
         self.second = self.waiting && count >= 2;
         if self.second {
             self.task = None;
@@ -79,10 +206,29 @@ impl TapState {
         self.down = Some(at);
         self.dragged = false;
     }
-    fn click(&mut self, keyboard: bool, count: usize) -> TapClick {
+    fn consume_single_click(&mut self, keyboard: bool) -> bool {
+        self.stop_repeat();
         if keyboard {
+            self.repeated = false;
+            self.down = None;
+            return true;
+        }
+        self.down = None;
+        if std::mem::take(&mut self.repeated) {
+            return false;
+        }
+        !self.dragged
+    }
+    fn click(&mut self, keyboard: bool, count: usize) -> TapClick {
+        self.stop_repeat();
+        if keyboard {
+            self.repeated = false;
             self.cancel();
             return TapClick::Main;
+        }
+        if std::mem::take(&mut self.repeated) {
+            self.down = None;
+            return TapClick::Ignore;
         }
         if self.dragged {
             return TapClick::Ignore;
@@ -99,6 +245,8 @@ impl TapState {
         }
     }
     fn touch_down(&mut self, id: TouchId, at: Position) {
+        self.stop_repeat();
+        self.repeated = false;
         self.touch = Some(id);
         self.down = Some(at);
         self.dragged = false;
@@ -115,27 +263,164 @@ impl TapState {
         }
     }
 }
+
+fn start_repeat(state: &Rc<RefCell<TapState>>, cx: &mut App) {
+    let (token, delay) = {
+        let mut tap = state.borrow_mut();
+        let Some(config) = tap.repeat else {
+            return;
+        };
+        if !tap.enabled || tap.dragged {
+            return;
+        }
+        tap.repeat_token = tap.repeat_token.wrapping_add(1);
+        tap.repeated = false;
+        tap.repeat_task = None;
+        (tap.repeat_token, config.delay)
+    };
+    let weak = Rc::downgrade(state);
+    let task = cx.spawn(async move |cx| {
+        cx.background_executor().timer(delay).await;
+        loop {
+            let next_interval = cx.update(|cx| {
+                let Some(state) = weak.upgrade() else {
+                    return None;
+                };
+                let (press, interval) = {
+                    let mut tap = state.borrow_mut();
+                    if tap.repeat_token != token || !tap.enabled || tap.dragged {
+                        return None;
+                    }
+                    let Some(config) = tap.repeat else {
+                        return None;
+                    };
+                    let Some(press) = tap.press.clone() else {
+                        return None;
+                    };
+                    tap.repeated = true;
+                    tap.task = None;
+                    tap.waiting = false;
+                    tap.second = false;
+                    (press, config.interval)
+                };
+                press(cx);
+                let still_valid = {
+                    let tap = state.borrow();
+                    tap.repeat_token == token && tap.enabled && !tap.dragged && tap.repeat.is_some()
+                };
+                still_valid.then_some(interval)
+            });
+            match next_interval {
+                Some(interval) => {
+                    cx.background_executor().timer(interval).await;
+                }
+                None => break,
+            }
+        }
+    });
+    let mut tap = state.borrow_mut();
+    if tap.repeat_token == token && tap.enabled && !tap.dragged && tap.repeat.is_some() {
+        tap.repeat_task = Some(task);
+    }
+}
+
+fn handle_click_with_state(
+    state: &Rc<RefCell<TapState>>,
+    event: &ClickEvent,
+    press: &Press,
+    double: Option<&Press>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    cx.stop_propagation();
+    let Some(double) = double else {
+        if state.borrow_mut().consume_single_click(event.is_keyboard()) {
+            press(cx);
+        }
+        return;
+    };
+    let outcome = state
+        .borrow_mut()
+        .click(event.is_keyboard(), event.click_count());
+    match outcome {
+        TapClick::Ignore => {}
+        TapClick::Main => press(cx),
+        TapClick::Double => double(cx),
+        TapClick::Wait => {
+            let weak = Rc::downgrade(state);
+            let press = press.clone();
+            let interval = if window.last_input_was_touch() {
+                Duration::from_millis(400)
+            } else {
+                double_click_interval()
+            };
+            let task = cx.spawn(async move |cx| {
+                cx.background_executor().timer(interval).await;
+                cx.update(|cx| {
+                    let Some(state) = weak.upgrade() else {
+                        return;
+                    };
+                    let run = state.borrow_mut().expire();
+                    if run {
+                        press(cx);
+                    }
+                });
+            });
+            state.borrow_mut().task = Some(task);
+        }
+    }
+}
+
+/// Forward an inner control's `on_click` (for example a Material button whose
+/// `BlockMouseExceptScroll` hitbox and focus handle sit inside [`ButtonGesture`])
+/// through the shared gesture state so short taps, keyboard activation, double
+/// taps, and post-repeat release suppression behave identically.
+pub fn dispatch_button_gesture_click(
+    state_key: &str,
+    event: &ClickEvent,
+    press: &Press,
+    double: Option<&Press>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let state =
+        ACTIVE_BUTTON_GESTURES.with(|map| map.borrow().get(state_key).and_then(Weak::upgrade));
+    if let Some(state) = state {
+        handle_click_with_state(&state, event, press, double, window, cx);
+    } else {
+        cx.stop_propagation();
+        press(cx);
+    }
+}
+
 struct TapMount {
+    state_key: String,
     state: Rc<RefCell<TapState>>,
     _activation: Subscription,
 }
 impl Drop for TapMount {
     fn drop(&mut self) {
         self.state.borrow_mut().cancel();
+        unregister_button_gesture(&self.state_key, &self.state);
     }
 }
 
 #[derive(IntoElement)]
 pub struct ButtonGesture {
     pub key: ElementId,
+    pub state_key: String,
     pub element: Stateful<Div>,
     pub press: Press,
     pub double: Option<Press>,
     pub window_drag: bool,
+    pub repeat: Option<RepeatConfig>,
+    pub attach_click: bool,
 }
 impl RenderOnce for ButtonGesture {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let entity = window.use_keyed_state(self.key, cx, |window, cx| {
+        let state_key = self.state_key;
+        let mount_key = state_key.clone();
+        let entity = window.use_keyed_state(self.key, cx, move |window, cx| {
             let state = Rc::new(RefCell::new(TapState::default()));
             let activation =
                 cx.observe_window_activation(window, |mount: &mut TapMount, window, _| {
@@ -146,50 +431,113 @@ impl RenderOnce for ButtonGesture {
                     }
                 });
             TapMount {
+                state_key: mount_key,
                 state,
                 _activation: activation,
             }
         });
         let state = entity.read(cx).state.clone();
+        {
+            let mut tap = state.borrow_mut();
+            tap.enabled = true;
+            tap.press = Some(self.press.clone());
+            if self.repeat.is_none() {
+                tap.stop_repeat();
+            }
+            tap.repeat = self.repeat;
+        }
+        register_button_gesture(&state_key, &state);
         let tracking = state.clone();
         let listeners = canvas(
             |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
             move |_, hitbox, window, _| {
                 let state = tracking.clone();
                 let touch_hitbox = hitbox.clone();
-                window.on_mouse_event(move |event: &TouchEvent, phase, window, _| {
+                window.on_mouse_event(move |event: &TouchEvent, phase, window, cx| {
                     if phase != DispatchPhase::Capture {
                         return;
                     }
-                    let mut tap = state.borrow_mut();
-                    if event.phase == TouchPhase::Started {
-                        // A parent Swipe may have consumed the previous
-                        // contact's move/end before this observer saw it.
-                        if touch_hitbox.is_hovered(window) {
-                            tap.touch_down(event.id, position(event.position));
+                    let mut should_start_repeat = false;
+                    {
+                        let mut tap = state.borrow_mut();
+                        if event.phase == TouchPhase::Started {
+                            // A parent Swipe may have consumed the previous
+                            // contact's move/end before this observer saw it.
+                            if touch_hitbox.is_hovered(window) {
+                                tap.touch_down(event.id, position(event.position));
+                                should_start_repeat = tap.repeat.is_some();
+                            }
+                        } else if tap.touch == Some(event.id) {
+                            match event.phase {
+                                TouchPhase::Moved => {
+                                    tap.motion(position(event.position));
+                                    if !touch_hitbox.is_hovered(window) {
+                                        tap.stop_repeat();
+                                    }
+                                }
+                                TouchPhase::Cancelled => {
+                                    tap.cancel();
+                                    tap.touch = None;
+                                }
+                                TouchPhase::Ended => {
+                                    let was_repeated = tap.repeated;
+                                    tap.stop_repeat();
+                                    tap.motion(position(event.position));
+                                    tap.touch = None;
+                                    if was_repeated {
+                                        tap.down = None;
+                                        window.prevent_default();
+                                    }
+                                }
+                                TouchPhase::Started => {}
+                            }
                         }
-                    } else if tap.touch == Some(event.id) {
-                        tap.motion(position(event.position));
-                        if event.phase == TouchPhase::Cancelled {
-                            tap.cancel();
-                        }
-                        if matches!(event.phase, TouchPhase::Ended | TouchPhase::Cancelled) {
-                            tap.touch = None;
+                    }
+                    if should_start_repeat {
+                        start_repeat(&state, cx);
+                    }
+                });
+                let state = tracking.clone();
+                let lp_hitbox = hitbox.clone();
+                window.on_mouse_event(move |event: &LongPressEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Capture {
+                        return;
+                    }
+                    let tap = state.borrow();
+                    let active_repeat = tap.repeat.is_some()
+                        && !tap.dragged
+                        && lp_hitbox.is_hovered(window)
+                        && (tap.touch.is_some() || tap.down.is_some());
+                    if active_repeat {
+                        cx.stop_propagation();
+                        if tap.repeated && event.phase == TouchPhase::Started {
+                            window.prevent_default();
                         }
                     }
                 });
                 let state = tracking.clone();
-                window.on_mouse_event(move |event: &MouseDownEvent, phase, window, _| {
+                let down_hitbox = hitbox.clone();
+                window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
                     if phase == DispatchPhase::Capture
                         && event.button == MouseButton::Left
-                        && hitbox.is_hovered(window)
+                        && down_hitbox.is_hovered(window)
                     {
-                        state
-                            .borrow_mut()
-                            .down(position(event.position), event.click_count);
+                        let from_touch = window.last_input_was_touch();
+                        let should_start_repeat = {
+                            let mut tap = state.borrow_mut();
+                            if from_touch && tap.repeated {
+                                return;
+                            }
+                            tap.down(position(event.position), event.click_count);
+                            !from_touch && tap.repeat.is_some()
+                        };
+                        if should_start_repeat {
+                            start_repeat(&state, cx);
+                        }
                     }
                 });
                 let state = tracking.clone();
+                let move_hitbox = hitbox.clone();
                 let window_drag = self.window_drag;
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
                     if phase == DispatchPhase::Capture {
@@ -212,13 +560,40 @@ impl RenderOnce for ButtonGesture {
                             window.start_window_move();
                         } else {
                             state.motion(position(event.position));
+                            if state.down.is_some() && !move_hitbox.is_hovered(window) {
+                                state.stop_repeat();
+                            }
                         }
                     }
                 });
                 let state = tracking.clone();
                 window.on_mouse_event(move |event: &MouseUpEvent, phase, _, _| {
                     if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
-                        state.borrow_mut().motion(position(event.position));
+                        let mut tap = state.borrow_mut();
+                        tap.stop_repeat();
+                        tap.motion(position(event.position));
+                    }
+                });
+                let state = tracking.clone();
+                window.on_mouse_event(move |_: &MouseExitEvent, phase, _, _| {
+                    if phase == DispatchPhase::Capture {
+                        let mut tap = state.borrow_mut();
+                        if tap.down.is_some() {
+                            tap.stop_repeat();
+                        }
+                    }
+                });
+                let state = tracking.clone();
+                window.on_mouse_event(move |_: &ScrollEvent, phase, _, _| {
+                    if phase == DispatchPhase::Capture {
+                        let mut tap = state.borrow_mut();
+                        if tap.repeat_task.is_some() {
+                            if tap.touch.is_some() {
+                                tap.cancel();
+                            } else {
+                                tap.stop_repeat();
+                            }
+                        }
                     }
                 });
                 let state = tracking.clone();
@@ -231,50 +606,16 @@ impl RenderOnce for ButtonGesture {
         )
         .absolute()
         .size_full();
-        self.element
-            .relative()
-            .child(listeners)
-            .on_click(move |event: &ClickEvent, window, cx| {
-                cx.stop_propagation();
-                let Some(double) = &self.double else {
-                    let dragged = !event.is_keyboard() && state.borrow().dragged;
-                    state.borrow_mut().down = None;
-                    if !dragged {
-                        (self.press)(cx);
-                    }
-                    return;
-                };
-                let outcome = state
-                    .borrow_mut()
-                    .click(event.is_keyboard(), event.click_count());
-                match outcome {
-                    TapClick::Ignore => {}
-                    TapClick::Main => (self.press)(cx),
-                    TapClick::Double => double(cx),
-                    TapClick::Wait => {
-                        let weak = Rc::downgrade(&state);
-                        let press = self.press.clone();
-                        let interval = if window.last_input_was_touch() {
-                            Duration::from_millis(400)
-                        } else {
-                            double_click_interval()
-                        };
-                        let task = cx.spawn(async move |cx| {
-                            cx.background_executor().timer(interval).await;
-                            cx.update(|cx| {
-                                let Some(state) = weak.upgrade() else {
-                                    return;
-                                };
-                                let run = state.borrow_mut().expire();
-                                if run {
-                                    press(cx);
-                                }
-                            });
-                        });
-                        state.borrow_mut().task = Some(task);
-                    }
-                }
+        let element = self.element.relative().child(listeners);
+        if self.attach_click {
+            let press = self.press;
+            let double = self.double;
+            element.on_click(move |event: &ClickEvent, window, cx| {
+                handle_click_with_state(&state, event, &press, double.as_ref(), window, cx);
             })
+        } else {
+            element
+        }
     }
 }
 
@@ -804,6 +1145,38 @@ mod tests {
         assert!(!tap.expire());
     }
     #[test]
+    fn repeat_config_defaults_and_tap_state_suppresses_post_repeat_click() {
+        let fallback = RepeatConfig::from_secs(0.0, f64::NAN);
+        assert_eq!(
+            fallback.delay,
+            Duration::from_secs_f64(DEFAULT_REPEAT_DELAY)
+        );
+        assert_eq!(
+            fallback.interval,
+            Duration::from_secs_f64(DEFAULT_REPEAT_INTERVAL)
+        );
+        let custom = RepeatConfig::from_secs(0.4, 0.08);
+        assert_eq!(custom.delay, Duration::from_millis(400));
+        assert_eq!(custom.interval, Duration::from_millis(80));
+
+        let mut tap = TapState::default();
+        tap.down((0.0, 0.0), 1);
+        assert!(tap.consume_single_click(false));
+
+        tap.down((0.0, 0.0), 1);
+        tap.repeated = true;
+        assert!(
+            !tap.consume_single_click(false),
+            "release after repeat must not fire an extra click"
+        );
+        assert!(
+            tap.consume_single_click(true),
+            "keyboard activation always fires once"
+        );
+        tap.down((0.0, 0.0), 1);
+        assert!(tap.consume_single_click(false));
+    }
+    #[test]
     fn swipe_threshold_dominance_and_axis_signs() {
         let mut drag = SwipeState::default();
         drag.begin((0.0, 0.0), 50.0);
@@ -935,10 +1308,13 @@ mod touch_dispatch_tests {
             let double = self.double.clone();
             ButtonGesture {
                 key: "tap-state".into(),
+                state_key: "test/tap-state".into(),
                 element: div().id("tap-button").w(px(200.)).h(px(100.)),
                 press: Rc::new(move |_| main.set(main.get() + 1)),
                 double: Some(Rc::new(move |_| double.set(double.get() + 1))),
                 window_drag: false,
+                repeat: None,
+                attach_click: true,
             }
         }
     }
@@ -1030,5 +1406,238 @@ mod touch_dispatch_tests {
         assert_eq!(main.get(), 0);
         clock(cx, 2);
         assert_eq!((main.get(), double.get()), (1, 0));
+    }
+
+    struct RepeatHarness {
+        enabled: bool,
+        repeat: bool,
+        count: Rc<Cell<usize>>,
+    }
+    impl Render for RepeatHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let state_key = "test/repeat-btn#tap".to_string();
+            let base = div().id("repeat-btn").w(px(120.)).h(px(40.));
+            if !self.enabled {
+                cancel_button_gesture(&state_key);
+                return base.into_any_element();
+            }
+            let count = self.count.clone();
+            let press: Press = Rc::new(move |_| count.set(count.get() + 1));
+            if !self.repeat {
+                cancel_button_gesture(&state_key);
+                return base
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        press(cx);
+                    })
+                    .into_any_element();
+            }
+            ButtonGesture {
+                key: "repeat-btn#tap".into(),
+                state_key,
+                element: base,
+                press,
+                double: None,
+                window_drag: false,
+                repeat: Some(RepeatConfig::from_secs(
+                    DEFAULT_REPEAT_DELAY,
+                    DEFAULT_REPEAT_INTERVAL,
+                )),
+                attach_click: true,
+            }
+            .into_any_element()
+        }
+    }
+
+    #[gpui::test]
+    fn mouse_repeat_fires_on_hold_and_suppresses_release_click(cx: &mut TestAppContext) {
+        use gpui::Modifiers;
+
+        let count = Rc::new(Cell::new(0));
+        let window = cx.add_window({
+            let count = count.clone();
+            move |_, _| RepeatHarness {
+                enabled: true,
+                repeat: true,
+                count,
+            }
+        });
+        let handle = gpui::AnyWindowHandle::from(window);
+        let inside = point(px(40.), px(20.));
+        let outside = point(px(200.), px(20.));
+
+        // 1. Short click (< 350ms) fires exactly once on release.
+        cx.update_window(handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            window.dispatch_event(
+                MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: inside,
+                    modifiers: Modifiers::default(),
+                    click_count: 1,
+                    first_mouse: false,
+                }
+                .to_platform_input(),
+                cx,
+            );
+        })
+        .unwrap();
+        clock(cx, 120);
+        assert_eq!(count.get(), 0);
+        cx.update_window(handle, |_, window, cx| {
+            window.dispatch_event(
+                MouseUpEvent {
+                    button: MouseButton::Left,
+                    position: inside,
+                    modifiers: Modifiers::default(),
+                    click_count: 1,
+                }
+                .to_platform_input(),
+                cx,
+            );
+        })
+        .unwrap();
+        clock(cx, 500);
+        assert_eq!(count.get(), 1);
+
+        // 2. Hold past delay (350ms) + two intervals (100ms each) = 3 fires;
+        //    release must not add a 4th click.
+        cx.update_window(handle, |_, window, cx| {
+            window.dispatch_event(
+                MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: inside,
+                    modifiers: Modifiers::default(),
+                    click_count: 1,
+                    first_mouse: false,
+                }
+                .to_platform_input(),
+                cx,
+            );
+        })
+        .unwrap();
+        clock(cx, 340);
+        assert_eq!(count.get(), 1);
+        clock(cx, 20);
+        assert_eq!(count.get(), 2);
+        clock(cx, 100);
+        assert_eq!(count.get(), 3);
+        clock(cx, 100);
+        assert_eq!(count.get(), 4);
+        cx.update_window(handle, |_, window, cx| {
+            window.dispatch_event(
+                MouseUpEvent {
+                    button: MouseButton::Left,
+                    position: inside,
+                    modifiers: Modifiers::default(),
+                    click_count: 1,
+                }
+                .to_platform_input(),
+                cx,
+            );
+        })
+        .unwrap();
+        clock(cx, 300);
+        assert_eq!(count.get(), 4);
+
+        // 3. Moving pointer outside button bounds immediately stops repeat.
+        cx.update_window(handle, |_, window, cx| {
+            window.dispatch_event(
+                MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: inside,
+                    modifiers: Modifiers::default(),
+                    click_count: 1,
+                    first_mouse: false,
+                }
+                .to_platform_input(),
+                cx,
+            );
+        })
+        .unwrap();
+        clock(cx, 360);
+        assert_eq!(count.get(), 5);
+        cx.update_window(handle, |_, window, cx| {
+            window.dispatch_event(
+                MouseMoveEvent {
+                    position: outside,
+                    pressed_button: Some(MouseButton::Left),
+                    modifiers: Modifiers::default(),
+                }
+                .to_platform_input(),
+                cx,
+            );
+        })
+        .unwrap();
+        clock(cx, 400);
+        assert_eq!(count.get(), 5);
+    }
+
+    #[gpui::test]
+    fn touch_repeat_and_disable_while_held_stop_cleanly(cx: &mut TestAppContext) {
+        let count = Rc::new(Cell::new(0));
+        let window = cx.add_window({
+            let count = count.clone();
+            move |_, _| RepeatHarness {
+                enabled: true,
+                repeat: true,
+                count,
+            }
+        });
+        let handle = gpui::AnyWindowHandle::from(window);
+        let send_touch = |cx: &mut TestAppContext, id: u64, phase: TouchPhase, x: f32| {
+            cx.update_window(handle, |_, window, cx| {
+                window.dispatch_event(
+                    TouchEvent {
+                        id: TouchId(id),
+                        phase,
+                        position: point(px(x), px(20.)),
+                        predicted_position: None,
+                        force: None,
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+
+        cx.update_window(handle, |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+
+        // Touch hold across both repeat delay (350ms) and GPUI long-press (500ms).
+        send_touch(cx, 1, TouchPhase::Started, 40.);
+        clock(cx, 360);
+        assert_eq!(count.get(), 1);
+        clock(cx, 200);
+        assert_eq!(count.get(), 3);
+        send_touch(cx, 1, TouchPhase::Ended, 40.);
+        clock(cx, 300);
+        assert_eq!(
+            count.get(),
+            3,
+            "touch release after repeat must not synthesize an extra click"
+        );
+
+        // Disabling the button mid-hold cancels the repeat task immediately even
+        // though the disabled branch skips mounting ButtonGesture.
+        send_touch(cx, 2, TouchPhase::Started, 40.);
+        clock(cx, 360);
+        assert_eq!(count.get(), 4);
+        window
+            .update(cx, |view, _, cx| {
+                view.enabled = false;
+                cx.notify();
+            })
+            .unwrap();
+        cx.update_window(handle, |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+        clock(cx, 500);
+        assert_eq!(
+            count.get(),
+            4,
+            "repeat must stop immediately once enabled becomes false"
+        );
     }
 }

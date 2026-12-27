@@ -22,7 +22,7 @@ impl Generator<'_> {
         self.children(
             out,
             &format!(
-                "b::ContentButton(p, c, b::ContentButtonProps {{ id: {}, label: {}, enabled: {}, style: {}, pick: {}, paste: {}, shape: {}, menu: {}, double_tap: {}, cursor: {}, window_drag: {} }}, {}, ",
+                "b::ContentButton(p, c, b::ContentButtonProps {{ id: {}, label: {}, enabled: {}, style: {}, pick: {}, paste: {}, shape: {}, menu: {}, double_tap: {}, cursor: {}, window_drag: {}, repeat: {}, repeat_delay: {}, repeat_interval: {} }}, {}, ",
                 self.id(element),
                 some(self.text_prop(element, "label")),
                 self.enabled(element),
@@ -34,6 +34,9 @@ impl Generator<'_> {
                 self.child_action(element, "DoubleTap"),
                 Self::keyword(element, "cursor"),
                 self.value(element, "window_drag"),
+                self.value(element, "repeat"),
+                Self::number(element, "repeat_delay"),
+                Self::number(element, "repeat_interval"),
                 self.action(element),
             ),
             &element.children,
@@ -49,7 +52,7 @@ impl Generator<'_> {
 
     pub(super) fn button(&self, out: &mut Out, element: &Element) {
         out.line(format!(
-            "b::Button(p, c, b::ButtonProps {{ id: {}, label: {}, icon: {}, role: {}, prominence: {}, enabled: {}, style: {}, pick: {}, paste: {}, shape: {}, fill: {}, menu: {}, double_tap: {}, cursor: {}, window_drag: {} }}, {});",
+            "b::Button(p, c, b::ButtonProps {{ id: {}, label: {}, icon: {}, role: {}, prominence: {}, enabled: {}, style: {}, pick: {}, paste: {}, shape: {}, fill: {}, menu: {}, double_tap: {}, cursor: {}, window_drag: {}, repeat: {}, repeat_delay: {}, repeat_interval: {} }}, {});",
             self.id(element),
             some(self.text_prop(element, "label")),
             Self::icon(element, "icon"),
@@ -65,6 +68,9 @@ impl Generator<'_> {
             self.child_action(element, "DoubleTap"),
             Self::keyword(element, "cursor"),
             self.value(element, "window_drag"),
+            self.value(element, "repeat"),
+            Self::number(element, "repeat_delay"),
+            Self::number(element, "repeat_interval"),
             self.action(element),
         ));
         self.shortcut(
@@ -77,7 +83,7 @@ impl Generator<'_> {
 
     pub(super) fn icon_button(&self, out: &mut Out, element: &Element) {
         out.line(format!(
-            "b::IconButton(p, c, b::IconButtonProps {{ id: {}, icon: {}, label: {}, enabled: {}, style: {}, pick: {}, paste: {}, font_size: {}, diameter: {}, prominence: {}, icon_progress: {}, badge_icon: {}, badge_visible: {}, color: {} }}, {});",
+            "b::IconButton(p, c, b::IconButtonProps {{ id: {}, icon: {}, label: {}, enabled: {}, style: {}, pick: {}, paste: {}, font_size: {}, diameter: {}, prominence: {}, icon_progress: {}, badge_icon: {}, badge_visible: {}, color: {}, repeat: {}, repeat_delay: {}, repeat_interval: {} }}, {});",
             self.id(element),
             string(element.icon("icon").unwrap_or("circle")),
             some(self.text_prop(element, "label")),
@@ -92,6 +98,9 @@ impl Generator<'_> {
             some(element.icon("badge_icon").map(string)),
             some(element.expr("badge_visible").map(|value| self.getter(value))),
             Self::keyword(element, "color"),
+            self.value(element, "repeat"),
+            Self::number(element, "repeat_delay"),
+            Self::number(element, "repeat_interval"),
             self.action(element),
         ));
         self.shortcut(

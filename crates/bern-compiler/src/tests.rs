@@ -6079,6 +6079,34 @@ fn pointer_events_attach_to_visual_elements() {
             r#"Button(id: b, label: app.title, window_drag: draft.size) => app.add(1)"#,
             "bool",
         ),
+        (
+            r#"Button(id: b, label: app.title, repeat: draft.size) => app.add(1)"#,
+            "bool",
+        ),
+        (
+            r#"Button(id: b, label: app.title, repeat_delay: 0.3) => app.add(1)"#,
+            "`repeat_delay` on `Button` requires `repeat`",
+        ),
+        (
+            r#"IconButton(id: b, icon: "arrow.uturn.backward", label: app.title, repeat_interval: 0.1) => app.add(1)"#,
+            "`repeat_interval` on `IconButton` requires `repeat`",
+        ),
+        (
+            r#"Button(id: b, label: app.title, repeat: true, repeat_delay: 0) => app.add(1)"#,
+            "`repeat_delay` on `Button` must be greater than 0",
+        ),
+        (
+            r#"Button(id: b, label: app.title, repeat: true, repeat_interval: -0.1) => app.add(1)"#,
+            "`repeat_interval` on `Button` must be greater than 0",
+        ),
+        (
+            r#"Button(id: b, label: app.title, repeat: true, window_drag: true) => app.add(1)"#,
+            "`repeat` on `Button` cannot be combined with `window_drag`",
+        ),
+        (
+            r#"Button(id: b, label: app.title, repeat: true) { DoubleTap => app.add(2) Text(content: app.title) } => app.add(1)"#,
+            "`repeat` on `Button` cannot be combined with `DoubleTap`",
+        ),
     ] {
         let message = errors(body);
         assert!(message.contains(expected), "{body}: {message}");
@@ -6103,6 +6131,10 @@ fn pointer_events_attach_to_visual_elements() {
                 Text(content: app.title)
             } => app.add(3)
         }
+        Row {
+            Button(id: rep_btn, label: app.title, repeat: window.touch, repeat_delay: 0.4, repeat_interval: 0.08) => app.add(4)
+            IconButton(id: rep_icon, icon: "arrow.uturn.backward", label: app.title, repeat: window.touch) => app.add(5)
+        }
     }"#,
     ))
     .unwrap_or_else(|errors| panic!("{errors:?}"));
@@ -6110,6 +6142,7 @@ fn pointer_events_attach_to_visual_elements() {
     let mut hover_fields = 0usize;
     let mut hover_actions = 0usize;
     let mut window_drag_buttons = 0usize;
+    let mut repeat_controls = 0usize;
     page.body.walk(&mut |node| {
         if let ir::Node::Element(element) = node {
             if element.kind == "Hover" {
@@ -6123,11 +6156,17 @@ fn pointer_events_attach_to_visual_elements() {
             if element.kind == "Button" && element.expr("window_drag").is_some() {
                 window_drag_buttons += 1;
             }
+            if matches!(element.kind.as_str(), "Button" | "IconButton")
+                && element.expr("repeat").is_some()
+            {
+                repeat_controls += 1;
+            }
         }
     });
     assert_eq!(hover_fields, 4);
     assert_eq!(hover_actions, 1);
     assert_eq!(window_drag_buttons, 1);
+    assert_eq!(repeat_controls, 2);
 }
 
 #[test]

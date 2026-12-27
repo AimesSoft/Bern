@@ -78,14 +78,18 @@ impl Generator<'_> {
                     "BernControl({target}, \"button\", {label}, {enabled}, BernControlActions(activate = {{ {action} }}{file}))"
                 ));
                 self.shortcut(out, item, &action);
+                let repeat_args = self.repeat_args(item);
                 match item.icon("icon") {
                     Some(icon) => out.line(format!(
-                        "BernIconButton({label}, {}, {enabled}, Modifier.testTag({target})) {{ {action} }}",
+                        "BernIconButton({label}, {}, {enabled}, Modifier.testTag({target}){repeat_args}) {{ {action} }}",
                         Self::icon(Some(icon))
                     )),
-                    None => out.line(format!(
-                        "TextButton(onClick = {{ {action} }}, enabled = {enabled}, modifier = Modifier.testTag({target})) {{ Text({label}) }}"
-                    )),
+                    None => {
+                        let repeat_mod = self.repeat_modifier(item, &enabled, &action);
+                        out.line(format!(
+                            "TextButton(onClick = {{ {action} }}, enabled = {enabled}, modifier = Modifier.testTag({target}){repeat_mod}) {{ Text({label}) }}"
+                        ))
+                    }
                 }
             }
             "Picker" => self.picker_in(out, item, ctx, true),

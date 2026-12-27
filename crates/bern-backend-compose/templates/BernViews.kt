@@ -727,6 +727,9 @@ fun BernButton(
     fill: Boolean = false,
     modifier: Modifier = Modifier,
     onDoubleTap: (() -> Unit)? = null,
+    repeat: Boolean = false,
+    repeatDelayMs: Long = 350L,
+    repeatIntervalMs: Long = 100L,
     onClick: () -> Unit,
 ) {
     val textStyle = when (style?.size) {
@@ -750,6 +753,7 @@ fun BernButton(
     var sized = modifier.bernDoubleTap(enabled, onClick, onDoubleTap).bernTelevisionFocus(form)
     if (fill) sized = sized.fillMaxWidth()
     if (height != null) sized = sized.height(height)
+    sized = sized.bernRepeat(enabled, repeat, repeatDelayMs, repeatIntervalMs, onClick)
     val material: @Composable (Modifier, MutableInteractionSource?) -> Unit = { modifier, interaction ->
         when (prominence) {
             BernProminence.Prominent -> Button(
@@ -802,6 +806,9 @@ fun BernIconButton(
     badgeIcon: ImageVector? = null,
     badgeVisible: Boolean = true,
     color: BernColor? = null,
+    repeat: Boolean = false,
+    repeatDelayMs: Long = 350L,
+    repeatIntervalMs: Long = 100L,
     onClick: () -> Unit,
 ) {
     val iconModifier = if (iconSize != null) Modifier.size(bernIconSize(iconSize)) else Modifier
@@ -822,6 +829,7 @@ fun BernIconButton(
         }
     }
     val content: @Composable RowScope.() -> Unit = { glyph() }
+    val repeating = modifier.bernRepeat(enabled, repeat, repeatDelayMs, repeatIntervalMs, onClick)
     val material: @Composable (Modifier, MutableInteractionSource?) -> Unit = { modifier, interaction ->
         val sized = (if (diameter != null) modifier.size(diameter) else modifier).bernTelevisionFocus(CircleShape)
         when {
@@ -833,14 +841,14 @@ fun BernIconButton(
         }
     }
     if (style == null) {
-        material(modifier, null)
+        material(repeating, null)
     } else {
         // A styled one with a diameter is that size both ways, the icon in
         // its middle, so the style's corner can round it into a circle.
         if (diameter != null) {
-            BernStyledButton(style.copy(padding = 0.0), enabled, modifier.size(diameter), onClick, material, content)
+            BernStyledButton(style.copy(padding = 0.0), enabled, repeating.size(diameter), onClick, material, content)
         } else {
-            BernStyledButton(style, enabled, modifier, onClick, material, content)
+            BernStyledButton(style, enabled, repeating, onClick, material, content)
         }
     }
 }
@@ -3367,12 +3375,14 @@ fun BernTooltip(
     placement: String? = null,
     detail: String? = null,
     detailDelay: Double? = null,
+    enableLongPress: Boolean = true,
     child: @Composable () -> Unit,
 ) {
     val enabled = bernTooltipsEnabled.value
+    val userInput = enabled && enableLongPress
     val tooltipState = rememberTooltipState()
-    LaunchedEffect(enabled) {
-        if (!enabled) tooltipState.dismiss()
+    LaunchedEffect(userInput) {
+        if (!userInput) tooltipState.dismiss()
     }
     val density = LocalDensity.current
     val provider = if (placement != null) {
@@ -3431,7 +3441,7 @@ fun BernTooltip(
             }
         },
         state = tooltipState,
-        enableUserInput = enabled,
+        enableUserInput = userInput,
     ) {
         child()
     }

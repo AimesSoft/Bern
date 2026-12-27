@@ -137,23 +137,70 @@ impl Generator<'_> {
     }
 
     fn button_inner(&self, out: &mut Out, element: &Element, ctx: &Ctx, anchor: Option<&str>) {
-        let label = self.text_prop(element, "label").unwrap_or_default();
         let (raw_action, file) = self.pressed(element);
         let action = if anchor.is_some() {
             format!("bernActivateAnchor(); {raw_action}")
         } else {
             raw_action
         };
+        let enabled = element.expr("enabled").map(|expr| self.expr(expr));
+        if let Some(repeat_expr) = element.expr("repeat").map(|expr| self.expr(expr)) {
+            let delay = double(element.number("repeat_delay").unwrap_or(0.35));
+            let interval = double(element.number("repeat_interval").unwrap_or(0.10));
+            let enabled_arg = enabled.as_deref().unwrap_or("true");
+            out.open(format!(
+                "BernRepeatTrigger(repeating: {repeat_expr}, enabled: {enabled_arg}, delay: {delay}, interval: {interval}, action: {{"
+            ));
+            out.line(&action);
+            out.close("}) { bernRepeatAction in");
+            out.indent += 1;
+            self.button_body(
+                out,
+                element,
+                ctx,
+                anchor,
+                &action,
+                "bernRepeatAction()",
+                &file,
+                enabled.as_deref(),
+            );
+            out.close("}");
+        } else {
+            self.button_body(
+                out,
+                element,
+                ctx,
+                anchor,
+                &action,
+                &action,
+                &file,
+                enabled.as_deref(),
+            );
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn button_body(
+        &self,
+        out: &mut Out,
+        element: &Element,
+        ctx: &Ctx,
+        anchor: Option<&str>,
+        action: &str,
+        button_action: &str,
+        file: &str,
+        enabled: Option<&str>,
+    ) {
+        let label = self.text_prop(element, "label").unwrap_or_default();
         let role = match element.keyword("role") {
             Some("destructive") => "role: .destructive, ",
             Some("cancel") => "role: .cancel, ",
             _ => "",
         };
         out.open(format!("SwiftUI.Button({role}action: {{"));
-        out.line(&action);
+        out.line(button_action);
         out.close("}) {");
         out.indent += 1;
-        let enabled = element.expr("enabled").map(|expr| self.expr(expr));
         if element.kind == "Button" && element.has_content() {
             // The content is what the button shows; the label names it.
             if ctx.toolbar
@@ -201,28 +248,28 @@ impl Generator<'_> {
             out.line(format!(
                 ".accessibilityLabel(SwiftUI.Text(verbatim: {label}))"
             ));
-            if let Some(line) = self.shortcut_line(element, Some(&action)) {
+            if let Some(line) = self.shortcut_line(element, Some(action)) {
                 out.line(line);
             }
             if element.keyword("default_focus") == Some("true") {
                 out.line(".bernDefaultFocus()");
             }
-            if let Some(enabled) = &enabled {
+            if let Some(enabled) = enabled {
                 out.line(format!(".disabled(!({enabled}))"));
             }
             if let Some(cursor) = element.keyword("cursor") {
                 out.line(format!(
                     ".bernCursor({}, enabled: {})",
                     string(cursor),
-                    enabled.as_deref().unwrap_or("true")
+                    enabled.unwrap_or("true")
                 ));
             }
             out.line(format!(
                 ".bernControl({}, role: \"button\", label: {label}, enabled: {}, actions: BernControlActions(activate: {{ {action} }}{file}))",
                 self.target(element, ctx),
-                enabled.unwrap_or_else(|| "true".into())
+                enabled.unwrap_or("true")
             ));
-            self.button_interaction(out, element, &action);
+            self.button_interaction(out, element, action);
             return;
         }
         let icon = element.icon("icon");
@@ -410,28 +457,28 @@ impl Generator<'_> {
                 }
             }
         }
-        if let Some(line) = self.shortcut_line(element, Some(&action)) {
+        if let Some(line) = self.shortcut_line(element, Some(action)) {
             out.line(line);
         }
         if element.keyword("default_focus") == Some("true") {
             out.line(".bernDefaultFocus()");
         }
-        if let Some(enabled) = &enabled {
+        if let Some(enabled) = enabled {
             out.line(format!(".disabled(!({enabled}))"));
         }
         if let Some(cursor) = element.keyword("cursor") {
             out.line(format!(
                 ".bernCursor({}, enabled: {})",
                 string(cursor),
-                enabled.as_deref().unwrap_or("true")
+                enabled.unwrap_or("true")
             ));
         }
         out.line(format!(
             ".bernControl({}, role: \"button\", label: {label}, enabled: {}, actions: BernControlActions(activate: {{ {action} }}{file}))",
             self.target(element, ctx),
-            enabled.unwrap_or_else(|| "true".into())
+            enabled.unwrap_or("true")
         ));
-        self.button_interaction(out, element, &action);
+        self.button_interaction(out, element, action);
     }
 
     fn button_interaction(&self, out: &mut Out, element: &Element, single: &str) {

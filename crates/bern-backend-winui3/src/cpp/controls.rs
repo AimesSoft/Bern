@@ -116,6 +116,12 @@ impl Generator<'_> {
                     .then(|| element.expr("window_drag").map(|value| self.getter(value)))
                     .flatten(),
             ),
+            (
+                "repeat",
+                element.expr("repeat").map(|value| self.getter(value)),
+            ),
+            ("repeatDelay", Self::number(element, "repeat_delay")),
+            ("repeatInterval", Self::number(element, "repeat_interval")),
         ]);
         if kind == "Button" && element.has_content() {
             self.call(

@@ -35,6 +35,7 @@
 #include <QHoverEvent>
 #include <QIcon>
 #include <QImage>
+#include <QInputDevice>
 #include <QInputDialog>
 #include <QInputMethod>
 #include <QInputMethodEvent>
@@ -1522,6 +1523,9 @@ struct ButtonProps {
     std::vector<std::optional<MenuItemDef>> menu;
     Act doubleTap;
     Get windowDrag;
+    Get repeat;
+    double repeatDelay = 0.35;
+    double repeatInterval = 0.1;
 };
 
 struct IconButtonProps {
@@ -1548,6 +1552,9 @@ struct IconButtonProps {
     char const* color = nullptr;
     std::vector<std::optional<MenuItemDef>> menu;
     Act doubleTap;
+    Get repeat;
+    double repeatDelay = 0.35;
+    double repeatInterval = 0.1;
 };
 
 struct TextInputProps {

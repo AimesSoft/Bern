@@ -1776,6 +1776,12 @@ dialog .bern-list > *,
   flex-shrink: 0;
 }
 
+.bern-repeat-button {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
 .bern-button > span {
   overflow: hidden;
   text-overflow: ellipsis;
