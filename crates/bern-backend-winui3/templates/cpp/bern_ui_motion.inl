@@ -768,9 +768,6 @@ inline wchar_t const* RoleKey(std::string_view role) {
         {"focus.indicator", L"FocusStrokeColorOuterBrush", L"SystemControlFocusVisualPrimaryBrush"},
         {"selection.background", L"SubtleFillColorTertiaryBrush", L"SystemControlHighlightListLowBrush"},
         {"selection.foreground", L"TextFillColorPrimaryBrush", L"SystemControlForegroundBaseHighBrush"},
-        {"selection.container", L"SubtleFillColorTertiaryBrush", L"SystemControlHighlightListLowBrush"},
-        {"selection.on_container", L"TextFillColorPrimaryBrush", L"SystemControlForegroundBaseHighBrush"},
-        {"selection.container.hover", L"ControlAltFillColorQuarternaryBrush", L"SystemControlBackgroundListMediumBrush"},
         {"disabled.foreground", L"TextFillColorDisabledBrush", L"SystemControlDisabledBaseMediumLowBrush"},
         {"disabled.surface", L"ControlFillColorDisabledBrush", L"SystemControlDisabledBaseLowBrush"},
         {"fill.subtle", L"SubtleFillColorSecondaryBrush", L"SystemControlBackgroundListLowBrush"},
@@ -788,6 +785,12 @@ inline wchar_t const* RoleKey(std::string_view role) {
 inline std::optional<std::pair<uint32_t, uint32_t>> RoleFallback(std::string_view role) {
     if (role == "status.success") return std::pair<uint32_t, uint32_t>{0x0F7B0F, 0x6CCB5F};
     if (role == "status.warning") return std::pair<uint32_t, uint32_t>{0x9D5D00, 0xFCE100};
+    // Selection container roles keep their own light/dark colors instead of
+    // sharing Fluent system brush resources, so runtime palette overrides of
+    // these roles never recolor existing controls or selection backgrounds.
+    if (role == "selection.container") return std::pair<uint32_t, uint32_t>{0xE8E9EF, 0x34353D};
+    if (role == "selection.on_container") return std::pair<uint32_t, uint32_t>{0x1A1A1F, 0xF2F2F7};
+    if (role == "selection.container.hover") return std::pair<uint32_t, uint32_t>{0xDDDEE7, 0x3D3E48};
     return std::nullopt;
 }
 
@@ -1801,6 +1804,12 @@ inline std::optional<winrt::Windows::UI::Color> SystemRoleColor(std::string_view
         return dark ? winrt::Windows::UI::Color{0x14, 0xFF, 0xFF, 0xFF} : winrt::Windows::UI::Color{0x14, 0x00, 0x00, 0x00};
     if (role == "status.error")
         return dark ? winrt::Windows::UI::Color{0xFF, 0xFF, 0x99, 0xA4} : winrt::Windows::UI::Color{0xFF, 0xC4, 0x2B, 0x1C};
+    if (role == "selection.container")
+        return dark ? winrt::Windows::UI::Color{0xFF, 0x34, 0x35, 0x3D} : winrt::Windows::UI::Color{0xFF, 0xE8, 0xE9, 0xEF};
+    if (role == "selection.on_container")
+        return dark ? winrt::Windows::UI::Color{0xFF, 0xF2, 0xF2, 0xF7} : winrt::Windows::UI::Color{0xFF, 0x1A, 0x1A, 0x1F};
+    if (role == "selection.container.hover")
+        return dark ? winrt::Windows::UI::Color{0xFF, 0x3D, 0x3E, 0x48} : winrt::Windows::UI::Color{0xFF, 0xDD, 0xDE, 0xE7};
     return std::nullopt;
 }
 

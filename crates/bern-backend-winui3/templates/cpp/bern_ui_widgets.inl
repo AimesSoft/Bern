@@ -6514,6 +6514,8 @@ inline void Layers(Parent const& p, Ctx const& ctx, LayersProps props, Build con
             PaintWith<controls::Border>(hover, L"Border", L"Background", *style->hover->background,
                 [](controls::Border const& e, media::Brush const& b) { e.Background(b); });
             hover.Visibility(xaml::Visibility::Collapsed);
+            auto root = RootRegion(layers);
+            root->items.insert(root->items.begin(), Region::Entry{hover});
             layers.Children().InsertAt(0, hover);
             auto hoverState = std::make_shared<StyleState>();
             auto syncHover = [weak = winrt::make_weak(hover), hoverState] {

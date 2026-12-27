@@ -75,7 +75,7 @@ style! {
 
 通过 `variant: hero` 引用具名样式变体，通过 `appear:`、`disappear:`、`stagger:`、`reflow:` 与共享元素 `hero:` / `hero_key:` 声明结构过渡。
 
-- `Stack` 也可以用同样的 `style!` 语法声明悬停背景，例如 `Stack.row { background: surface.raised, hover: background(fill.subtle) }`；它在所有桌面端和网页端都会生效，包括按钮或原生视图覆盖在其上时。
+- `Stack` 也可以用同样的 `style!` 语法声明悬停背景，例如 `Stack.row { background: surface.raised, hover: background(fill.subtle) }`；它在所有桌面端和网页端都会生效，包括按钮或原生视图覆盖在其上时。七端的 Stack 悬停统一只支持 `background`，其它悬停效果用于 `Stack` 时会被报告为不支持。
 - 选中行使用 `selection.container` 作为背景、`selection.on_container` 作为文字和图标颜色；`selection.container.hover` 表示选中行上的悬停状态。在 MD3e 中它们映射到 Material 的 `secondaryContainer` / `onSecondaryContainer`，悬停时使用混合后的色调。
 - 所有后端均自动遵循系统的“减少动态效果”设置（`ui = "gpui-md3e"` 下的 Material 动效会自动从 `MotionScheme::Expressive` 切换为 `MotionScheme::Standard`）；本地调试时可使用 `BERN_MOTION=reduce` 模拟减少动态效果，或在 SwiftUI / GPUI 上用 `BERN_MOTION=slow` 以 10 倍慢放逐帧检查动效。
 

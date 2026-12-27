@@ -3870,6 +3870,86 @@ fn stack_content_shadow_stays_in_root_region_and_behind_conditional_children() {
 }
 
 #[test]
+fn stack_hover_overlay_is_tracked_in_root_region() {
+    let widgets = include_str!("../templates/cpp/bern_ui_widgets.inl");
+    let start = widgets
+        .find("if (style->hover && style->hover->background) {")
+        .expect("Stack hover style branch");
+    let end = widgets[start..]
+        .find("// Its texts, icons, pictures and shapes cast the shadow")
+        .map(|offset| start + offset)
+        .expect("end of Stack hover style branch");
+    let block = &widgets[start..end];
+    let root_pos = block
+        .find("auto root = RootRegion(layers);")
+        .expect("hover overlay must resolve the layers root region");
+    let entry_pos = block
+        .find("root->items.insert(root->items.begin(), Region::Entry{hover});")
+        .expect("hover overlay must register in the root region");
+    let insert_pos = block
+        .find("layers.Children().InsertAt(0, hover);")
+        .expect("hover overlay must be inserted into the layers children");
+    assert!(
+        root_pos < entry_pos && entry_pos < insert_pos,
+        "hover overlay must register in the root region before insertion:\n{block}"
+    );
+    assert_eq!(
+        block
+            .matches("layers.Children().InsertAt(0, hover);")
+            .count(),
+        1,
+        "hover overlay must have exactly one insertion site:\n{block}"
+    );
+}
+
+#[test]
+fn selection_container_roles_avoid_shared_system_brush_keys() {
+    let motion = include_str!("../templates/cpp/bern_ui_motion.inl");
+    let role_start = motion
+        .find("inline wchar_t const* RoleKey(std::string_view role) {")
+        .expect("RoleKey definition");
+    let role_end = motion[role_start..]
+        .find("inline std::optional<std::pair<uint32_t, uint32_t>> RoleFallback(")
+        .map(|offset| role_start + offset)
+        .expect("end of RoleKey");
+    let role_key = &motion[role_start..role_end];
+    let fallback_start = motion
+        .find("inline std::optional<std::pair<uint32_t, uint32_t>> RoleFallback(")
+        .expect("RoleFallback definition");
+    let fallback_end = motion[fallback_start..]
+        .find("inline winrt::Windows::UI::Color Rgb(")
+        .map(|offset| fallback_start + offset)
+        .expect("end of RoleFallback");
+    let fallback_fn = &motion[fallback_start..fallback_end];
+    let system_start = motion
+        .find("inline std::optional<winrt::Windows::UI::Color> SystemRoleColor(")
+        .expect("SystemRoleColor definition");
+    let system_end = motion[system_start..]
+        .find("/// A theme dictionary entry for a lightweight styling resource.")
+        .map(|offset| system_start + offset)
+        .expect("end of SystemRoleColor");
+    let system_fn = &motion[system_start..system_end];
+    for role in [
+        "selection.container",
+        "selection.on_container",
+        "selection.container.hover",
+    ] {
+        assert!(
+            !role_key.contains(&format!("\"{role}\"")),
+            "{role} must not reuse a shared system brush key:\n{role_key}"
+        );
+        assert!(
+            fallback_fn.contains(&format!("\"{role}\"")),
+            "RoleFallback missing `{role}`:\n{fallback_fn}"
+        );
+        assert!(
+            system_fn.contains(&format!("\"{role}\"")),
+            "SystemRoleColor missing `{role}`:\n{system_fn}"
+        );
+    }
+}
+
+#[test]
 fn shadowed_icons_composite_atomically_and_button_shadows_start_settled() {
     let pch = include_str!("../templates/cpp/bern_pch.h");
     let core = include_str!("../templates/cpp/bern_ui_core.inl");

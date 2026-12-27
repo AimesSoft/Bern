@@ -53,19 +53,7 @@ pub const SUPPORT: &[StyleSupport] = &[
     StyleSupport {
         component: "Stack",
         base: &["background", "foreground", "border", "corner", "shadow"],
-        states: &[(
-            Hover,
-            &[
-                "background",
-                "foreground",
-                "border",
-                "shadow",
-                "scale",
-                "offset",
-                "opacity",
-                "none",
-            ],
-        )],
+        states: &[(Hover, &["background"])],
     },
     // A form's background is its rows'.
     StyleSupport {
