@@ -81,7 +81,9 @@ private struct BernWebPageView {
     func makeView(_ coordinator: BernWebPageCoordinator) -> WKWebView {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
+        configuration.mediaTypesRequiringUserActionForPlayback = []
         #if os(iOS)
+        configuration.allowsInlineMediaPlayback = true
         // A custom UA alone does not change iPad's desktop environment.
         // Leave the recommended mode untouched unless explicitly requested.
         switch contentMode {
