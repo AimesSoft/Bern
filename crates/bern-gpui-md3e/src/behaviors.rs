@@ -78,7 +78,15 @@ struct Md3SliderElement {
     preview: Rc<dyn Fn(f64)>,
     commit: Rc<dyn Fn(f64)>,
     hover: Option<Rc<dyn Fn(Option<f64>)>>,
+    /// Coalesce pointer-drag preview callbacks for engine-controlled
+    /// continuous sliders so high-rate pointer input does not flood the
+    /// command pipeline. The thumb still moves at full input rate and
+    /// release always commits the final value.
+    throttle_preview: bool,
 }
+
+/// Minimum interval between preview commands during a continuous drag.
+const CONTINUOUS_PREVIEW_INTERVAL: Duration = Duration::from_millis(4);
 
 /// Resolve Bern's optional `step` to `gpui-base`'s `SliderState` step value.
 /// `gpui-base` defaults `SliderState::new()` to `step = 1.0`, which snaps
@@ -164,6 +172,8 @@ impl RenderOnce for Md3SliderElement {
             let last_ext_sub = Rc::clone(&last_external);
             let awaiting_sub = Rc::clone(&awaiting);
             let awaiting_task_sub = Rc::clone(&awaiting_task);
+            let throttle_preview = self.throttle_preview;
+            let last_preview_at: Rc<Cell<Option<Instant>>> = Rc::new(Cell::new(None));
             let sub = cx.subscribe_in(
                 &state,
                 window,
@@ -182,7 +192,16 @@ impl RenderOnce for Md3SliderElement {
                             awaiting_task_sub.borrow_mut().take();
                         }
                         if let Some(preview) = preview {
-                            preview(f64::from(*v));
+                            let dragging = mouse_drag_sub.get() || touch_drag_sub.get();
+                            let due = !throttle_preview
+                                || !dragging
+                                || last_preview_at.get().is_none_or(|last: Instant| {
+                                    last.elapsed() >= CONTINUOUS_PREVIEW_INTERVAL
+                                });
+                            if due {
+                                last_preview_at.set(Some(Instant::now()));
+                                preview(f64::from(*v));
+                            }
                         }
                         // Modified keyboard stepping (`Shift`/`Fn` + arrow) is
                         // handled by `MaterialSlider::on_key_down`, which emits
@@ -686,6 +705,7 @@ pub(crate) fn slider(
     });
 
     let icon_color = mat_color(ColorRole::ON_SURFACE_VARIANT);
+    let throttle_preview = matches!(&model, Model::Controlled(..)) && props.continuous;
     let track = Md3SliderElement {
         key: c.element_id(id),
         label: label.clone(),
@@ -695,6 +715,7 @@ pub(crate) fn slider(
         preview,
         commit: set,
         hover,
+        throttle_preview,
     };
 
     let label_scale = TypeRole::BodyMedium.scale();
@@ -988,6 +1009,7 @@ pub(crate) fn color_picker(
                     preview: Rc::clone(&update),
                     commit: update,
                     hover: None,
+                    throttle_preview: false,
                 };
                 let caption = TypeRole::LabelMedium.scale();
                 div()

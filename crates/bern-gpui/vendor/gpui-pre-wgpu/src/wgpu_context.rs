@@ -490,8 +490,13 @@ impl WgpuContext {
 
     #[cfg(not(target_family = "wasm"))]
     pub fn instance(display: Option<Box<dyn wgpu::wgt::WgpuHasDisplayHandle>>) -> wgpu::Instance {
+        let backends = match std::env::var("BERN_WGPU_BACKEND").ok().as_deref() {
+            Some("gl") => wgpu::Backends::GL,
+            Some("vulkan") => wgpu::Backends::VULKAN,
+            _ => wgpu::Backends::VULKAN | wgpu::Backends::GL,
+        };
         wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::VULKAN | wgpu::Backends::GL,
+            backends,
             flags: wgpu::InstanceFlags::default(),
             backend_options: wgpu::BackendOptions::default(),
             memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
