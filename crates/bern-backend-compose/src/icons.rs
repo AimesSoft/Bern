@@ -89,7 +89,7 @@ pub const ICONS: &[(&str, &str)] = &[
     ("house", "Icons.Filled.Home"),
     ("house.fill", "Icons.Filled.Home"),
     ("info", "Icons.Filled.Info"),
-    ("info.circle", "Icons.Filled.Info"),
+    ("info.circle", "Icons.Outlined.Info"),
     ("info.circle.fill", "Icons.Filled.Info"),
     ("iphone", "smartphone"),
     ("keyboard", "keyboard"),
@@ -183,7 +183,7 @@ pub const ICONS: &[(&str, &str)] = &[
     ("switch.2", "toggleOn"),
     ("tag", "tag"),
     ("tag.fill", "tag"),
-    ("text.bubble", "chat"),
+    ("text.bubble", "chatOutlined"),
     ("text.bubble.fill", "chat"),
     ("text.rectangle", "subtitles"),
     ("textformat", "text"),
@@ -254,5 +254,32 @@ mod tests {
             };
             assert!(defined, "{name}: BernViews.kt does not define {icon}");
         }
+    }
+
+    #[test]
+    fn outline_and_fill_pairs_have_distinct_icons() {
+        let lookup = |name: &str| {
+            ICONS
+                .binary_search_by(|(known, _)| known.cmp(&name))
+                .map(|index| ICONS[index].1)
+                .unwrap_or_else(|_| panic!("missing icon {name}"))
+        };
+        for (outline, fill) in [
+            ("quote.bubble", "quote.bubble.fill"),
+            ("text.bubble", "text.bubble.fill"),
+            ("info.circle", "info.circle.fill"),
+        ] {
+            assert_ne!(
+                lookup(outline),
+                lookup(fill),
+                "{outline} and {fill} should map to distinct icons"
+            );
+        }
+        assert_eq!(lookup("quote.bubble"), "lyricsOutlined");
+        assert_eq!(lookup("quote.bubble.fill"), "lyrics");
+        assert_eq!(lookup("text.bubble"), "chatOutlined");
+        assert_eq!(lookup("text.bubble.fill"), "chat");
+        assert_eq!(lookup("info.circle"), "Icons.Outlined.Info");
+        assert_eq!(lookup("info.circle.fill"), "Icons.Filled.Info");
     }
 }

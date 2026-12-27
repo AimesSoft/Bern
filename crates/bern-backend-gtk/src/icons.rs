@@ -35,4 +35,28 @@ mod tests {
             assert_eq!(runtime, include_str!("icon_table.rs"));
         }
     }
+
+    #[test]
+    fn outline_and_fill_pairs_have_distinct_theme_icons() {
+        let lookup = |name: &str| {
+            ICONS
+                .binary_search_by(|(known, _)| known.cmp(&name))
+                .map(|index| ICONS[index].1)
+                .unwrap_or_else(|_| panic!("missing icon {name}"))
+        };
+        for (outline, fill) in [
+            ("quote.bubble", "quote.bubble.fill"),
+            ("text.bubble", "text.bubble.fill"),
+            ("info.circle", "info.circle.fill"),
+        ] {
+            let outline_icon = lookup(outline);
+            let fill_icon = lookup(fill);
+            assert!(outline_icon.ends_with("-symbolic"), "{outline}");
+            assert!(fill_icon.ends_with("-symbolic"), "{fill}");
+            assert_ne!(
+                outline_icon, fill_icon,
+                "{outline} and {fill} should map to distinct symbolic icons"
+            );
+        }
+    }
 }

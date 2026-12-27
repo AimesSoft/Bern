@@ -61,6 +61,14 @@ pub const SVG_PATHS: &[(&str, &str)] = &[
         "M3.28 2.22L17.78 16.72L16.72 17.78L14.23 15.29C12.95 15.75 11.52 16 10 16C5.6 16 2.4 12.3 1.5 10C2.07 8.55 3.35 6.84 5.19 5.65L2.22 3.28L3.28 2.22ZM10 4.5C14.4 4.5 17.6 7.7 18.5 10C18.02 11.21 17.07 12.56 15.72 13.66L14.64 12.58C15.65 11.8 16.41 10.84 16.9 10C15.9 8.3 13.4 6 10 6C9.15 6 8.34 6.14 7.59 6.38L6.42 5.21C7.53 4.75 8.74 4.5 10 4.5Z",
     ),
     (
+        "info.circle",
+        "M10 2C14.4183 2 18 5.58172 18 10C18 14.4183 14.4183 18 10 18C5.58172 18 2 14.4183 2 10C2 5.58172 5.58172 2 10 2ZM10 3C6.13401 3 3 6.13401 3 10C3 13.866 6.13401 17 10 17C13.866 17 17 13.866 17 10C17 6.13401 13.866 3 10 3ZM10 8.5C10.2761 8.5 10.5 8.72386 10.5 9V13.5C10.5 13.7761 10.2761 14 10 14C9.72386 14 9.5 13.7761 9.5 13.5V9C9.5 8.72386 9.72386 8.5 10 8.5ZM10 6C10.4142 6 10.75 6.33579 10.75 6.75C10.75 7.16421 10.4142 7.5 10 7.5C9.58579 7.5 9.25 7.16421 9.25 6.75C9.25 6.33579 9.58579 6 10 6Z",
+    ),
+    (
+        "info.circle.fill",
+        "M10 2C14.4183 2 18 5.58172 18 10C18 14.4183 14.4183 18 10 18C5.58172 18 2 14.4183 2 10C2 5.58172 5.58172 2 10 2ZM10 8.5C9.72386 8.5 9.5 8.72386 9.5 9V13.5C9.5 13.7761 9.72386 14 10 14C10.2761 14 10.5 13.7761 10.5 13.5V9C10.5 8.72386 10.2761 8.5 10 8.5ZM10 6C9.58579 6 9.25 6.33579 9.25 6.75C9.25 7.16421 9.58579 7.5 10 7.5C10.4142 7.5 10.75 7.16421 10.75 6.75C10.75 6.33579 10.4142 6 10 6Z",
+    ),
+    (
         "line.3.horizontal",
         "M3 5.25H17V6.75H3V5.25ZM3 9.25H17V10.75H3V9.25ZM3 13.25H17V14.75H3V13.25Z",
     ),
@@ -168,5 +176,33 @@ mod tests {
             );
         }
         assert_eq!(svg_path("no.such.symbol"), None);
+    }
+
+    #[test]
+    fn outline_and_fill_pairs_have_distinct_artwork() {
+        for (outline, fill) in [
+            ("quote.bubble", "quote.bubble.fill"),
+            ("text.bubble", "text.bubble.fill"),
+            ("info.circle", "info.circle.fill"),
+        ] {
+            assert!(has(outline), "{outline} must be supported");
+            assert!(has(fill), "{fill} must be supported");
+            assert_eq!(
+                theme_name(outline),
+                None,
+                "{outline} should render via distinct SVG path instead of a colliding theme icon"
+            );
+            assert_eq!(
+                theme_name(fill),
+                None,
+                "{fill} should render via distinct SVG path instead of a colliding theme icon"
+            );
+            let outline_path = svg_path(outline).expect("outline SVG path");
+            let fill_path = svg_path(fill).expect("fill SVG path");
+            assert_ne!(
+                outline_path, fill_path,
+                "{outline} and {fill} must have distinct SVG paths"
+            );
+        }
     }
 }

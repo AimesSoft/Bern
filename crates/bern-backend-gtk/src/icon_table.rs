@@ -1,11 +1,11 @@
 // `(Bern name, freedesktop symbolic icon)`, sorted by Bern name: the GTK
 // rendering of the Bern icon set. Every icon is in Adwaita 46 (which Yaru
-// and the other themes inherit), except `adw-external-link-symbolic`,
-// which libadwaita carries in its own resources. The runtime reads this
-// table and `bern-backend-gtk` keeps the same file, whose test holds the two
-// equal, so its check rejects the names missing here. Adwaita has no quote bubble, so `quote.bubble`, the
-// lyrics button of Apple's music apps, is the subtitles: words that go with
-// the sound. (A microphone, which it was, reads as recording.)
+// and the other themes inherit), except `adw-external-link-symbolic` (from
+// libadwaita's own resources) and `bern-*-symbolic` (registered into
+// `GtkIconTheme` by `bern-gtk` for outline/fill pairs Adwaita does not
+// distinguish). The runtime reads this table and `bern-backend-gtk` keeps
+// the same file, whose test holds the two equal, so its check rejects the
+// names missing here.
 &[
     ("archivebox", "user-bookmarks-symbolic"),
     ("arrow.clockwise", "view-refresh-symbolic"),
@@ -62,8 +62,8 @@
     ("heart.fill", "emote-love-symbolic"),
     ("hifispeaker", "audio-speakers-symbolic"),
     ("house", "go-home-symbolic"),
-    ("info.circle", "dialog-information-symbolic"),
-    ("info.circle.fill", "dialog-information-symbolic"),
+    ("info.circle", "bern-info-circle-symbolic"),
+    ("info.circle.fill", "bern-info-circle-fill-symbolic"),
     ("iphone", "phone-symbolic"),
     ("keyboard", "input-keyboard-symbolic"),
     ("line.2.horizontal", "view-list-symbolic"),
@@ -98,8 +98,8 @@
     ("puzzlepiece.extension", "application-x-addon-symbolic"),
     ("qrcode", "view-grid-symbolic"),
     ("qrcode.viewfinder", "camera-photo-symbolic"),
-    ("quote.bubble", "media-view-subtitles-symbolic"),
-    ("quote.bubble.fill", "media-view-subtitles-symbolic"),
+    ("quote.bubble", "bern-quote-bubble-symbolic"),
+    ("quote.bubble.fill", "bern-quote-bubble-fill-symbolic"),
     ("rectangle.portrait.and.arrow.right", "system-log-out-symbolic"),
     ("repeat", "media-playlist-repeat-symbolic"),
     ("repeat.1", "media-playlist-repeat-song-symbolic"),
@@ -128,8 +128,8 @@
     ("sun.max.fill", "display-brightness-symbolic"),
     ("sun.min", "display-brightness-symbolic"),
     ("switch.2", "checkbox-checked-symbolic"),
-    ("text.bubble", "chat-message-new-symbolic"),
-    ("text.bubble.fill", "chat-message-new-symbolic"),
+    ("text.bubble", "bern-text-bubble-symbolic"),
+    ("text.bubble.fill", "bern-text-bubble-fill-symbolic"),
     ("text.rectangle", "media-view-subtitles-symbolic"),
     ("textformat", "font-x-generic-symbolic"),
     ("textformat.size", "format-text-plaintext-symbolic"),
