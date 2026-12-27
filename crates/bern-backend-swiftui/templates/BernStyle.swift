@@ -471,6 +471,8 @@ enum BernColor: Equatable, Sendable {
             return BernColor.role("on_accent").color
         case .role("selection.background"):
             return BernColor.role("selection.foreground").color
+        case .role("selection.container"), .role("selection.container.hover"):
+            return BernColor.role("selection.on_container").color
         case .role(let role) where role.hasPrefix("status."):
             return .white
         case .role:
@@ -622,6 +624,9 @@ enum BernColor: Equatable, Sendable {
         case "fill.subtle", "disabled.surface": return Color.primary.opacity(0.06)
         case "fill.strong", "control.track": return Color.primary.opacity(0.12)
         case "control.thumb": return .white
+        case "selection.container": return MainActor.assumeIsolated { accentColor }.opacity(0.22)
+        case "selection.on_container": return .primary
+        case "selection.container.hover": return MainActor.assumeIsolated { accentColor }.opacity(0.30)
         default: break
         }
         #if os(macOS)
@@ -10044,11 +10049,13 @@ struct BernSurface: ViewModifier {
     @Environment(\.bernAccent) private var accent
     @Environment(\.bernOnAccent) private var onAccent
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.isEnabled) private var isEnabled
     @BernReducedMotion private var reduce
     @State private var hover = false
 
     func body(content: Content) -> some View {
-        let (look, motion) = style.look(selected: false, hover: hover, pressed: false, enabled: true)
+        let activeHover = isEnabled && hover
+        let (look, motion) = style.look(selected: false, hover: activeHover, pressed: false, enabled: isEnabled)
         if style.hover != nil {
             let corner = style.corner ?? 0
             surface(content, look: look)
@@ -10056,13 +10063,16 @@ struct BernSurface: ViewModifier {
                 .bernTransform(
                     look,
                     motion,
-                    key: bernStateKey(false, hover, false, true),
+                    key: bernStateKey(false, activeHover, false, isEnabled),
                     reduce: reduce,
                     hasShadow: style.hasShadow,
                     hasTransform: style.hasGeometricTransform,
                     animates: true
                 )
-                .bernHover { hover = $0 }
+                .bernHover { hover = isEnabled && $0 }
+                .onChange(of: isEnabled) { _, enabled in
+                    if !enabled { hover = false }
+                }
         } else if let shadow = style.base.shadow {
             surface(content, look: style.base)
                 .shadow(color: .black.opacity(shadow.opacity), radius: shadow.radius, y: shadow.y)

@@ -3870,6 +3870,96 @@ fn stack_content_shadow_stays_in_root_region_and_behind_conditional_children() {
 }
 
 #[test]
+fn stack_hover_replaces_single_background_and_clears_when_disabled() {
+    let widgets = include_str!("../templates/cpp/bern_ui_widgets.inl");
+    let start = widgets
+        .find("if (hasHoverBackground) {")
+        .expect("Stack hover style branch");
+    let end = widgets[start..]
+        .find("// Its texts, icons, pictures and shapes cast the shadow")
+        .map(|offset| start + offset)
+        .expect("end of Stack hover style branch");
+    let block = &widgets[start..end];
+    assert!(
+        block.contains("grid.Background(brushFor(grid, hoverBg));"),
+        "Stack hover must replace the single Grid background:\n{block}"
+    );
+    assert!(
+        block.contains("grid.Background(brushFor(grid, *baseBg));"),
+        "Stack hover must restore base background when unhovered:\n{block}"
+    );
+    assert!(
+        block.contains("layers.ActualThemeChanged([syncHover]"),
+        "Stack hover must refresh brushes on theme change:\n{block}"
+    );
+    assert!(
+        !block.contains("controls::Border hover;"),
+        "Stack hover must not stack a separate Border over base.background:\n{block}"
+    );
+    let enable_start = widgets[end..]
+        .find("if (auto isEnabled = Enabled(ctx, props.enabled))")
+        .map(|offset| end + offset)
+        .expect("Layers enabled reactive block");
+    let enable_end = widgets[enable_start..]
+        .find("Place(p, holder);")
+        .map(|offset| enable_start + offset)
+        .expect("end of Layers enabled reactive block");
+    let enable_block = &widgets[enable_start..enable_end];
+    assert!(
+        enable_block.contains("if (!enabled && hoverState) hoverState->hover = false;")
+            && enable_block.contains("if (syncHover) syncHover();"),
+        "disabling a Stack must clear and repaint hover state:\n{enable_block}"
+    );
+}
+
+#[test]
+fn selection_container_roles_avoid_shared_system_brush_keys() {
+    let motion = include_str!("../templates/cpp/bern_ui_motion.inl");
+    let role_start = motion
+        .find("inline wchar_t const* RoleKey(std::string_view role) {")
+        .expect("RoleKey definition");
+    let role_end = motion[role_start..]
+        .find("inline std::optional<std::pair<uint32_t, uint32_t>> RoleFallback(")
+        .map(|offset| role_start + offset)
+        .expect("end of RoleKey");
+    let role_key = &motion[role_start..role_end];
+    let fallback_start = motion
+        .find("inline std::optional<std::pair<uint32_t, uint32_t>> RoleFallback(")
+        .expect("RoleFallback definition");
+    let fallback_end = motion[fallback_start..]
+        .find("inline winrt::Windows::UI::Color Rgb(")
+        .map(|offset| fallback_start + offset)
+        .expect("end of RoleFallback");
+    let fallback_fn = &motion[fallback_start..fallback_end];
+    let system_start = motion
+        .find("inline std::optional<winrt::Windows::UI::Color> SystemRoleColor(")
+        .expect("SystemRoleColor definition");
+    let system_end = motion[system_start..]
+        .find("/// A theme dictionary entry for a lightweight styling resource.")
+        .map(|offset| system_start + offset)
+        .expect("end of SystemRoleColor");
+    let system_fn = &motion[system_start..system_end];
+    for role in [
+        "selection.container",
+        "selection.on_container",
+        "selection.container.hover",
+    ] {
+        assert!(
+            !role_key.contains(&format!("\"{role}\"")),
+            "{role} must not reuse a shared system brush key:\n{role_key}"
+        );
+        assert!(
+            fallback_fn.contains(&format!("\"{role}\"")),
+            "RoleFallback missing `{role}`:\n{fallback_fn}"
+        );
+        assert!(
+            system_fn.contains(&format!("\"{role}\"")),
+            "SystemRoleColor missing `{role}`:\n{system_fn}"
+        );
+    }
+}
+
+#[test]
 fn shadowed_icons_composite_atomically_and_button_shadows_start_settled() {
     let pch = include_str!("../templates/cpp/bern_pch.h");
     let core = include_str!("../templates/cpp/bern_ui_core.inl");

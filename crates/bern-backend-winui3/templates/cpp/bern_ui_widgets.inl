@@ -6486,9 +6486,14 @@ inline void Layers(Parent const& p, Ctx const& ctx, LayersProps props, Build con
     holder.HorizontalAlignment(layers.HorizontalAlignment());
     holder.VerticalAlignment(layers.VerticalAlignment());
     Mirror(holder, layers);
+    std::shared_ptr<StyleState> hoverState;
+    std::function<void()> syncHover;
     if (auto style = props.style) {
-        if (auto const& background = style->base.background)
-            PaintWith<controls::Grid>(layers, L"Grid", L"Background", *background, [](controls::Grid const& e, media::Brush const& b) { e.Background(b); });
+        bool hasHoverBackground = style->hover && style->hover->background;
+        if (!hasHoverBackground) {
+            if (auto const& background = style->base.background)
+                PaintWith<controls::Grid>(layers, L"Grid", L"Background", *background, [](controls::Grid const& e, media::Brush const& b) { e.Background(b); });
+        }
         if (auto const& foreground = style->base.foreground)
             PaintWith<controls::ContentControl>(holder, L"ContentControl", L"Foreground", *foreground,
                 [](controls::ContentControl const& e, media::Brush const& b) { e.Foreground(b); });
@@ -6503,6 +6508,33 @@ inline void Layers(Parent const& p, Ctx const& ctx, LayersProps props, Build con
             double r = *style->corner;
             layers.CornerRadius(xaml::CornerRadius{r, r, r, r});
             RoundedClip(layers, [r](float, float) { return static_cast<float>(r); });
+        }
+        if (hasHoverBackground) {
+            hoverState = std::make_shared<StyleState>();
+            auto baseBg = style->base.background;
+            auto hoverBg = *style->hover->background;
+            auto brushFor = [](controls::Grid const& grid, B::Paint const& paint) -> media::Brush {
+                bool dark = IsDark(grid);
+                if (paint.role) return RoleBrush(paint.role, dark);
+                uint32_t rgb = paint.fixed ? (dark ? paint.dark : paint.light) : 0;
+                return media::SolidColorBrush(Rgb(rgb));
+            };
+            syncHover = [weak = winrt::make_weak(layers), weakHolder = winrt::make_weak(holder), hoverState, baseBg, hoverBg, brushFor] {
+                auto grid = weak.get();
+                if (!grid) return;
+                bool enabled = true;
+                if (auto h = weakHolder.get()) enabled = h.IsEnabled();
+                if (hoverState->hover && enabled) {
+                    grid.Background(brushFor(grid, hoverBg));
+                } else if (baseBg) {
+                    grid.Background(brushFor(grid, *baseBg));
+                } else {
+                    grid.Background(media::SolidColorBrush(winrt::Windows::UI::Colors::Transparent()));
+                }
+            };
+            syncHover();
+            layers.ActualThemeChanged([syncHover](auto&&, auto&&) { syncHover(); });
+            TrackState(layers, hoverState, syncHover, kTrackHover);
         }
         // Its texts, icons, pictures and shapes cast the shadow, behind
         // every layer. Record the host in the root region so conditional or
@@ -6527,7 +6559,14 @@ inline void Layers(Parent const& p, Ctx const& ctx, LayersProps props, Build con
             });
         }
     }
-    if (auto isEnabled = Enabled(ctx, props.enabled)) Reactive::Run([holder, isEnabled] { holder.IsEnabled(isEnabled()); });
+    if (auto isEnabled = Enabled(ctx, props.enabled)) {
+        Reactive::Run([holder, isEnabled, hoverState, syncHover] {
+            bool enabled = isEnabled();
+            holder.IsEnabled(enabled);
+            if (!enabled && hoverState) hoverState->hover = false;
+            if (syncHover) syncHover();
+        });
+    }
     Place(p, holder);
 }
 

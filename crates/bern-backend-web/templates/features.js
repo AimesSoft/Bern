@@ -826,6 +826,9 @@ function pairOf(fill) {
   if (fill.role === "accent") return { role: "on_accent" };
   if (fill.role === "status.error") return { role: "on_error" };
   if (fill.role === "selection.background") return { role: "selection.foreground" };
+  if (fill.role === "selection.container" || fill.role === "selection.container.hover") {
+    return { role: "selection.on_container" };
+  }
   // Neutral surfaces and state fills use the theme's primary text. In
   // particular, a styled sidebar may replace its accent background with
   // fill.strong; retaining the default on_accent would make dark text sit

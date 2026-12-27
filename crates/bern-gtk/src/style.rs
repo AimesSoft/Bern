@@ -524,6 +524,19 @@ pub(crate) fn surface(style: &'static StyleDef, widget: &crate::layout::Layers) 
     } else {
         widget.set_solid(true);
     }
+    if style.hover.is_some() {
+        widget.set_solid(true);
+        let motion = gtk::EventControllerMotion::new();
+        let entered = widget.clone();
+        motion.connect_enter(move |_, _, _| {
+            if entered.can_target() {
+                entered.add_css_class("bern-hover");
+            }
+        });
+        let left = widget.clone();
+        motion.connect_leave(move |_| left.remove_css_class("bern-hover"));
+        widget.add_controller(motion);
+    }
 }
 
 pub(crate) fn pane_surface(style: &'static StyleDef, widget: &impl IsA<gtk::Widget>) {

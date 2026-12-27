@@ -512,6 +512,19 @@ QColor ResolveRole(Win const* win, bool dark, std::string_view role) {
         if (useSysPalette && !hasExplicitAccent) return pal.color(QPalette::HighlightedText);
         return ContrastOn(accent);
     }
+    if (role == "selection.container" || role == "selection.container.hover") {
+        QColor surface = useSysPalette ? pal.color(QPalette::Base)
+                                       : (dark ? QColor(0x26, 0x29, 0x2F) : QColor(0xFF, 0xFF, 0xFF));
+        double const mix = role == "selection.container" ? 0.22 : 0.30;
+        return QColor(
+            static_cast<int>(surface.red() * (1.0 - mix) + accent.red() * mix),
+            static_cast<int>(surface.green() * (1.0 - mix) + accent.green() * mix),
+            static_cast<int>(surface.blue() * (1.0 - mix) + accent.blue() * mix));
+    }
+    if (role == "selection.on_container") {
+        return useSysPalette ? pal.color(QPalette::WindowText)
+                             : (dark ? QColor(0xF2, 0xF4, 0xF8) : QColor(0x18, 0x1A, 0x1F));
+    }
 
     if (role == "surface.canvas") {
         return useSysPalette ? pal.color(QPalette::Window)
@@ -876,6 +889,10 @@ static void ApplyStyleWithDark(QQuickItem* item, Win const* win, bool dark, Styl
         } else {
             item->setProperty("color", bg);
         }
+    } else if (style->hover && style->hover->background && !item->property("hasCustomBg").isValid()) {
+        QColor clear(Qt::transparent);
+        item->setProperty("bernBgColor", clear);
+        item->setProperty("color", clear);
     }
     if (effective.foreground) {
         QColor fg = ColorOf(win, dark, *effective.foreground);
@@ -892,6 +909,14 @@ static void ApplyStyleWithDark(QQuickItem* item, Win const* win, bool dark, Styl
             item->setProperty("borderColor", bc);
         } else {
             SetQmlProp(item, "border.color", bc);
+        }
+    } else if (style->hover && style->hover->border) {
+        QColor clear(Qt::transparent);
+        item->setProperty("bernBorderColor", clear);
+        if (item->property("borderColor").isValid()) {
+            item->setProperty("borderColor", clear);
+        } else {
+            SetQmlProp(item, "border.color", clear);
         }
     }
     if (effective.borderWidth) {

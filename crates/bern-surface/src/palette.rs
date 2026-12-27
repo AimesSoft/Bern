@@ -219,6 +219,26 @@ impl SurfacePalette {
             return Some(if self.is_dark() { *dark } else { *light });
         }
 
+        if role == "selection.on_container" {
+            return Some(self.role("text.primary"));
+        }
+        if role == "selection.container" || role == "selection.container.hover" {
+            let accent = self.role("accent");
+            let base = self.role("surface.panel");
+            let t = if role == "selection.container" {
+                0.26_f32
+            } else {
+                0.34_f32
+            };
+            let mix = |a: u8, b: u8| (f32::from(a) * (1.0 - t) + f32::from(b) * t).round() as u8;
+            return Some(Rgba8::new(
+                mix(base.r, accent.r),
+                mix(base.g, accent.g),
+                mix(base.b, accent.b),
+                255,
+            ));
+        }
+
         // Canonical derived aliases shared by Web and GPUI.
         let mapped = match role {
             "fill.subtle" => "hover.overlay",
@@ -335,7 +355,7 @@ impl SurfacePalette {
 
     /// All resolved CSS-exportable surface tokens (`(name, rgba)`) in deterministic order.
     pub fn resolved_tokens(&self) -> Vec<(&'static str, Rgba8)> {
-        let mut out = Vec::with_capacity(self.snapshot.tokens.len() + 18);
+        let mut out = Vec::with_capacity(self.snapshot.tokens.len() + 21);
         for token in &self.snapshot.tokens {
             out.push((token.name, self.role(token.name)));
         }
@@ -344,6 +364,9 @@ impl SurfacePalette {
             "fill.strong",
             "selection.background",
             "selection.foreground",
+            "selection.container",
+            "selection.on_container",
+            "selection.container.hover",
             "sidebar.surface",
             "control.surface",
             "control.surface.hover",

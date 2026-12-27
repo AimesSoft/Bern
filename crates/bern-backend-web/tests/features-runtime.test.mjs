@@ -5732,3 +5732,25 @@ test("WindowDragArea drags floating windows without blocking buttons, and Window
   T.closeWindow("tool", "card-c");
   assert.equal(wm.windows.size, 0);
 });
+
+test("a styled Stack layers surface paints its hover background from the semantic role", () => {
+  const { B, Element } = runtime();
+  const root = new Element("div");
+  const scope = new B.Scope();
+  B.within(scope, () => {
+    B.Layers(root, { comp: "demo" }, {
+      style: {
+        draws: true,
+        base: { background: { role: "surface.raised" } },
+        hover: { background: { role: "fill.subtle" } },
+      },
+    }, () => {});
+  });
+  const layers = root.children[0];
+  assert.equal(layers.style.background, "var(--bern-surface-raised)");
+  layers.dispatch("pointerenter", { pointerType: "mouse" });
+  assert.equal(layers.style.background, "var(--bern-fill-subtle)");
+  layers.dispatch("pointerleave", { pointerType: "mouse" });
+  assert.equal(layers.style.background, "var(--bern-surface-raised)");
+  scope.dispose();
+});
