@@ -1250,7 +1250,9 @@ impl Frame {
     }
 }
 
-const MAX_INACTIVE_IMAGE_ATLAS_BYTES: usize = 4 * 1024 * 1024;
+// Keep recently painted full-canvas mip textures resident across frames so
+// continuous zoom does not evict/re-upload multi-megabyte levels.
+const MAX_INACTIVE_IMAGE_ATLAS_BYTES: usize = 64 * 1024 * 1024;
 
 struct ResidentImageTile {
     texture_id: AtlasTextureId,
@@ -4674,7 +4676,9 @@ impl Window {
                     } else {
                         tooltip_bounds.origin.x = cmp::max(
                             Pixels::ZERO,
-                            tooltip_bounds.origin.x - tooltip_bounds.right() - window_bounds.right(),
+                            tooltip_bounds.origin.x
+                                - tooltip_bounds.right()
+                                - window_bounds.right(),
                         );
                     }
                 }
@@ -6058,6 +6062,54 @@ impl Window {
         frame_index: usize,
         grayscale: bool,
     ) -> Result<()> {
+        self.paint_image_with_nearest(
+            bounds,
+            image_bounds,
+            corner_radii,
+            data,
+            frame_index,
+            grayscale,
+            false,
+        )
+    }
+
+    /// Like [`Self::paint_image`], but samples the image with nearest-neighbor
+    /// filtering so zoomed-in pixel art stays crisp instead of blurred by the
+    /// atlas sampler's default linear filtering.
+    ///
+    /// Nearest-neighbor sampling is honored by the WGPU and Apple Metal
+    /// renderers; renderers that do not read `PolychromeSprite::pad` fall back
+    /// to linear filtering.
+    pub fn paint_image_nearest(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        image_bounds: Bounds<Pixels>,
+        corner_radii: Corners<Pixels>,
+        data: Arc<RenderImage>,
+        frame_index: usize,
+        grayscale: bool,
+    ) -> Result<()> {
+        self.paint_image_with_nearest(
+            bounds,
+            image_bounds,
+            corner_radii,
+            data,
+            frame_index,
+            grayscale,
+            true,
+        )
+    }
+
+    fn paint_image_with_nearest(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        image_bounds: Bounds<Pixels>,
+        corner_radii: Corners<Pixels>,
+        data: Arc<RenderImage>,
+        frame_index: usize,
+        grayscale: bool,
+        nearest: bool,
+    ) -> Result<()> {
         self.invalidator.debug_assert_paint();
 
         let visible_bounds = bounds.intersect(&image_bounds);
@@ -6152,7 +6204,7 @@ impl Window {
 
         self.next_frame.scene.insert_primitive(PolychromeSprite {
             order: 0,
-            pad: 0,
+            pad: u32::from(nearest),
             grayscale: grayscale.into(),
             bounds: visible_bounds_snapped,
             content_mask,
@@ -9187,13 +9239,12 @@ mod tests {
         Empty, Entity, ExternalDragPayload, ExternalPaths, FileDragPaths, FileDropEvent,
         FocusHandle, FontId, GlyphId, InputEvent as _, InteractiveElement as _, IntoElement,
         KeyDownEvent, Keystroke, LongPressEvent, Modifiers, MouseButton, MouseDownEvent,
-        MouseExitEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
-        PlatformAtlas as _, PlatformInput, Point, Render,
-        RenderGlyphParams, RenderImage, RenderSvgParams, RequestFrameOptions, ScaledPixels,
-        SharedString, StatefulInteractiveElement as _, Styled, TestAppContext, ThermalState,
-        TouchDragEvent, TouchEvent, TouchId, TouchPhase, Underline, UnderlineStyle, Window,
-        WindowAppearance, WindowBounds, WindowOptions, canvas, div, hsla, point,
-        prelude::FluentBuilder as _, px, size,
+        MouseExitEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, PlatformAtlas as _,
+        PlatformInput, Point, Render, RenderGlyphParams, RenderImage, RenderSvgParams,
+        RequestFrameOptions, ScaledPixels, SharedString, StatefulInteractiveElement as _, Styled,
+        TestAppContext, ThermalState, TouchDragEvent, TouchEvent, TouchId, TouchPhase, Underline,
+        UnderlineStyle, Window, WindowAppearance, WindowBounds, WindowOptions, canvas, div, hsla,
+        point, prelude::FluentBuilder as _, px, size,
     };
 
     #[gpui::test]
@@ -12004,9 +12055,7 @@ mod tests {
         impl Render for HiddenCursorCanvas {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
                 canvas(
-                    |bounds, window, _| {
-                        window.insert_hitbox(bounds, crate::HitboxBehavior::Normal)
-                    },
+                    |bounds, window, _| window.insert_hitbox(bounds, crate::HitboxBehavior::Normal),
                     |_, hitbox, window, _| window.set_cursor_hidden(&hitbox),
                 )
                 .size_full()

@@ -1428,6 +1428,8 @@ struct PolySpriteVarying {
     @location(0) tile_position: vec2<f32>,
     @location(1) @interpolate(flat) sprite_id: u32,
     @location(2) @interpolate(flat) opacity: f32,
+    @location(3) @interpolate(flat) nearest: u32,
+    @location(4) @interpolate(flat) tile_bounds: vec4<f32>,
 }
 
 @vertex
@@ -1442,12 +1444,26 @@ fn vs_poly_sprite(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index
     let simple = !has_rounded_corners(sprite.corner_radii) && sprite.grayscale == 0u;
     out.sprite_id = instance_id | select(0u, SIMPLE_PRIMITIVE_FLAG, simple);
     out.opacity = sprite.opacity;
+    out.nearest = select(0u, 1u, sprite.pad != 0u);
+    out.tile_bounds = vec4<f32>(vec2<f32>(sprite.tile.bounds.origin), vec2<f32>(sprite.tile.bounds.size));
     return out;
+}
+
+fn sample_poly_sprite(texcoord: vec2<f32>, nearest: u32, tile_bounds: vec4<f32>) -> vec4<f32> {
+    if (nearest != 0u) {
+        let atlas_size = vec2<f32>(textureDimensions(t_sprite, 0));
+        let origin = vec2<i32>(tile_bounds.xy);
+        let tile_size = vec2<i32>(tile_bounds.zw);
+        let max_coord = origin + max(tile_size - vec2<i32>(1, 1), vec2<i32>(0, 0));
+        let coord = clamp(vec2<i32>(floor(texcoord * atlas_size)), origin, max_coord);
+        return textureLoad(t_sprite, coord, 0);
+    }
+    return textureSampleLevel(t_sprite, s_sprite, texcoord, 0.0);
 }
 
 @fragment
 fn fs_poly_sprite(input: PolySpriteVarying) -> @location(0) vec4<f32> {
-    var color = textureSample(t_sprite, s_sprite, input.tile_position);
+    var color = sample_poly_sprite(input.tile_position, input.nearest, input.tile_bounds);
     if ((input.sprite_id & SIMPLE_PRIMITIVE_FLAG) != 0u) {
         return blend_color(color, input.opacity);
     }

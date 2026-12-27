@@ -78,6 +78,26 @@ struct Md3SliderElement {
     preview: Rc<dyn Fn(f64)>,
     commit: Rc<dyn Fn(f64)>,
     hover: Option<Rc<dyn Fn(Option<f64>)>>,
+    /// Coalesce pointer-drag preview callbacks for engine-controlled
+    /// continuous sliders so high-rate pointer input does not flood the
+    /// command pipeline. The thumb still moves at full input rate and
+    /// release always commits the final value.
+    throttle_preview: bool,
+}
+
+/// Minimum interval between preview commands during a continuous drag.
+const CONTINUOUS_PREVIEW_INTERVAL: Duration = Duration::from_millis(4);
+
+fn should_emit_continuous_preview(
+    throttle_preview: bool,
+    dragging: bool,
+    last_preview_at: Option<Instant>,
+    now: Instant,
+) -> bool {
+    !throttle_preview
+        || !dragging
+        || last_preview_at
+            .is_none_or(|last| now.saturating_duration_since(last) >= CONTINUOUS_PREVIEW_INTERVAL)
 }
 
 /// Resolve Bern's optional `step` to `gpui-base`'s `SliderState` step value.
@@ -164,6 +184,8 @@ impl RenderOnce for Md3SliderElement {
             let last_ext_sub = Rc::clone(&last_external);
             let awaiting_sub = Rc::clone(&awaiting);
             let awaiting_task_sub = Rc::clone(&awaiting_task);
+            let throttle_preview = self.throttle_preview;
+            let last_preview_at: Rc<Cell<Option<Instant>>> = Rc::new(Cell::new(None));
             let sub = cx.subscribe_in(
                 &state,
                 window,
@@ -182,7 +204,17 @@ impl RenderOnce for Md3SliderElement {
                             awaiting_task_sub.borrow_mut().take();
                         }
                         if let Some(preview) = preview {
-                            preview(f64::from(*v));
+                            let dragging = mouse_drag_sub.get() || touch_drag_sub.get();
+                            let now = Instant::now();
+                            if should_emit_continuous_preview(
+                                throttle_preview,
+                                dragging,
+                                last_preview_at.get(),
+                                now,
+                            ) {
+                                last_preview_at.set(Some(now));
+                                preview(f64::from(*v));
+                            }
                         }
                         // Modified keyboard stepping (`Shift`/`Fn` + arrow) is
                         // handled by `MaterialSlider::on_key_down`, which emits
@@ -212,6 +244,7 @@ impl RenderOnce for Md3SliderElement {
                         mouse_drag_sub.set(false);
                         touch_drag_sub.set(false);
                         key_step_sub.set(false);
+                        last_preview_at.set(None);
                         let (enabled, commit) = {
                             let h = hooks_sub.borrow();
                             (h.enabled, h.commit.clone())
@@ -686,6 +719,7 @@ pub(crate) fn slider(
     });
 
     let icon_color = mat_color(ColorRole::ON_SURFACE_VARIANT);
+    let throttle_preview = matches!(&model, Model::Controlled(..)) && props.continuous;
     let track = Md3SliderElement {
         key: c.element_id(id),
         label: label.clone(),
@@ -695,6 +729,7 @@ pub(crate) fn slider(
         preview,
         commit: set,
         hover,
+        throttle_preview,
     };
 
     let label_scale = TypeRole::BodyMedium.scale();
@@ -988,6 +1023,7 @@ pub(crate) fn color_picker(
                     preview: Rc::clone(&update),
                     commit: update,
                     hover: None,
+                    throttle_preview: false,
                 };
                 let caption = TypeRole::LabelMedium.scale();
                 div()
@@ -1800,5 +1836,39 @@ mod tests {
             "re-enabling after mid-drag disable must not fire a ghost commit, got {:?}",
             commits.borrow()
         );
+    }
+
+    #[test]
+    fn continuous_slider_preview_throttle_respects_interval_and_non_drag_events() {
+        use std::time::{Duration, Instant};
+
+        let start = Instant::now();
+        assert!(super::should_emit_continuous_preview(
+            true, true, None, start
+        ));
+        assert!(!super::should_emit_continuous_preview(
+            true,
+            true,
+            Some(start),
+            start + Duration::from_millis(2),
+        ));
+        assert!(super::should_emit_continuous_preview(
+            true,
+            true,
+            Some(start),
+            start + Duration::from_millis(4),
+        ));
+        assert!(super::should_emit_continuous_preview(
+            true,
+            false,
+            Some(start),
+            start + Duration::from_millis(1),
+        ));
+        assert!(super::should_emit_continuous_preview(
+            false,
+            true,
+            Some(start),
+            start + Duration::from_millis(1),
+        ));
     }
 }
