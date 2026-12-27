@@ -25,7 +25,7 @@ version = "0.1.0"
 name = "Tasks"
 files_folder = true          # 在 iOS“文件”App 中公开应用 Documents 目录
 background_audio = false     # 开启 AVAudioSession 后台音频播放
-photos = false               # 保存图片到系统相册时申请相册权限
+photos = false               # 保存图片或视频到系统相册时申请相册权限
 local_network = false        # 申请本地网络权限（写入 NSLocalNetworkUsageDescription）
 
 [app.icon]

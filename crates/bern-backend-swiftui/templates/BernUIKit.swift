@@ -433,7 +433,7 @@ struct BernWindowPlatformModifier: ViewModifier {
             // Files another app opens with this one ("Open In"), where
             // they are.
             .onOpenURL { url in
-                if url.isFileURL { _ = url.startAccessingSecurityScopedResource() }
+                BernFiles.keepScoped([url])
                 BernFiles.open([url])
             }
             #if !os(tvOS)
@@ -1680,6 +1680,7 @@ final class BernIdleTimer {
 extension BernFiles {
     /// tvOS has no document picker and no files to pick from; the target
     /// does not list `file_pick`, so generated code never asks.
+    static func keepScoped(_ urls: [URL]) {}
     static func pick(_ kinds: String, then give: @escaping @MainActor (URL) -> Void) {}
     static func pickMany(_ kinds: String, then give: @escaping @MainActor ([URL]) -> Void) {}
     static func save(_ kinds: String, suggestedName: String?, then give: @escaping @MainActor (URL) -> Void) {}
@@ -1688,9 +1689,22 @@ extension BernFiles {
 extension BernFiles {
     /// The picker on screen keeps its delegate here.
     private static var delegate: BernPickDelegate?
+    /// Retains security-scoped URLs acquired from document pickers or "Open In"
+    /// so asynchronous engine reads/writes keep sandbox access across turns.
+    private static var scopedURLs: [String: URL] = [:]
     #if os(iOS)
     private static var photoDelegate: BernPhotoPickDelegate?
     #endif
+
+    static func keepScoped(_ urls: [URL]) {
+        for url in urls {
+            guard url.isFileURL else { continue }
+            let key = url.standardizedFileURL.path
+            if scopedURLs[key] == nil, url.startAccessingSecurityScopedResource() {
+                scopedURLs[key] = url
+            }
+        }
+    }
 
     private static func topViewController() -> UIViewController? {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
@@ -1771,10 +1785,16 @@ extension BernFiles {
             return
         }
         let picker = UIDocumentPickerViewController(forExporting: [tempURL], asCopy: true)
-        let delegate = BernPickDelegate(giveMany: { urls in
+        let cleanup: @MainActor () -> Void = {
             try? FileManager.default.removeItem(at: tempURL.deletingLastPathComponent())
-            if let first = urls.first { give(first) }
-        })
+        }
+        let delegate = BernPickDelegate(
+            giveMany: { urls in
+                cleanup()
+                if let first = urls.first { give(first) }
+            },
+            onCancel: cleanup
+        )
         Self.delegate = delegate
         picker.delegate = delegate
         topViewController()?.present(picker, animated: true)
@@ -1858,15 +1878,26 @@ extension BernFiles {
 
 private final class BernPickDelegate: NSObject, UIDocumentPickerDelegate {
     let giveMany: @MainActor ([URL]) -> Void
+    let onCancel: (@MainActor () -> Void)?
 
-    init(giveMany: @escaping @MainActor ([URL]) -> Void) { self.giveMany = giveMany }
+    init(
+        giveMany: @escaping @MainActor ([URL]) -> Void,
+        onCancel: (@MainActor () -> Void)? = nil
+    ) {
+        self.giveMany = giveMany
+        self.onCancel = onCancel
+    }
 
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
         guard !urls.isEmpty else { return }
-        for url in urls {
-            _ = url.startAccessingSecurityScopedResource()
+        MainActor.assumeIsolated {
+            BernFiles.keepScoped(urls)
+            giveMany(urls)
         }
-        MainActor.assumeIsolated { giveMany(urls) }
+    }
+
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        MainActor.assumeIsolated { onCancel?() }
     }
 }
 
@@ -3349,13 +3380,15 @@ struct BernIconChoice: ViewModifier {
 // MARK: - Photos
 
 #if os(iOS)
-/// The engine's `save_image`: a picture into the photo library, asking only
-/// to add to it. The engine asks from a worker thread and waits here for
-/// the user's answer and the library's; without `[app].photos` the
-/// Info.plist does not say why, and iOS would end the app for asking.
+/// The engine's `save_image` and `save_video`: save media into the photo
+/// library, asking only to add to it. The engine asks from a worker thread
+/// and waits here for the user's answer and the library's; without
+/// `[app].photos` the Info.plist does not say why, and iOS would end the
+/// app for asking.
 enum BernPhotos {
     private final class Answer: @unchecked Sendable {
         var status: Int32 = 1
+        var errorMessage: String = ""
     }
 
     static func save(_ path: String) -> Int32 {
@@ -3381,11 +3414,45 @@ enum BernPhotos {
         done.wait()
         return answer.status
     }
+
+    static func saveVideo(_ path: String, writeReply: (String) -> Void) -> Int32 {
+        guard !Thread.isMainThread,
+              Bundle.main.object(forInfoDictionaryKey: "NSPhotoLibraryAddUsageDescription") != nil
+        else { return 1 }
+        guard FileManager.default.fileExists(atPath: path) else {
+            writeReply("The video file does not exist")
+            return 3
+        }
+        let answer = Answer()
+        let done = DispatchSemaphore(value: 0)
+        PHPhotoLibrary.requestAuthorization(for: .addOnly) { access in
+            guard access == .authorized || access == .limited else {
+                answer.status = 2
+                done.signal()
+                return
+            }
+            PHPhotoLibrary.shared().performChanges {
+                _ = PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: URL(fileURLWithPath: path))
+            } completionHandler: { saved, error in
+                answer.status = saved ? 0 : 3
+                if !saved, let message = error?.localizedDescription, !message.isEmpty {
+                    answer.errorMessage = message
+                }
+                done.signal()
+            }
+        }
+        done.wait()
+        if answer.status == 3, !answer.errorMessage.isEmpty {
+            writeReply(answer.errorMessage)
+        }
+        return answer.status
+    }
 }
 #else
 /// tvOS keeps no photos for other apps.
 enum BernPhotos {
     static func save(_ path: String) -> Int32 { 1 }
+    static func saveVideo(_ path: String, writeReply: (String) -> Void) -> Int32 { 1 }
 }
 #endif
 

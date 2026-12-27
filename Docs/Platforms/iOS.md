@@ -25,7 +25,7 @@ version = "0.1.0"
 name = "Tasks"
 files_folder = true          # Expose app Documents directory in the iOS Files app
 background_audio = false     # Enable AVAudioSession background playback
-photos = false               # Request photo library save permission when saving images
+photos = false               # Request photo library save permission when saving images or videos
 local_network = false        # Request local network permission (NSLocalNetworkUsageDescription)
 
 [app.icon]

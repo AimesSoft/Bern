@@ -1236,7 +1236,7 @@ private func bernOnMediaState(_ context: UnsafeMutableRawPointer?, _ bytes: Unsa
 /// The engine's platform requests: `copy_text` and `copy_image` write to the
 /// clipboard, `read_clipboard_image` returns base64 PNG data when the clipboard
 /// holds an image, `system_fonts` enumerates installed font families and local
-/// file paths via CoreText, `save_image` saves to the photo library, and
+/// file paths via CoreText, `save_image` and `save_video` save to the photo library, and
 /// `open_path` / `reveal_path` / `make_default_opener` delegate to the system.
 private func bernPlatformRequest(
     _ context: UnsafeMutableRawPointer?, _ operation: UnsafePointer<UInt8>?, _ operationLength: Int,
@@ -1388,6 +1388,8 @@ private func bernPlatformRequest(
         return 0
     case "save_image":
         return BernPhotos.save(text(first, firstLength))
+    case "save_video":
+        return BernPhotos.saveVideo(text(first, firstLength), writeReply: writeReply)
     #if os(iOS)
     case "open_path":
         return BernFiles.openPath(text(first, firstLength))

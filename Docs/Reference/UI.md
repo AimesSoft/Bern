@@ -350,7 +350,7 @@ Button(id: import, label: tr! { "zh-Hans" => "从剪贴板导入", "en" => "Impo
 
 ## Photos
 
-`[app].photos = true` lets the engine save a picture where the system keeps the user's photos with `bern::platform::save_image(path)`, a PNG or a JPEG, for other apps to pick from. iOS asks the user the first time, with the reason in each supported language; Android 10 and later need no permission. The call waits for the system's answer, so the engine makes it on a worker thread; `refused` means the user did not allow it, and other platforms answer `platform_unavailable`.
+`[app].photos = true` lets the engine save pictures (`bern::platform::save_image(path)`, PNG or JPEG) and videos (`bern::platform::save_video(path)`, such as MP4 or MOV) where the system keeps the user's media, for other apps to pick from: the photo library on iOS (which asks the user the first time, with the reason in each supported language), and the Pictures / Movies collections on Android 10 and later (no permission needed). The call waits for the system's answer, so the engine makes it on a worker thread; `refused` means the user did not allow it, and other platforms answer `platform_unavailable`.
 
 ## System fonts, external links, and file reveal
 

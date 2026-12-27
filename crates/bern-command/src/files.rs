@@ -445,6 +445,8 @@ pub fn write(target: &str, bytes: &[u8]) -> Result<(), CommandError> {
         };
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
+            && !path.exists()
+            && !parent.exists()
         {
             std::fs::create_dir_all(parent).map_err(|error| {
                 CommandError::new("write_failed", format!("{}: {error}", parent.display()))

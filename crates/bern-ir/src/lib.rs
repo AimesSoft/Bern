@@ -605,8 +605,9 @@ pub struct AppInfo {
     /// (`bern::overlay`), which Android asks the user to allow.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub overlays: bool,
-    /// `[app].photos`: the application saves pictures to the user's photos
-    /// (`bern::platform::save_image`), which iOS asks the user to allow.
+    /// `[app].photos`: the application saves pictures or videos to the user's
+    /// photo library (`bern::platform::save_image`, `bern::platform::save_video`),
+    /// which iOS asks the user to allow.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub photos: bool,
     /// `[app].local_network`: the application discovers or connects to devices

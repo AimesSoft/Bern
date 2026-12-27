@@ -8050,10 +8050,11 @@ struct BernIconChoice: ViewModifier {
 
 // MARK: - Photos
 
-/// A Mac's pictures are files the user saves where they like; the engine's
-/// `save_image` is for phones.
+/// A Mac's pictures and videos are files the user saves where they like; the
+/// engine's `save_image` and `save_video` are for phones.
 enum BernPhotos {
     static func save(_ path: String) -> Int32 { 1 }
+    static func saveVideo(_ path: String, writeReply: (String) -> Void) -> Int32 { 1 }
 }
 
 // MARK: - Clipboard
