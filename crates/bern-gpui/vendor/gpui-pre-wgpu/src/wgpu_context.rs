@@ -496,6 +496,7 @@ impl WgpuContext {
         let backends = match backend_override.as_deref() {
             Some("gl") => wgpu::Backends::GL,
             Some("vulkan") => wgpu::Backends::VULKAN,
+            Some("vulkan-first") => wgpu::Backends::VULKAN | wgpu::Backends::GL,
             _ => wgpu::Backends::VULKAN | wgpu::Backends::GL,
         };
         wgpu::Instance::new(wgpu::InstanceDescriptor {
@@ -627,6 +628,18 @@ impl WgpuContext {
     ) {
         adapters.sort_by_key(|adapter| {
             let info = adapter.get_info();
+            let prefer_vulkan = matches!(
+                std::env::var("BERN_WGPU_BACKEND").ok().as_deref(),
+                Some("vulkan-first")
+            );
+            let preferred_backend: u8 = if prefer_vulkan {
+                match info.backend {
+                    wgpu::Backend::Vulkan => 0,
+                    _ => 1,
+                }
+            } else {
+                0
+            };
             // Backends like OpenGL report device=0 for all adapters, so
             // device-based matching is only meaningful when non-zero.
             let device_known = info.device != 0;
@@ -658,6 +671,7 @@ impl WgpuContext {
 
             (
                 user_override,
+                preferred_backend,
                 compositor_match,
                 type_priority,
                 backend_priority,

@@ -1322,6 +1322,11 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn scale_factor(&self) -> f32;
     fn appearance(&self) -> WindowAppearance;
     fn display(&self) -> Option<Rc<dyn PlatformDisplay>>;
+
+    /// Smoothed presented-frame rate from the platform presentation feedback, if available.
+    fn presented_fps(&self) -> Option<f64> {
+        None
+    }
     fn mouse_position(&self) -> Point<Pixels>;
     fn modifiers(&self) -> Modifiers;
     fn capslock(&self) -> Capslock;

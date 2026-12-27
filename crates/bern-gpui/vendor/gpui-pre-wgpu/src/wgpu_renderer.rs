@@ -17,6 +17,8 @@ use std::num::NonZeroU64;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
+#[cfg(not(target_family = "wasm"))]
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 
 const MAX_INSTANCE_BUFFER_SIZE: u64 = 256 * 1024 * 1024;
 
@@ -313,7 +315,7 @@ struct WgpuRendererCore {
 enum RendererState {
     /// Frames can be drawn.
     Ready {
-        surface: wgpu::Surface<'static>,
+        surface: Arc<wgpu::Surface<'static>>,
         core: WgpuRendererCore,
     },
     /// The native surface is gone (Android `TerminateWindow`, browser context loss) but
@@ -322,6 +324,115 @@ enum RendererState {
     Unconfigured { core: WgpuRendererCore },
     /// Released by `destroy`, or dropped for a device recovery that has not succeeded yet.
     Released,
+}
+
+#[cfg(not(target_family = "wasm"))]
+struct AsyncPresentSlot {
+    texture: Arc<wgpu::Texture>,
+    view: wgpu::TextureView,
+    size: Size<DevicePixels>,
+}
+
+#[cfg(not(target_family = "wasm"))]
+struct PresentJob {
+    slot: usize,
+    texture: Arc<wgpu::Texture>,
+}
+
+#[cfg(not(target_family = "wasm"))]
+struct AsyncPresenter {
+    job_tx: Option<SyncSender<PresentJob>>,
+    free_rx: Receiver<usize>,
+    free_tx: SyncSender<usize>,
+    error: Arc<std::sync::Mutex<Option<String>>>,
+    join: Option<std::thread::JoinHandle<()>>,
+    slots: Vec<AsyncPresentSlot>,
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl AsyncPresenter {
+    fn take_error(&self) -> Option<String> {
+        self.error.lock().ok().and_then(|mut error| error.take())
+    }
+
+    fn set_error(&self, message: impl Into<String>) {
+        if let Ok(mut error) = self.error.lock() {
+            if error.is_none() {
+                *error = Some(message.into());
+            }
+        }
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl Drop for AsyncPresenter {
+    fn drop(&mut self) {
+        self.job_tx.take();
+        // Detach instead of blocking the UI thread if the presenter is stuck in present().
+        let _ = self.join.take();
+    }
+}
+
+fn async_present_enabled() -> bool {
+    #[cfg(target_family = "wasm")]
+    {
+        false
+    }
+    #[cfg(not(target_family = "wasm"))]
+    {
+        static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ENABLED.get_or_init(|| {
+            std::env::var("BERN_WGPU_ASYNC_PRESENT").is_ok_and(|value| {
+                !matches!(
+                    value.trim().to_ascii_lowercase().as_str(),
+                    "0" | "false" | "off" | "no" | ""
+                )
+            })
+        })
+    }
+}
+
+fn wgpu_timing_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("BERN_WGPU_TIMING").is_some())
+}
+
+fn record_wgpu_timing(
+    acquire: std::time::Duration,
+    render: std::time::Duration,
+    present: std::time::Duration,
+    total: std::time::Duration,
+) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    static ACQUIRE_NS: AtomicU64 = AtomicU64::new(0);
+    static RENDER_NS: AtomicU64 = AtomicU64::new(0);
+    static PRESENT_NS: AtomicU64 = AtomicU64::new(0);
+    static TOTAL_NS: AtomicU64 = AtomicU64::new(0);
+    let n = COUNT.fetch_add(1, Ordering::Relaxed) + 1;
+    let acquire_ns = ACQUIRE_NS.fetch_add(acquire.as_nanos() as u64, Ordering::Relaxed)
+        + acquire.as_nanos() as u64;
+    let render_ns =
+        RENDER_NS.fetch_add(render.as_nanos() as u64, Ordering::Relaxed) + render.as_nanos() as u64;
+    let present_ns = PRESENT_NS.fetch_add(present.as_nanos() as u64, Ordering::Relaxed)
+        + present.as_nanos() as u64;
+    let total_ns =
+        TOTAL_NS.fetch_add(total.as_nanos() as u64, Ordering::Relaxed) + total.as_nanos() as u64;
+    if n >= 120 {
+        eprintln!(
+            "[BERN_WGPU_TIMING] frames={} acquire_us={:.2} render_us={:.2} present_us={:.2} total_us={:.2}",
+            n,
+            acquire_ns as f64 / n as f64 / 1000.0,
+            render_ns as f64 / n as f64 / 1000.0,
+            present_ns as f64 / n as f64 / 1000.0,
+            total_ns as f64 / n as f64 / 1000.0,
+        );
+        COUNT.store(0, Ordering::Relaxed);
+        ACQUIRE_NS.store(0, Ordering::Relaxed);
+        RENDER_NS.store(0, Ordering::Relaxed);
+        PRESENT_NS.store(0, Ordering::Relaxed);
+        TOTAL_NS.store(0, Ordering::Relaxed);
+    }
 }
 
 pub struct WgpuRenderer {
@@ -344,6 +455,9 @@ pub struct WgpuRenderer {
     observed_error_generation: u64,
     last_surface_error: Option<String>,
     needs_redraw: bool,
+    #[cfg(not(target_family = "wasm"))]
+    async_presenter: Option<AsyncPresenter>,
+    async_presenter_failed: bool,
 }
 
 impl WgpuRenderer {
@@ -542,26 +656,67 @@ impl WgpuRenderer {
             );
         }
 
-        let surface_supports_copy_src = surface_caps
-            .usages
-            .contains(wgpu::TextureUsages::COPY_SRC);
-        let surface_usage = if surface_supports_copy_src {
+        let surface_supports_copy_src = surface_caps.usages.contains(wgpu::TextureUsages::COPY_SRC);
+        let mut surface_usage = if surface_supports_copy_src {
             wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC
         } else {
             wgpu::TextureUsages::RENDER_ATTACHMENT
         };
+        if async_present_enabled() && surface_caps.usages.contains(wgpu::TextureUsages::COPY_DST) {
+            surface_usage |= wgpu::TextureUsages::COPY_DST;
+        }
 
+        let requested_present_modes = std::env::var("BERN_WGPU_PRESENT_MODE")
+            .ok()
+            .map(|raw| {
+                raw.split(',')
+                    .filter_map(|name| match name.trim().to_ascii_lowercase().as_str() {
+                        "immediate" => Some(wgpu::PresentMode::Immediate),
+                        "mailbox" => Some(wgpu::PresentMode::Mailbox),
+                        "fifo_relaxed" | "fifo-relaxed" | "fiforelaxed" => {
+                            Some(wgpu::PresentMode::FifoRelaxed)
+                        }
+                        "fifo" => Some(wgpu::PresentMode::Fifo),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .filter(|modes| !modes.is_empty());
+        let present_mode = requested_present_modes
+            .as_deref()
+            .and_then(|modes| {
+                modes
+                    .iter()
+                    .copied()
+                    .find(|mode| surface_caps.present_modes.contains(mode))
+            })
+            .or_else(|| {
+                config
+                    .preferred_present_mode
+                    .filter(|mode| surface_caps.present_modes.contains(mode))
+            })
+            .unwrap_or(wgpu::PresentMode::Fifo);
+        let desired_maximum_frame_latency = std::env::var("BERN_WGPU_FRAME_LATENCY")
+            .ok()
+            .and_then(|raw| raw.parse::<u32>().ok())
+            .unwrap_or(2);
+        if std::env::var_os("BERN_WGPU_INFO").is_some() {
+            eprintln!(
+                "[BERN_WGPU_INFO] caps={:?} requested={:?} chosen={:?} frame_latency={}",
+                surface_caps.present_modes,
+                requested_present_modes,
+                present_mode,
+                desired_maximum_frame_latency
+            );
+        }
         let surface_config = wgpu::SurfaceConfiguration {
             usage: surface_usage,
             format: surface_format,
             color_space: wgpu::SurfaceColorSpace::Auto,
             width: clamped_width.max(1),
             height: clamped_height.max(1),
-            present_mode: config
-                .preferred_present_mode
-                .filter(|mode| surface_caps.present_modes.contains(mode))
-                .unwrap_or(wgpu::PresentMode::Fifo),
-            desired_maximum_frame_latency: 2,
+            present_mode,
+            desired_maximum_frame_latency,
             alpha_mode,
             view_formats: vec![],
         };
@@ -588,16 +743,18 @@ impl WgpuRenderer {
 
         let surface_format = surface_config.format;
         let alpha_mode = surface_config.alpha_mode;
-        let surface_supports_copy_src = surface_config
-            .usage
-            .contains(wgpu::TextureUsages::COPY_SRC);
+        let surface_supports_copy_src =
+            surface_config.usage.contains(wgpu::TextureUsages::COPY_SRC);
         let max_texture_size = context.device.limits().max_texture_dimension_2d;
         let core = WgpuRendererCore::new(context, atlas.clone(), surface_format, alpha_mode);
 
-        Ok(Self {
+        let mut renderer = Self {
             context: gpu_context,
             compositor_gpu,
-            state: RendererState::Ready { surface, core },
+            state: RendererState::Ready {
+                surface: Arc::new(surface),
+                core,
+            },
             surface_config,
             surface_supports_copy_src,
             atlas,
@@ -610,7 +767,14 @@ impl WgpuRenderer {
             observed_error_generation: 0,
             last_surface_error: None,
             needs_redraw: false,
-        })
+            #[cfg(not(target_family = "wasm"))]
+            async_presenter: None,
+            #[cfg(not(target_family = "wasm"))]
+            async_presenter_failed: false,
+        };
+        #[cfg(not(target_family = "wasm"))]
+        renderer.maybe_start_async_presenter();
+        Ok(renderer)
     }
 }
 
@@ -790,9 +954,9 @@ impl WgpuRendererCore {
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: true,
-                        min_binding_size: NonZeroU64::new(
-                            std::mem::size_of::<BackdropBlurCompositeParams>() as u64,
-                        ),
+                        min_binding_size: NonZeroU64::new(std::mem::size_of::<
+                            BackdropBlurCompositeParams,
+                        >() as u64),
                     },
                     count: None,
                 }],
@@ -1239,6 +1403,9 @@ impl WgpuRenderer {
             return;
         }
 
+        #[cfg(not(target_family = "wasm"))]
+        self.shutdown_async_presenter();
+
         let clamped_width = width.min(self.max_texture_size);
         let clamped_height = height.min(self.max_texture_size);
         if clamped_width != width || clamped_height != height {
@@ -1255,6 +1422,8 @@ impl WgpuRenderer {
             core.resources.invalidate_blur_textures();
             surface.configure(&core.resources.device, &self.surface_config);
         }
+        #[cfg(not(target_family = "wasm"))]
+        self.maybe_start_async_presenter();
     }
 
     pub fn set_subpixel_layout(&mut self, is_bgr: bool) {
@@ -1276,6 +1445,9 @@ impl WgpuRenderer {
         self.surface_config.alpha_mode = new_alpha_mode;
         let format = self.surface_config.format;
 
+        #[cfg(not(target_family = "wasm"))]
+        self.shutdown_async_presenter();
+
         let Some(core) = self.core_mut() else {
             return;
         };
@@ -1285,6 +1457,8 @@ impl WgpuRenderer {
             core.resources.invalidate_blur_textures();
             surface.configure(&core.resources.device, &self.surface_config);
         }
+        #[cfg(not(target_family = "wasm"))]
+        self.maybe_start_async_presenter();
     }
 
     #[allow(dead_code)]
@@ -1319,6 +1493,253 @@ impl WgpuRenderer {
         self.max_texture_size
     }
 
+    #[cfg(not(target_family = "wasm"))]
+    fn shutdown_async_presenter(&mut self) {
+        self.async_presenter.take();
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn maybe_start_async_presenter(&mut self) {
+        if self.async_presenter_failed || self.async_presenter.is_some() || !async_present_enabled()
+        {
+            return;
+        }
+        if !self
+            .surface_config
+            .usage
+            .contains(wgpu::TextureUsages::COPY_DST)
+        {
+            return;
+        }
+        let RendererState::Ready { surface, core } = &self.state else {
+            return;
+        };
+        let width = self.surface_config.width.max(1);
+        let height = self.surface_config.height.max(1);
+        let format = self.surface_config.format;
+        let slot_count = 2usize;
+        let mut slots = Vec::with_capacity(slot_count);
+        for _ in 0..slot_count {
+            let texture = core
+                .resources
+                .device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some("bern_async_present_slot"),
+                    size: wgpu::Extent3d {
+                        width,
+                        height,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                    view_formats: &[],
+                });
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            slots.push(AsyncPresentSlot {
+                texture: Arc::new(texture),
+                view,
+                size: Size {
+                    width: DevicePixels(width as i32),
+                    height: DevicePixels(height as i32),
+                },
+            });
+        }
+
+        let (job_tx, job_rx) = sync_channel::<PresentJob>(slot_count);
+        let (free_tx, free_rx) = sync_channel::<usize>(slot_count * 2);
+        for slot in 0..slot_count {
+            let _ = free_tx.try_send(slot);
+        }
+        let free_tx_presenter = free_tx.clone();
+        let surface_thread = Arc::clone(surface);
+        let device = Arc::clone(&core.resources.device);
+        let queue = Arc::clone(&core.resources.queue);
+        let error = Arc::new(std::sync::Mutex::new(None::<String>));
+        let error_thread = Arc::clone(&error);
+        let join = std::thread::Builder::new()
+            .name("bern-wgpu-present".to_string())
+            .spawn(move || {
+                let set_error = |message: String| {
+                    if let Ok(mut error) = error_thread.lock() {
+                        if error.is_none() {
+                            *error = Some(message);
+                        }
+                    }
+                };
+                while let Ok(job) = job_rx.recv() {
+                    let frame = match surface_thread.get_current_texture() {
+                        wgpu::CurrentSurfaceTexture::Success(frame)
+                        | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
+                        wgpu::CurrentSurfaceTexture::Lost => {
+                            set_error("surface lost".to_string());
+                            let _ = free_tx_presenter.try_send(job.slot);
+                            break;
+                        }
+                        wgpu::CurrentSurfaceTexture::Outdated => {
+                            set_error("surface outdated".to_string());
+                            let _ = free_tx_presenter.try_send(job.slot);
+                            break;
+                        }
+                        wgpu::CurrentSurfaceTexture::Timeout
+                        | wgpu::CurrentSurfaceTexture::Occluded => {
+                            let _ = free_tx_presenter.try_send(job.slot);
+                            continue;
+                        }
+                        wgpu::CurrentSurfaceTexture::Validation => {
+                            set_error("surface texture validation error".to_string());
+                            let _ = free_tx_presenter.try_send(job.slot);
+                            break;
+                        }
+                    };
+                    if frame.texture.width() != job.texture.width()
+                        || frame.texture.height() != job.texture.height()
+                    {
+                        set_error(format!(
+                            "surface size mismatch: frame {}x{} != offscreen {}x{}",
+                            frame.texture.width(),
+                            frame.texture.height(),
+                            job.texture.width(),
+                            job.texture.height()
+                        ));
+                        let _ = free_tx_presenter.try_send(job.slot);
+                        drop(frame);
+                        break;
+                    }
+                    let mut encoder =
+                        device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                            label: Some("bern_async_present_copy"),
+                        });
+                    encoder.copy_texture_to_texture(
+                        wgpu::TexelCopyTextureInfo {
+                            texture: &job.texture,
+                            mip_level: 0,
+                            origin: wgpu::Origin3d::ZERO,
+                            aspect: wgpu::TextureAspect::All,
+                        },
+                        wgpu::TexelCopyTextureInfo {
+                            texture: &frame.texture,
+                            mip_level: 0,
+                            origin: wgpu::Origin3d::ZERO,
+                            aspect: wgpu::TextureAspect::All,
+                        },
+                        wgpu::Extent3d {
+                            width: frame.texture.width(),
+                            height: frame.texture.height(),
+                            depth_or_array_layers: 1,
+                        },
+                    );
+                    queue.submit(std::iter::once(encoder.finish()));
+                    // The offscreen slot can be reused as soon as the ordered copy
+                    // submission has been queued; `present` below may block for
+                    // the compositor without stalling the render thread.
+                    let _ = free_tx_presenter.try_send(job.slot);
+                    queue.present(frame);
+                }
+            });
+        match join {
+            Ok(join) => {
+                self.async_presenter = Some(AsyncPresenter {
+                    job_tx: Some(job_tx),
+                    free_rx,
+                    free_tx,
+                    error,
+                    join: Some(join),
+                    slots,
+                });
+            }
+            Err(error) => {
+                log::warn!("Failed to start async GPU presenter: {error}");
+            }
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn draw_async(&mut self, scene: &Scene) -> bool {
+        if let Some(error) = self
+            .async_presenter
+            .as_ref()
+            .and_then(AsyncPresenter::take_error)
+        {
+            log::error!(
+                "Async GPU present failed: {error}; falling back to synchronous presentation"
+            );
+            self.async_presenter_failed = true;
+            self.shutdown_async_presenter();
+            if let RendererState::Ready { surface, core } = &self.state {
+                surface.configure(&core.resources.device, &self.surface_config);
+            }
+            return false;
+        }
+        let Self {
+            state,
+            async_presenter,
+            ..
+        } = self;
+        let RendererState::Ready { core, .. } = state else {
+            return false;
+        };
+        let Some(presenter) = async_presenter.as_mut() else {
+            return false;
+        };
+        if presenter.slots.is_empty() {
+            return false;
+        }
+        let slot_index = match presenter
+            .free_rx
+            .recv_timeout(std::time::Duration::from_millis(100))
+        {
+            Ok(slot_index) => slot_index,
+            Err(error) => {
+                presenter.set_error(format!("presenter slot channel unavailable: {error}"));
+                return false;
+            }
+        };
+        if slot_index >= presenter.slots.len() {
+            let _ = presenter.free_tx.try_send(slot_index);
+            presenter.set_error(format!(
+                "async presenter returned invalid slot {slot_index}"
+            ));
+            return false;
+        }
+        let (texture, render_result) = {
+            let slot = &presenter.slots[slot_index];
+            let result = core.render_frame(
+                scene,
+                Some(&slot.texture),
+                &slot.view,
+                slot.size,
+                wgpu::Color::TRANSPARENT,
+                None,
+            );
+            (Arc::clone(&slot.texture), result)
+        };
+        if let Err(error) = render_result {
+            log::error!("Async GPU render failed: {error:#}");
+            let _ = presenter.free_tx.try_send(slot_index);
+            presenter.set_error(format!("async render failed: {error:#}"));
+            return false;
+        }
+        let Some(job_tx) = &presenter.job_tx else {
+            let _ = presenter.free_tx.try_send(slot_index);
+            return false;
+        };
+        if let Err(error) = job_tx.try_send(PresentJob {
+            slot: slot_index,
+            texture,
+        }) {
+            let _ = presenter.free_tx.try_send(slot_index);
+            presenter.set_error(format!("presenter job channel unavailable: {error}"));
+            return false;
+        }
+        if core.atlas.take_dropped_textures() {
+            core.atlas.schedule_reclaim_poll();
+        }
+        true
+    }
+
     pub fn draw(&mut self, scene: &Scene) -> bool {
         #[cfg(target_family = "wasm")]
         if self.device_lost() {
@@ -1330,14 +1751,6 @@ impl WgpuRenderer {
             }
             return false;
         }
-
-        // Bail out early if the surface has been unconfigured (e.g. during
-        // Android background/rotation transitions).  Attempting to acquire
-        // a texture from an unconfigured surface can block indefinitely on
-        // some drivers (Adreno).
-        let RendererState::Ready { surface, core } = &mut self.state else {
-            return false;
-        };
 
         if let Some(error) = self.last_surface_error.take().or_else(|| {
             self.device_errors
@@ -1362,6 +1775,21 @@ impl WgpuRenderer {
             self.failed_frame_count = 0;
         }
 
+        #[cfg(not(target_family = "wasm"))]
+        if self.async_presenter.is_some() {
+            return self.draw_async(scene);
+        }
+
+        // Bail out early if the surface has been unconfigured (e.g. during
+        // Android background/rotation transitions). Attempting to acquire
+        // a texture from an unconfigured surface can block indefinitely on
+        // some drivers (Adreno).
+        let RendererState::Ready { surface, core } = &mut self.state else {
+            return false;
+        };
+
+        let timing = wgpu_timing_enabled();
+        let timing_start = timing.then(std::time::Instant::now);
         let frame = match surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame) => frame,
             wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
@@ -1392,6 +1820,7 @@ impl WgpuRenderer {
         let frame_view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
+        let timing_acquired = timing.then(std::time::Instant::now);
         let copy_src_texture = self.surface_supports_copy_src.then_some(&frame.texture);
         if let Err(error) = core.render_frame(
             scene,
@@ -1404,8 +1833,23 @@ impl WgpuRenderer {
             log::error!("{error:#}");
             return false;
         }
+        let timing_rendered = timing.then(std::time::Instant::now);
 
         core.resources.queue.present(frame);
+        let timing_presented = timing.then(std::time::Instant::now);
+        if let (Some(start), Some(acquired), Some(rendered), Some(presented)) = (
+            timing_start,
+            timing_acquired,
+            timing_rendered,
+            timing_presented,
+        ) {
+            record_wgpu_timing(
+                acquired - start,
+                rendered - acquired,
+                presented - rendered,
+                presented - start,
+            );
+        }
         #[cfg(not(target_family = "wasm"))]
         if core.atlas.take_dropped_textures() {
             core.atlas.schedule_reclaim_poll();
@@ -1745,29 +2189,26 @@ impl WgpuRendererCore {
                     resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
                         buffer: &buffer,
                         offset: 0,
+                        size: NonZeroU64::new(std::mem::size_of::<BackdropBlurPassParams>() as u64),
+                    }),
+                }],
+            });
+        let composite_bind_group = resources
+            .device
+            .create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("backdrop_blur_composite_uniform_bind_group"),
+                layout: &resources.bind_group_layouts.backdrop_blur_composite,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: &buffer,
+                        offset: 0,
                         size: NonZeroU64::new(
-                            std::mem::size_of::<BackdropBlurPassParams>() as u64,
+                            std::mem::size_of::<BackdropBlurCompositeParams>() as u64
                         ),
                     }),
                 }],
             });
-        let composite_bind_group =
-            resources
-                .device
-                .create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("backdrop_blur_composite_uniform_bind_group"),
-                    layout: &resources.bind_group_layouts.backdrop_blur_composite,
-                    entries: &[wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                            buffer: &buffer,
-                            offset: 0,
-                            size: NonZeroU64::new(
-                                std::mem::size_of::<BackdropBlurCompositeParams>() as u64,
-                            ),
-                        }),
-                    }],
-                });
         resources.blur_uniform_buffer = Some(buffer);
         resources.blur_pass_uniform_bind_group = Some(pass_bind_group);
         resources.blur_composite_uniform_bind_group = Some(composite_bind_group);
@@ -1926,8 +2367,7 @@ impl WgpuRendererCore {
                 src_uv_bounds: valid_uv_bounds[src_level],
                 texel_offset: [0.5 / src_lw as f32, 0.5 / src_lh as f32, offset, 0.0],
             };
-            upsample_offsets[level] =
-                Self::push_blur_uniform(uniform_bytes, stride, &pass_params)?;
+            upsample_offsets[level] = Self::push_blur_uniform(uniform_bytes, stride, &pass_params)?;
         }
 
         let saturation = if blur.saturation.is_finite() {
@@ -1963,8 +2403,7 @@ impl WgpuRendererCore {
             src_uv_bounds: valid_uv_bounds[0],
             viewport_and_saturation: [vp_wf, vp_hf, saturation, 0.0],
         };
-        let composite_offset =
-            Self::push_blur_uniform(uniform_bytes, stride, &composite_params)?;
+        let composite_offset = Self::push_blur_uniform(uniform_bytes, stride, &composite_params)?;
 
         Ok(Some(PreparedBackdropBlur {
             src_origin: wgpu::Origin3d {
@@ -2506,7 +2945,9 @@ impl WgpuRendererCore {
                         self.draw_instances(
                             &instance_bindings.quads,
                             &self.resources().pipelines.opaque_quads,
-                            instance_range((total_quads - next_quad_end)..(total_quads - seg_start)),
+                            instance_range(
+                                (total_quads - next_quad_end)..(total_quads - seg_start),
+                            ),
                             &mut pass,
                         );
                     }
@@ -3047,6 +3488,8 @@ impl WgpuRenderer {
     /// (e.g. Android `TerminateWindow`) but you intend to re-create the
     /// surface later without losing cached atlas textures.
     pub fn unconfigure_surface(&mut self) {
+        #[cfg(not(target_family = "wasm"))]
+        self.shutdown_async_presenter();
         self.state = match std::mem::replace(&mut self.state, RendererState::Released) {
             RendererState::Ready { core, surface } => {
                 drop(surface);
@@ -3071,6 +3514,8 @@ impl WgpuRenderer {
         config: WgpuSurfaceConfig,
         instance: &wgpu::Instance,
     ) -> anyhow::Result<()> {
+        #[cfg(not(target_family = "wasm"))]
+        self.shutdown_async_presenter();
         let window_handle = window
             .window_handle()
             .map_err(|e| anyhow::anyhow!("Failed to get window handle: {e}"))?;
@@ -3111,12 +3556,19 @@ impl WgpuRenderer {
             core.rebuild_pipelines(self.surface_config.format, alpha_mode);
         }
         surface.configure(&core.resources.device, &self.surface_config);
-        self.state = RendererState::Ready { surface, core };
+        self.state = RendererState::Ready {
+            surface: Arc::new(surface),
+            core,
+        };
+        #[cfg(not(target_family = "wasm"))]
+        self.maybe_start_async_presenter();
 
         Ok(())
     }
 
     pub fn destroy(&mut self) {
+        #[cfg(not(target_family = "wasm"))]
+        self.shutdown_async_presenter();
         // Release surface-bound GPU resources eagerly so the underlying native
         // window can be destroyed before the renderer itself is dropped.
         self.state = RendererState::Released;
@@ -3133,6 +3585,18 @@ impl WgpuRenderer {
         std::mem::take(&mut self.needs_redraw)
     }
 
+    /// Whether the non-blocking offscreen presenter is currently active.
+    pub fn has_async_presenter(&self) -> bool {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.async_presenter.is_some()
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            false
+        }
+    }
+
     /// Recovers from a lost GPU device by recreating the renderer with a new context.
     ///
     /// Call this after detecting `device_lost()` returns true.
@@ -3145,6 +3609,8 @@ impl WgpuRenderer {
     where
         W: HasWindowHandle + HasDisplayHandle + std::fmt::Debug + Send + Sync + Clone + 'static,
     {
+        #[cfg(not(target_family = "wasm"))]
+        self.shutdown_async_presenter();
         let gpu_context = self.context.as_ref().expect("recover requires gpu_context");
 
         // Check if another window already recovered the context
@@ -3216,6 +3682,13 @@ impl WgpuRenderer {
 
         log::info!("GPU recovery complete");
         Ok(())
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl Drop for WgpuRenderer {
+    fn drop(&mut self) {
+        self.shutdown_async_presenter();
     }
 }
 
@@ -4088,17 +4561,18 @@ mod tests {
 
     #[test]
     fn backdrop_blur_plan_computes_levels_offsets_and_clipping() {
-        let make_blur = |blur_radius: f32, bounds: Bounds<ScaledPixels>, mask: Bounds<ScaledPixels>| {
-            BackdropBlur {
-                order: 0,
-                blur_radius: ScaledPixels(blur_radius),
-                saturation: 1.2,
-                pad: 0,
-                bounds,
-                corner_radii: Corners::default(),
-                content_mask: ContentMask { bounds: mask },
-            }
-        };
+        let make_blur =
+            |blur_radius: f32, bounds: Bounds<ScaledPixels>, mask: Bounds<ScaledPixels>| {
+                BackdropBlur {
+                    order: 0,
+                    blur_radius: ScaledPixels(blur_radius),
+                    saturation: 1.2,
+                    pad: 0,
+                    bounds,
+                    corner_radii: Corners::default(),
+                    content_mask: ContentMask { bounds: mask },
+                }
+            };
         let rect = |x: f32, y: f32, w: f32, h: f32| Bounds {
             origin: Point {
                 x: ScaledPixels(x),
@@ -4115,7 +4589,11 @@ mod tests {
 
         // Completely clipped out -> skipped without writing uniforms
         let skipped = WgpuRendererCore::plan_backdrop_blur(
-            &make_blur(12.0, rect(10.0, 10.0, 40.0, 40.0), rect(60.0, 10.0, 40.0, 40.0)),
+            &make_blur(
+                12.0,
+                rect(10.0, 10.0, 40.0, 40.0),
+                rect(60.0, 10.0, 40.0, 40.0),
+            ),
             200,
             200,
             stride,
@@ -4127,7 +4605,11 @@ mod tests {
 
         // radius <= 12 -> 1 level (1 down + 0 up + 1 composite = 2 slots)
         let p1 = WgpuRendererCore::plan_backdrop_blur(
-            &make_blur(12.0, rect(20.0, 20.0, 60.0, 40.0), rect(0.0, 0.0, 200.0, 200.0)),
+            &make_blur(
+                12.0,
+                rect(20.0, 20.0, 60.0, 40.0),
+                rect(0.0, 0.0, 200.0, 200.0),
+            ),
             200,
             200,
             stride,
@@ -4142,7 +4624,11 @@ mod tests {
 
         // 12 < radius <= 32 -> 2 levels (2 down + 1 up + 1 composite = 4 slots)
         let p2 = WgpuRendererCore::plan_backdrop_blur(
-            &make_blur(24.0, rect(20.0, 20.0, 60.0, 40.0), rect(0.0, 0.0, 200.0, 200.0)),
+            &make_blur(
+                24.0,
+                rect(20.0, 20.0, 60.0, 40.0),
+                rect(0.0, 0.0, 200.0, 200.0),
+            ),
             200,
             200,
             stride,
@@ -4159,7 +4645,11 @@ mod tests {
 
         // radius > 32 -> 3 levels (3 down + 2 up + 1 composite = 6 slots)
         let p3 = WgpuRendererCore::plan_backdrop_blur(
-            &make_blur(48.0, rect(20.0, 20.0, 60.0, 40.0), rect(0.0, 0.0, 200.0, 200.0)),
+            &make_blur(
+                48.0,
+                rect(20.0, 20.0, 60.0, 40.0),
+                rect(0.0, 0.0, 200.0, 200.0),
+            ),
             200,
             200,
             stride,

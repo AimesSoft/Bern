@@ -15,6 +15,7 @@ publish = false
 [dependencies]
 bern-gpui = { path = "../bern-gpui" }
 bern-surface = { path = "../bern-surface" }
+libc = "0.2"
 gpui = { package = "gpui-pre", version = "=0.3.16" }
 gpui-base = { version = "=0.13.0", default-features = false, features = ["gpui-pre"] }
 gpui-component = { version = "=0.13.0", default-features = false, features = ["gpui-pre"] }

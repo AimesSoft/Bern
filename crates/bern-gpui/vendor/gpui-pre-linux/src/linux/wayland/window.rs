@@ -4,7 +4,7 @@ use std::{
     ptr::NonNull,
     rc::Rc,
     sync::Arc,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use calloop::ping::Ping;
@@ -139,6 +139,12 @@ pub struct WaylandWindowState {
     drew_in_frame: bool,
     presentation: PresentationState,
     pending_frame_callback: Option<wl_callback::WlCallback>,
+    presented_fps: Option<f64>,
+    presentation_frames: u32,
+    presentation_sample_start: Option<Instant>,
+    presentation_feedback_pending: u32,
+    presentation_refresh_interval: Option<Duration>,
+    frame_turn_started: Option<Instant>,
     in_progress_configure: Option<InProgressConfigure>,
     resizing: bool,
     resize_throttle: bool,
@@ -552,12 +558,60 @@ impl WaylandSurfaceState {
     }
 }
 
+struct FramePacer {
+    tx: std::sync::mpsc::Sender<Instant>,
+}
+
+impl FramePacer {
+    fn new(ping: Ping) -> Self {
+        let (tx, rx) = std::sync::mpsc::channel::<Instant>();
+        let _ = std::thread::Builder::new()
+            .name("bern-frame-pacer".into())
+            .spawn(move || {
+                let mut deadline: Option<Instant> = None;
+                loop {
+                    match deadline {
+                        Some(target) => {
+                            let now = Instant::now();
+                            if now >= target {
+                                ping.ping();
+                                deadline = None;
+                                continue;
+                            }
+                            match rx.recv_timeout(target.duration_since(now)) {
+                                Ok(next) => deadline = Some(next),
+                                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                                    let now = Instant::now();
+                                    if now >= target {
+                                        ping.ping();
+                                        deadline = None;
+                                    }
+                                }
+                                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                            }
+                        }
+                        None => match rx.recv() {
+                            Ok(next) => deadline = Some(next),
+                            Err(_) => break,
+                        },
+                    }
+                }
+            });
+        Self { tx }
+    }
+
+    fn schedule(&self, deadline: Instant) -> bool {
+        self.tx.send(deadline).is_ok()
+    }
+}
+
 #[derive(Clone)]
 pub struct WaylandWindowStatePtr {
     state: Rc<RefCell<WaylandWindowState>>,
     callbacks: Rc<RefCell<Callbacks>>,
     frame_loop: Rc<Cell<FrameLoop>>,
     frame_ping: Ping,
+    frame_pacer: Rc<FramePacer>,
 }
 
 impl WaylandWindowState {
@@ -648,6 +702,12 @@ impl WaylandWindowState {
             drew_in_frame: false,
             presentation: PresentationState::Unpresented,
             pending_frame_callback: None,
+            presented_fps: None,
+            presentation_frames: 0,
+            presentation_sample_start: None,
+            presentation_feedback_pending: 0,
+            presentation_refresh_interval: None,
+            frame_turn_started: None,
             in_progress_window_controls: None,
             window_controls: WindowControls::default(),
             client_inset: None,
@@ -1215,6 +1275,7 @@ impl WaylandWindow {
             .map(|viewporter| viewporter.get_viewport(&surface, &globals.qh, ()));
 
         let frame_ping = globals.frame_ping.clone();
+        let frame_pacer = Rc::new(FramePacer::new(frame_ping.clone()));
         let this = Self(WaylandWindowStatePtr {
             state: Rc::new(RefCell::new(WaylandWindowState::new(
                 handle,
@@ -1232,6 +1293,7 @@ impl WaylandWindow {
             callbacks: Rc::new(RefCell::new(Callbacks::default())),
             frame_loop: Rc::new(Cell::new(FrameLoop::Unconfigured)),
             frame_ping,
+            frame_pacer,
         });
 
         // Kick things off
@@ -1292,6 +1354,7 @@ impl WaylandWindowStatePtr {
     pub fn frame(&self, signal_at: Option<Instant>, signal_source: FrameRequestSource) {
         self.frame_loop.set(FrameLoop::Ticking);
         let mut state = self.state.borrow_mut();
+        state.frame_turn_started = Some(Instant::now());
         state.resize_throttle = false;
         state.drew_in_frame = false;
         // GPUI may throttle this tick without calling draw, so leave the request
@@ -1329,6 +1392,7 @@ impl WaylandWindowStatePtr {
             uncapped,
             did_draw,
         );
+
         match action {
             FrameCompletion::WaitForCallback => {}
             FrameCompletion::PresentFailureAwaitCallback => {
@@ -1341,6 +1405,25 @@ impl WaylandWindowStatePtr {
             }
             FrameCompletion::RescheduleViaPing => {
                 self.frame_loop.set(FrameLoop::Scheduled);
+                let pace_deadline = if uncapped && did_draw {
+                    let interval = state
+                        .display
+                        .as_ref()
+                        .and_then(|(_, output)| output.refresh_interval)
+                        .or(state.presentation_refresh_interval);
+                    interval.and_then(|interval| {
+                        let start = state.frame_turn_started?;
+                        let deadline = start + interval;
+                        (deadline > Instant::now() + Duration::from_micros(120)).then_some(deadline)
+                    })
+                } else {
+                    None
+                };
+                if let Some(deadline) = pace_deadline
+                    && self.frame_pacer.schedule(deadline)
+                {
+                    return;
+                }
                 let frame_ping = self.frame_ping.clone();
                 // Drop the state borrow before pinging: the event loop may
                 // immediately dispatch the frame and re-borrow this window.
@@ -1356,6 +1439,33 @@ impl WaylandWindowStatePtr {
             }
             FrameCompletion::Park => {
                 self.frame_loop.set(FrameLoop::Parked);
+            }
+        }
+    }
+
+    pub fn presentation_feedback_fired(&self, presented: bool, refresh_mhz: u32) {
+        let now = Instant::now();
+        let mut state = self.state.borrow_mut();
+        state.presentation_feedback_pending = state.presentation_feedback_pending.saturating_sub(1);
+        if refresh_mhz > 0 {
+            state.presentation_refresh_interval =
+                Some(Duration::from_nanos(1_000_000_000 / u64::from(refresh_mhz)));
+        }
+        if presented {
+            if let Some(start) = state.presentation_sample_start {
+                state.presentation_frames = state.presentation_frames.saturating_add(1);
+                let elapsed = now.saturating_duration_since(start);
+                if elapsed >= std::time::Duration::from_millis(500) {
+                    let fps = f64::from(state.presentation_frames) / elapsed.as_secs_f64();
+                    if fps.is_finite() && fps > 0.0 {
+                        state.presented_fps = Some(fps);
+                    }
+                    state.presentation_sample_start = Some(now);
+                    state.presentation_frames = 0;
+                }
+            } else {
+                state.presentation_sample_start = Some(now);
+                state.presentation_frames = 0;
             }
         }
     }
@@ -2415,6 +2525,13 @@ impl PlatformWindow for WaylandWindow {
             let callback = state.surface.frame(&state.globals.qh, state.surface.id());
             state.pending_frame_callback = Some(callback);
         }
+        if state.presentation_feedback_pending < 8
+            && let Some(presentation) = state.globals.presentation.clone()
+        {
+            let _ = presentation.feedback(&state.surface, &state.globals.qh, state.surface.id());
+            state.presentation_feedback_pending =
+                state.presentation_feedback_pending.saturating_add(1);
+        }
         state.drew_in_frame = true;
         if renderer.draw(scene) {
             state.presentation = PresentationState::Presented;
@@ -2433,6 +2550,10 @@ impl PlatformWindow for WaylandWindow {
 
     fn schedule_frame(&self) {
         self.0.schedule_frame();
+    }
+
+    fn presented_fps(&self) -> Option<f64> {
+        self.borrow().presented_fps
     }
 
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {

@@ -111,8 +111,107 @@ pub fn init(brand_seed: Option<(u8, u8, u8)>, cx: &mut App) {
 }
 
 /// Material 3 Expressive visual kit entry point.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub struct Md3eKit;
+
+/// Keep the md3e UI thread on P-cores on hybrid Linux CPUs so animation
+/// frames do not randomly drop to E-core clocks during long drawing sessions.
+#[cfg(target_os = "linux")]
+fn pin_main_thread_to_performance_cores() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static ATTEMPTED: AtomicBool = AtomicBool::new(false);
+    if ATTEMPTED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    if matches!(
+        std::env::var("BERN_GPUI_UNCAPPED_PIN").ok().as_deref(),
+        Some("0" | "false" | "off" | "no")
+    ) {
+        return;
+    }
+
+    let mut allowed = unsafe { std::mem::zeroed::<libc::cpu_set_t>() };
+    if unsafe { libc::sched_getaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &mut allowed) }
+        != 0
+    {
+        return;
+    }
+
+    let mut frequencies = Vec::new();
+    for cpu in 0..(libc::CPU_SETSIZE as usize) {
+        if unsafe { !libc::CPU_ISSET(cpu, &allowed) } {
+            continue;
+        }
+        let path = format!("/sys/devices/system/cpu/cpu{cpu}/cpufreq/cpuinfo_max_freq");
+        let Ok(text) = std::fs::read_to_string(path) else {
+            continue;
+        };
+        let Ok(freq) = text.trim().parse::<u64>() else {
+            continue;
+        };
+        frequencies.push((cpu, freq));
+    }
+
+    if frequencies.len() < 2 {
+        return;
+    }
+    let max_freq = frequencies.iter().map(|(_, freq)| *freq).max().unwrap_or(0);
+    let min_freq = frequencies.iter().map(|(_, freq)| *freq).min().unwrap_or(0);
+    if max_freq == 0 || max_freq.saturating_mul(100) < min_freq.saturating_mul(115) {
+        return;
+    }
+
+    let threshold = max_freq * 85 / 100;
+    let performance_cores: Vec<usize> = frequencies
+        .iter()
+        .filter_map(|(cpu, freq)| (*freq >= threshold).then_some(*cpu))
+        .collect();
+    if performance_cores.is_empty() || performance_cores.len() == frequencies.len() {
+        return;
+    }
+
+    unsafe {
+        let mut set: libc::cpu_set_t = std::mem::zeroed();
+        libc::CPU_ZERO(&mut set);
+        for cpu in performance_cores {
+            if cpu < libc::CPU_SETSIZE as usize {
+                libc::CPU_SET(cpu, &mut set);
+            }
+        }
+        libc::sched_setaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &set);
+    }
+}
+
+impl Default for Md3eKit {
+    fn default() -> Self {
+        // The md3e GPUI backend consistently performs best on the Vulkan WSI
+        // path under niri/Wayland. Select it before GPUI creates its GPU
+        // context, while still honoring an explicit override for debugging.
+        #[cfg(target_os = "linux")]
+        {
+            if std::env::var_os("BERN_WGPU_BACKEND").is_none() {
+                // SAFETY: `Md3eKit::default` is called from `kit::install` during
+                // startup before GPUI starts its threads or opens any window.
+                unsafe {
+                    std::env::set_var("BERN_WGPU_BACKEND", "vulkan-first");
+                }
+            }
+            if std::env::var_os("BERN_WGPU_ASYNC_PRESENT").is_none() {
+                // Render the scene offscreen and hand presentation to a
+                // dedicated thread so queue.present's compositor wait
+                // overlaps the next frame's UI/layout work. Opt-in for md3e;
+                // an explicit value still selects the synchronous path.
+                // SAFETY: called during startup before GPUI starts threads.
+                unsafe {
+                    std::env::set_var("BERN_WGPU_ASYNC_PRESENT", "1");
+                }
+            }
+            pin_main_thread_to_performance_cores();
+        }
+        Self
+    }
+}
 
 impl GpuiKit for Md3eKit {
     fn descriptor(&self) -> KitDescriptor {
