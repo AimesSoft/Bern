@@ -14,6 +14,9 @@ import CoreText
 import AppKit
 #else
 import UIKit
+#if os(iOS)
+import UIKit.UIGestureRecognizerSubclass
+#endif
 #endif
 
 // MARK: - Pointer, keyboard and focus
@@ -12900,6 +12903,10 @@ public final class BernTooltipSettings {
         if !enabled {
             bernHideActiveMacProgressiveTooltip()
         }
+        #elseif os(iOS)
+        if !enabled {
+            bernHideActiveIOSTooltip()
+        }
         #endif
     }
 }
@@ -13420,9 +13427,1088 @@ private let bernMacProgressiveTooltips =
     Bundle.main.object(forInfoDictionaryKey: "BernProgressiveTooltips") as? Bool ?? false
 #endif
 
+#if os(iOS)
+@MainActor
+func bernHideActiveIOSTooltip() {
+    BernIOSTooltipRegistry.shared.hideAll(animated: false)
+}
+
+private struct BernIOSTooltipAnchorView: UIViewRepresentable {
+    let title: String
+    let keys: String
+    let detail: String
+    let placement: String?
+
+    func makeUIView(context: Context) -> BernIOSTooltipAnchor {
+        let view = BernIOSTooltipAnchor()
+        view.update(title: title, keys: keys, detail: detail, placement: placement)
+        return view
+    }
+
+    func updateUIView(_ uiView: BernIOSTooltipAnchor, context: Context) {
+        uiView.update(title: title, keys: keys, detail: detail, placement: placement)
+    }
+
+    static func dismantleUIView(_ uiView: BernIOSTooltipAnchor, coordinator: ()) {
+        uiView.teardown()
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: BernIOSTooltipAnchor, context: Context) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions(by: .zero)
+    }
+}
+
+private final class BernIOSTooltipAnchor: UIView {
+    var tooltipTitle = ""
+    var tooltipKeys = ""
+    var tooltipDetail = ""
+    var tooltipPlacement: String?
+    private weak var registeredWindow: UIWindow?
+
+    var hasTooltipContent: Bool {
+        !tooltipTitle.isEmpty || !tooltipKeys.isEmpty || !tooltipDetail.isEmpty
+    }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        backgroundColor = .clear
+        isOpaque = false
+        isAccessibilityElement = false
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        nil
+    }
+
+    override func willMove(toWindow newWindow: UIWindow?) {
+        if let previous = registeredWindow, newWindow !== previous {
+            registeredWindow = nil
+            BernIOSTooltipRegistry.shared.unregister(self, from: previous)
+        }
+        super.willMove(toWindow: newWindow)
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        syncRegistration()
+    }
+
+    func update(title: String, keys: String, detail: String, placement: String?) {
+        let changed = tooltipTitle != title
+            || tooltipKeys != keys
+            || tooltipDetail != detail
+            || tooltipPlacement != placement
+        tooltipTitle = title
+        tooltipKeys = keys
+        tooltipDetail = detail
+        tooltipPlacement = placement
+        syncRegistration()
+        if changed {
+            BernIOSTooltipRegistry.shared.anchorDidUpdate(self)
+        }
+    }
+
+    func teardown() {
+        if let previous = registeredWindow {
+            registeredWindow = nil
+            BernIOSTooltipRegistry.shared.unregister(self, from: previous)
+        }
+    }
+
+    private func syncRegistration() {
+        if let window, hasTooltipContent {
+            if registeredWindow !== window {
+                if let previous = registeredWindow {
+                    BernIOSTooltipRegistry.shared.unregister(self, from: previous)
+                }
+                registeredWindow = window
+                BernIOSTooltipRegistry.shared.register(self, in: window)
+            }
+        } else if let previous = registeredWindow {
+            registeredWindow = nil
+            BernIOSTooltipRegistry.shared.unregister(self, from: previous)
+        }
+    }
+}
+
+private final class BernIOSTooltipLongPressRecognizer: UILongPressGestureRecognizer {
+    override init(target: Any?, action: Selector?) {
+        super.init(target: target, action: action)
+        minimumPressDuration = 0.45
+        allowableMovement = 10.0
+        numberOfTouchesRequired = 1
+        delaysTouchesBegan = false
+        delaysTouchesEnded = false
+        cancelsTouchesInView = true
+        allowedTouchTypes = [
+            NSNumber(value: UITouch.TouchType.direct.rawValue),
+            NSNumber(value: UITouch.TouchType.pencil.rawValue),
+        ]
+    }
+}
+
+/// Passive touch watcher attached while a tooltip bubble lingers after finger lift.
+/// Immediately dismisses the bubble on the next touch anywhere without delaying or
+/// swallowing that touch.
+private final class BernIOSTooltipDismissRecognizer: UIGestureRecognizer, UIGestureRecognizerDelegate {
+    var onTouchBegan: (@MainActor () -> Void)?
+
+    init() {
+        super.init(target: nil, action: nil)
+        cancelsTouchesInView = false
+        delaysTouchesBegan = false
+        delaysTouchesEnded = false
+        delegate = self
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        onTouchBegan?()
+        state = .failed
+    }
+
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        true
+    }
+}
+
+private final class BernIOSTooltipBubbleView: UIView {
+    private let effectView: UIVisualEffectView
+    private let contentStack: UIStackView
+    private let headerStack: UIStackView
+    private let titleLabel: UILabel
+    private let keycapContainer: UIView
+    private let keycapLabel: UILabel
+    private let detailLabel: UILabel
+
+    private static let horizontalPadding: CGFloat = 12
+    private static let verticalPadding: CGFloat = 9
+    private static let headerSpacing: CGFloat = 6
+    private static let keycapHorizontalPadding: CGFloat = 5
+    private static let keycapVerticalPadding: CGFloat = 2
+
+    override init(frame: CGRect) {
+        let effect = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterial))
+        effect.translatesAutoresizingMaskIntoConstraints = false
+        effect.layer.cornerRadius = 12
+        effect.layer.cornerCurve = .continuous
+        effect.layer.borderWidth = 0.5
+        effect.clipsToBounds = true
+        effect.isUserInteractionEnabled = false
+
+        let title = UILabel()
+        title.font = .systemFont(ofSize: 13.5, weight: .semibold)
+        title.textColor = .label
+        title.numberOfLines = 0
+        title.lineBreakMode = .byWordWrapping
+        title.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+
+        let keycapText = UILabel()
+        keycapText.font = .monospacedSystemFont(ofSize: 11.5, weight: .medium)
+        keycapText.textColor = .secondaryLabel
+        keycapText.numberOfLines = 1
+        keycapText.translatesAutoresizingMaskIntoConstraints = false
+        keycapText.setContentHuggingPriority(.required, for: .horizontal)
+        keycapText.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        let keycap = UIView()
+        keycap.translatesAutoresizingMaskIntoConstraints = false
+        keycap.layer.cornerRadius = 5
+        keycap.layer.cornerCurve = .continuous
+        keycap.layer.borderWidth = 0.5
+        keycap.isUserInteractionEnabled = false
+        keycap.setContentHuggingPriority(.required, for: .horizontal)
+        keycap.setContentCompressionResistancePriority(.required, for: .horizontal)
+        keycap.addSubview(keycapText)
+
+        let header = UIStackView(arrangedSubviews: [title, keycap])
+        header.axis = .horizontal
+        header.alignment = .center
+        header.spacing = Self.headerSpacing
+        header.isUserInteractionEnabled = false
+
+        let detail = UILabel()
+        detail.font = .systemFont(ofSize: 12.5, weight: .regular)
+        detail.textColor = .secondaryLabel
+        detail.numberOfLines = 0
+        detail.lineBreakMode = .byWordWrapping
+
+        let stack = UIStackView(arrangedSubviews: [header, detail])
+        stack.axis = .vertical
+        stack.alignment = .leading
+        stack.spacing = 4
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        stack.isUserInteractionEnabled = false
+
+        self.effectView = effect
+        self.contentStack = stack
+        self.headerStack = header
+        self.titleLabel = title
+        self.keycapContainer = keycap
+        self.keycapLabel = keycapText
+        self.detailLabel = detail
+
+        super.init(frame: frame)
+
+        isUserInteractionEnabled = false
+        isAccessibilityElement = false
+        backgroundColor = .clear
+        layer.shadowColor = UIColor.black.cgColor
+        layer.shadowRadius = 14
+        layer.shadowOffset = CGSize(width: 0, height: 6)
+
+        addSubview(effect)
+        effect.contentView.addSubview(stack)
+
+        NSLayoutConstraint.activate([
+            effect.topAnchor.constraint(equalTo: topAnchor),
+            effect.leadingAnchor.constraint(equalTo: leadingAnchor),
+            effect.trailingAnchor.constraint(equalTo: trailingAnchor),
+            effect.bottomAnchor.constraint(equalTo: bottomAnchor),
+
+            keycapText.topAnchor.constraint(equalTo: keycap.topAnchor, constant: Self.keycapVerticalPadding),
+            keycapText.bottomAnchor.constraint(equalTo: keycap.bottomAnchor, constant: -Self.keycapVerticalPadding),
+            keycapText.leadingAnchor.constraint(equalTo: keycap.leadingAnchor, constant: Self.keycapHorizontalPadding),
+            keycapText.trailingAnchor.constraint(equalTo: keycap.trailingAnchor, constant: -Self.keycapHorizontalPadding),
+
+            stack.topAnchor.constraint(equalTo: effect.contentView.topAnchor, constant: Self.verticalPadding),
+            stack.bottomAnchor.constraint(equalTo: effect.contentView.bottomAnchor, constant: -Self.verticalPadding),
+            stack.leadingAnchor.constraint(equalTo: effect.contentView.leadingAnchor, constant: Self.horizontalPadding),
+            stack.trailingAnchor.constraint(equalTo: effect.contentView.trailingAnchor, constant: -Self.horizontalPadding),
+        ])
+
+        if #available(iOS 17.0, *) {
+            registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: BernIOSTooltipBubbleView, _) in
+                self.applyAppearance()
+            }
+        }
+        applyAppearance()
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        applyAppearance()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        applyAppearance()
+        layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: 12).cgPath
+    }
+
+    func configure(title: String, keys: String, detail: String, userInterfaceStyle: UIUserInterfaceStyle) {
+        overrideUserInterfaceStyle = userInterfaceStyle
+        titleLabel.text = title
+        titleLabel.isHidden = title.isEmpty
+        keycapLabel.text = keys
+        keycapContainer.isHidden = keys.isEmpty
+        headerStack.isHidden = title.isEmpty && keys.isEmpty
+        detailLabel.text = detail
+        detailLabel.isHidden = detail.isEmpty
+        applyAppearance()
+    }
+
+    func preferredSize(maxWidth: CGFloat) -> CGSize {
+        let clampedMaxWidth = max(120, maxWidth)
+        let maxContentWidth = max(40, clampedMaxWidth - Self.horizontalPadding * 2)
+        let unconstrained = CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+
+        let titleNatural = titleLabel.isHidden ? 0 : ceil(titleLabel.sizeThatFits(unconstrained).width)
+        let keycapNatural: CGFloat = keycapContainer.isHidden
+            ? 0
+            : ceil(keycapLabel.sizeThatFits(unconstrained).width) + Self.keycapHorizontalPadding * 2
+        let headerNatural: CGFloat = {
+            if !titleLabel.isHidden && !keycapContainer.isHidden {
+                return titleNatural + Self.headerSpacing + keycapNatural
+            }
+            return titleNatural + keycapNatural
+        }()
+        let detailNatural = detailLabel.isHidden ? 0 : ceil(detailLabel.sizeThatFits(unconstrained).width)
+
+        let desiredContentWidth = min(maxContentWidth, max(headerNatural, detailNatural))
+        let targetWidth = max(44, ceil(desiredContentWidth + Self.horizontalPadding * 2))
+
+        if !titleLabel.isHidden {
+            let keycapReservation = keycapContainer.isHidden ? 0 : (keycapNatural + Self.headerSpacing)
+            titleLabel.preferredMaxLayoutWidth = max(40, desiredContentWidth - keycapReservation)
+        }
+        if !detailLabel.isHidden {
+            detailLabel.preferredMaxLayoutWidth = max(40, desiredContentWidth)
+        }
+
+        let measured = systemLayoutSizeFitting(
+            CGSize(width: targetWidth, height: UIView.layoutFittingCompressedSize.height),
+            withHorizontalFittingPriority: .required,
+            verticalFittingPriority: .fittingSizeLevel
+        )
+        return CGSize(width: max(targetWidth, ceil(measured.width)), height: max(28, ceil(measured.height)))
+    }
+
+    private func applyAppearance() {
+        let traits = traitCollection
+        let isDark = traits.userInterfaceStyle == .dark
+        effectView.layer.borderColor = UIColor.separator
+            .resolvedColor(with: traits)
+            .withAlphaComponent(isDark ? 0.55 : 0.4)
+            .cgColor
+        keycapContainer.backgroundColor = UIColor.label
+            .resolvedColor(with: traits)
+            .withAlphaComponent(isDark ? 0.14 : 0.08)
+        keycapContainer.layer.borderColor = UIColor.label
+            .resolvedColor(with: traits)
+            .withAlphaComponent(isDark ? 0.22 : 0.14)
+            .cgColor
+        layer.shadowOpacity = isDark ? 0.36 : 0.16
+    }
+}
+
+/// Computes the clamped window-coordinate frame for an iOS long-press tooltip bubble.
+/// Prefers placing the bubble above the anchor (clear of the user's finger) unless
+/// `placement == "below"`, falling back to the opposite edge when constrained by safe area.
+func bernIOSTooltipBubbleFrame(
+    anchorRect: CGRect,
+    bubbleSize: CGSize,
+    safeBounds: CGRect,
+    placement: String?,
+    margin: CGFloat = 10,
+    gap: CGFloat = 10
+) -> CGRect {
+    let available = safeBounds.insetBy(dx: margin, dy: margin)
+    let minX = available.minX
+    let maxX = max(minX, available.maxX - bubbleSize.width)
+    let centeredX = anchorRect.midX - bubbleSize.width / 2
+    let x = min(max(centeredX, minX), maxX)
+
+    let aboveY = anchorRect.minY - gap - bubbleSize.height
+    let belowY = anchorRect.maxY + gap
+    let fitsAbove = aboveY >= available.minY
+    let fitsBelow = belowY + bubbleSize.height <= available.maxY
+
+    let preferredY: CGFloat
+    if placement == "below" {
+        preferredY = (fitsBelow || !fitsAbove) ? belowY : aboveY
+    } else {
+        preferredY = (fitsAbove || !fitsBelow) ? aboveY : belowY
+    }
+
+    let minY = available.minY
+    let maxY = max(minY, available.maxY - bubbleSize.height)
+    let y = min(max(preferredY, minY), maxY)
+    return CGRect(x: floor(x), y: floor(y), width: bubbleSize.width, height: bubbleSize.height)
+}
+
+@MainActor
+private final class BernIOSTooltipRegistry {
+    static let shared = BernIOSTooltipRegistry()
+
+    private let hosts = NSMapTable<UIWindow, BernIOSTooltipWindowHost>.weakToStrongObjects()
+
+    private init() {}
+
+    func register(_ anchor: BernIOSTooltipAnchor, in window: UIWindow) {
+        let host: BernIOSTooltipWindowHost
+        if let existing = hosts.object(forKey: window) {
+            host = existing
+        } else {
+            let created = BernIOSTooltipWindowHost(window: window)
+            hosts.setObject(created, forKey: window)
+            host = created
+        }
+        host.register(anchor)
+    }
+
+    func unregister(_ anchor: BernIOSTooltipAnchor, from window: UIWindow) {
+        guard let host = hosts.object(forKey: window) else { return }
+        host.unregister(anchor)
+        if host.isEmpty {
+            host.teardown()
+            hosts.removeObject(forKey: window)
+        }
+    }
+
+    func anchorDidUpdate(_ anchor: BernIOSTooltipAnchor) {
+        guard let window = anchor.window, let host = hosts.object(forKey: window) else { return }
+        host.anchorDidUpdate(anchor)
+    }
+
+    func hideAll(animated: Bool) {
+        let enumerator = hosts.objectEnumerator()
+        while let host = enumerator?.nextObject() as? BernIOSTooltipWindowHost {
+            host.hide(animated: animated)
+        }
+    }
+}
+
+@MainActor
+private final class BernIOSTooltipWindowHost: NSObject, UIGestureRecognizerDelegate {
+    private struct WeakAnchor {
+        weak var value: BernIOSTooltipAnchor?
+    }
+
+    private struct ResolvedTarget {
+        let anchor: BernIOSTooltipAnchor
+        let hitView: UIView
+    }
+
+    private static let autoDismissDelay: TimeInterval = 3.5
+    private static let maxBubbleWidth: CGFloat = 272
+
+    weak var window: UIWindow?
+    private var anchors: [WeakAnchor] = []
+    private lazy var longPressRecognizer: BernIOSTooltipLongPressRecognizer = {
+        let recognizer = BernIOSTooltipLongPressRecognizer(
+            target: self,
+            action: #selector(handleLongPress(_:))
+        )
+        recognizer.delegate = self
+        return recognizer
+    }()
+    private var dismissRecognizer: BernIOSTooltipDismissRecognizer?
+    private var bubbleView: BernIOSTooltipBubbleView?
+    private weak var activeAnchor: BernIOSTooltipAnchor?
+    private weak var pendingAnchor: BernIOSTooltipAnchor?
+    private weak var pendingHitView: UIView?
+    private var autoDismissWork: DispatchWorkItem?
+    private var lifecycleObservers: [NSObjectProtocol] = []
+    private var boundsObservation: NSKeyValueObservation?
+
+    var isEmpty: Bool {
+        anchors.allSatisfy { $0.value == nil }
+    }
+
+    init(window: UIWindow) {
+        self.window = window
+        super.init()
+        window.addGestureRecognizer(longPressRecognizer)
+    }
+
+    func register(_ anchor: BernIOSTooltipAnchor) {
+        anchors.removeAll { $0.value == nil || $0.value === anchor }
+        anchors.append(WeakAnchor(value: anchor))
+    }
+
+    func unregister(_ anchor: BernIOSTooltipAnchor) {
+        anchors.removeAll { $0.value == nil || $0.value === anchor }
+        if activeAnchor === anchor {
+            hide(animated: false)
+        }
+        if pendingAnchor === anchor {
+            pendingAnchor = nil
+            pendingHitView = nil
+        }
+    }
+
+    func anchorDidUpdate(_ anchor: BernIOSTooltipAnchor) {
+        guard activeAnchor === anchor, let window else { return }
+        if !anchor.hasTooltipContent || !BernTooltipSettings.shared.enabled {
+            hide(animated: false)
+            return
+        }
+        updateBubbleContentAndLayout(for: anchor, in: window)
+    }
+
+    func teardown() {
+        hide(animated: false)
+        longPressRecognizer.view?.removeGestureRecognizer(longPressRecognizer)
+        anchors.removeAll()
+        pendingAnchor = nil
+        pendingHitView = nil
+    }
+
+    // MARK: - UIGestureRecognizerDelegate
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard gestureRecognizer === longPressRecognizer else { return true }
+        guard BernTooltipSettings.shared.enabled else { return false }
+        guard touch.type == .direct || touch.type == .pencil else { return false }
+        guard let window else { return false }
+        let point = touch.location(in: window)
+        return resolveTarget(at: point, in: window) != nil
+    }
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard gestureRecognizer === longPressRecognizer else { return true }
+        guard BernTooltipSettings.shared.enabled else { return false }
+        guard gestureRecognizer.numberOfTouches == 1 else { return false }
+        guard let window else { return false }
+        let point = gestureRecognizer.location(in: window)
+        guard let target = resolveTarget(at: point, in: window) else {
+            pendingAnchor = nil
+            pendingHitView = nil
+            return false
+        }
+        pendingAnchor = target.anchor
+        pendingHitView = target.hitView
+        return true
+    }
+
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        true
+    }
+
+    // MARK: - Gesture handling
+
+    @objc private func handleLongPress(_ recognizer: BernIOSTooltipLongPressRecognizer) {
+        switch recognizer.state {
+        case .began:
+            guard BernTooltipSettings.shared.enabled, let window else {
+                pendingAnchor = nil
+                pendingHitView = nil
+                hide(animated: false)
+                return
+            }
+            let point = recognizer.location(in: window)
+            let resolved: ResolvedTarget? = {
+                if let pendingAnchor, let pendingHitView,
+                   pendingAnchor.window === window,
+                   pendingAnchor.hasTooltipContent {
+                    return ResolvedTarget(anchor: pendingAnchor, hitView: pendingHitView)
+                }
+                return resolveTarget(at: point, in: window)
+            }()
+            pendingAnchor = nil
+            pendingHitView = nil
+            guard let resolved else { return }
+
+            cancelUnderlyingPress(from: resolved.hitView, in: window)
+            let feedback = UIImpactFeedbackGenerator(style: .light)
+            feedback.prepare()
+            feedback.impactOccurred()
+            showBubble(for: resolved.anchor, in: window)
+
+        case .ended, .cancelled, .failed:
+            pendingAnchor = nil
+            pendingHitView = nil
+            if bubbleView != nil, activeAnchor != nil, let window {
+                armPostReleaseDismiss(in: window)
+            }
+
+        default:
+            break
+        }
+    }
+
+    /// Cancels in-flight control / SwiftUI button press recognizers along the hit
+    /// path once the long-press tooltip has recognized, so lifting the finger after
+    /// reading the tooltip never triggers the underlying button action.
+    private func cancelUnderlyingPress(from hitView: UIView, in window: UIWindow) {
+        var current: UIView? = hitView
+        while let view = current, view !== window {
+            // Never disturb gesture recognizers belonging to a view with a
+            // `UIContextMenuInteraction`.
+            if !view.interactions.contains(where: { $0 is UIContextMenuInteraction }),
+               let recognizers = view.gestureRecognizers {
+                for recognizer in recognizers where recognizer.isEnabled {
+                    guard recognizer !== longPressRecognizer,
+                          recognizer !== dismissRecognizer else { continue }
+                    let state = recognizer.state
+                    if state == .began || state == .changed
+                        || (state == .possible && recognizer.numberOfTouches > 0) {
+                        recognizer.isEnabled = false
+                        recognizer.isEnabled = true
+                    }
+                }
+            }
+            current = view.superview
+        }
+    }
+
+    // MARK: - Presentation & dismissal
+
+    private func showBubble(for anchor: BernIOSTooltipAnchor, in window: UIWindow) {
+        hide(animated: false)
+        activeAnchor = anchor
+
+        let bubble = BernIOSTooltipBubbleView(frame: .zero)
+        bubbleView = bubble
+        window.addSubview(bubble)
+        updateBubbleContentAndLayout(for: anchor, in: window)
+        installLifecycleMonitors(in: window)
+
+        if UIAccessibility.isReduceMotionEnabled {
+            bubble.alpha = 0
+            UIView.animate(withDuration: 0.12, delay: 0, options: [.curveEaseOut, .beginFromCurrentState]) {
+                bubble.alpha = 1
+            }
+        } else {
+            let anchorRect = Self.visibleFrameInWindow(for: anchor) ?? anchor.convert(anchor.bounds, to: window)
+            let isAbove = bubble.frame.midY <= anchorRect.midY
+            let offsetY: CGFloat = isAbove ? 4 : -4
+            bubble.alpha = 0
+            bubble.transform = CGAffineTransform(translationX: 0, y: offsetY).scaledBy(x: 0.94, y: 0.94)
+            UIView.animate(
+                withDuration: 0.18,
+                delay: 0,
+                usingSpringWithDamping: 0.88,
+                initialSpringVelocity: 0.2,
+                options: [.curveEaseOut, .beginFromCurrentState]
+            ) {
+                bubble.alpha = 1
+                bubble.transform = .identity
+            }
+        }
+    }
+
+    private func updateBubbleContentAndLayout(for anchor: BernIOSTooltipAnchor, in window: UIWindow) {
+        guard let bubble = bubbleView else { return }
+        let style = Self.resolvedUserInterfaceStyle(for: anchor, in: window)
+        bubble.configure(
+            title: anchor.tooltipTitle,
+            keys: anchor.tooltipKeys,
+            detail: anchor.tooltipDetail,
+            userInterfaceStyle: style
+        )
+
+        let safeBounds = window.bounds.inset(by: window.safeAreaInsets)
+        let availableWidth = max(120, safeBounds.width - 20)
+        let bubbleSize = bubble.preferredSize(maxWidth: min(Self.maxBubbleWidth, availableWidth))
+        let anchorRect = Self.visibleFrameInWindow(for: anchor) ?? anchor.convert(anchor.bounds, to: window)
+        let frame = bernIOSTooltipBubbleFrame(
+            anchorRect: anchorRect,
+            bubbleSize: bubbleSize,
+            safeBounds: safeBounds,
+            placement: anchor.tooltipPlacement
+        )
+        let savedTransform = bubble.transform
+        bubble.transform = .identity
+        bubble.frame = frame
+        bubble.layoutIfNeeded()
+        bubble.transform = savedTransform
+    }
+
+    private func armPostReleaseDismiss(in window: UIWindow) {
+        if dismissRecognizer == nil {
+            let watcher = BernIOSTooltipDismissRecognizer()
+            watcher.onTouchBegan = { [weak self] in
+                self?.hide(animated: true)
+            }
+            window.addGestureRecognizer(watcher)
+            dismissRecognizer = watcher
+        }
+        autoDismissWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            Task { @MainActor in
+                self?.hide(animated: true)
+            }
+        }
+        autoDismissWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.autoDismissDelay, execute: work)
+    }
+
+    func hide(animated: Bool) {
+        autoDismissWork?.cancel()
+        autoDismissWork = nil
+        if let watcher = dismissRecognizer {
+            watcher.view?.removeGestureRecognizer(watcher)
+            dismissRecognizer = nil
+        }
+        removeLifecycleMonitors()
+        activeAnchor = nil
+
+        guard let outgoing = bubbleView else { return }
+        bubbleView = nil
+        if animated {
+            let reduceMotion = UIAccessibility.isReduceMotionEnabled
+            UIView.animate(
+                withDuration: 0.14,
+                delay: 0,
+                options: [.curveEaseIn, .beginFromCurrentState]
+            ) {
+                outgoing.alpha = 0
+                if !reduceMotion {
+                    outgoing.transform = CGAffineTransform(scaleX: 0.96, y: 0.96)
+                }
+            } completion: { _ in
+                outgoing.removeFromSuperview()
+            }
+        } else {
+            outgoing.removeFromSuperview()
+        }
+    }
+
+    private func installLifecycleMonitors(in window: UIWindow) {
+        removeLifecycleMonitors()
+        let center = NotificationCenter.default
+        let names: [Notification.Name] = [
+            UIApplication.willResignActiveNotification,
+            UIApplication.didEnterBackgroundNotification,
+            UIDevice.orientationDidChangeNotification,
+        ]
+        lifecycleObservers = names.map { name in
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in
+                    self?.hide(animated: false)
+                }
+            }
+        }
+        boundsObservation = window.observe(\.bounds, options: [.old, .new]) { [weak self] _, change in
+            let oldSize = change.oldValue?.size
+            let newSize = change.newValue?.size
+            guard oldSize != newSize else { return }
+            Task { @MainActor in
+                self?.hide(animated: false)
+            }
+        }
+    }
+
+    private func removeLifecycleMonitors() {
+        for observer in lifecycleObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        lifecycleObservers.removeAll()
+        boundsObservation?.invalidate()
+        boundsObservation = nil
+    }
+
+    // MARK: - Hit-testing & occlusion resolution
+
+    private func resolveTarget(at point: CGPoint, in window: UIWindow) -> ResolvedTarget? {
+        guard !window.isHidden, window.alpha > 0.01 else { return nil }
+        anchors.removeAll { $0.value == nil }
+        guard !anchors.isEmpty else { return nil }
+
+        guard let hitView = window.hitTest(point, with: nil) else { return nil }
+        if Self.hasBlockingContextMenuInteraction(walkingUpFrom: hitView, stopAt: window) {
+            return nil
+        }
+        if Self.hasActiveScrollDrag(along: hitView) {
+            return nil
+        }
+
+        var candidates: [(anchor: BernIOSTooltipAnchor, rect: CGRect)] = []
+        for entry in anchors {
+            guard let anchor = entry.value,
+                  anchor.window === window,
+                  anchor.hasTooltipContent,
+                  let visibleRect = Self.visibleFrameInWindow(for: anchor),
+                  visibleRect.contains(point),
+                  !Self.hasBlockingContextMenuInteraction(walkingUpFrom: anchor, stopAt: window),
+                  Self.isAnchor(anchor, frame: visibleRect, reachableThrough: hitView, in: window) else {
+                continue
+            }
+            candidates.append((anchor, visibleRect))
+        }
+        guard !candidates.isEmpty else { return nil }
+
+        var best = candidates[0]
+        for candidate in candidates.dropFirst() {
+            if Self.isCandidate(candidate.anchor, rect: candidate.rect, preferredOver: best.anchor, bestRect: best.rect, in: window) {
+                best = candidate
+            }
+        }
+        return ResolvedTarget(anchor: best.anchor, hitView: hitView)
+    }
+
+    /// Yields to any active context menu presentation or any long-press
+    /// `UIContextMenuInteraction` (such as SwiftUI `.contextMenu`) along the view
+    /// chain, while allowing idle primary-action menu controls (`UIControl` with
+    /// `showsMenuAsPrimaryAction == true`).
+    private static func hasBlockingContextMenuInteraction(
+        walkingUpFrom startView: UIView,
+        stopAt window: UIWindow
+    ) -> Bool {
+        var current: UIView? = startView
+        while let view = current {
+            for interaction in view.interactions {
+                guard let contextMenu = interaction as? UIContextMenuInteraction else {
+                    continue
+                }
+                if contextMenu.menuAppearance != .unknown {
+                    return true
+                }
+                let isPrimaryActionMenu = (view as? UIControl)?.showsMenuAsPrimaryAction ?? false
+                if !isPrimaryActionMenu {
+                    return true
+                }
+            }
+            if view === window { break }
+            current = view.superview
+        }
+        return false
+    }
+
+    private static func hasActiveScrollDrag(along hitView: UIView) -> Bool {
+        var current: UIView? = hitView
+        while let view = current {
+            if let scrollView = view as? UIScrollView {
+                let state = scrollView.panGestureRecognizer.state
+                if state == .began || state == .changed {
+                    return true
+                }
+            }
+            current = view.superview
+        }
+        return false
+    }
+
+    /// Computes the view's visible frame in window coordinates, intersecting every
+    /// `clipsToBounds` ancestor and returning `nil` if any ancestor is hidden or faded out.
+    private static func visibleFrameInWindow(for view: UIView) -> CGRect? {
+        guard let window = view.window else { return nil }
+        var rect = view.bounds
+        guard rect.width > 0.5, rect.height > 0.5 else { return nil }
+        var current: UIView? = view
+        while let node = current {
+            if node.isHidden || node.alpha <= 0.01 {
+                return nil
+            }
+            if node.clipsToBounds {
+                rect = rect.intersection(node.bounds)
+                if rect.isNull || rect.isEmpty {
+                    return nil
+                }
+            }
+            guard let parent = node.superview else {
+                return node === window ? rect : nil
+            }
+            rect = node.convert(rect, to: parent)
+            if parent === window {
+                if parent.isHidden || parent.alpha <= 0.01 { return nil }
+                return rect.isEmpty ? nil : rect
+            }
+            current = parent
+        }
+        return nil
+    }
+
+    private static func topWindowBranch(of view: UIView, in window: UIWindow) -> UIView? {
+        var current: UIView? = view
+        while let node = current {
+            if node.superview === window {
+                return node
+            }
+            current = node.superview
+        }
+        return nil
+    }
+
+    private static func nearestViewController(of view: UIView) -> UIViewController? {
+        var responder: UIResponder? = view
+        while let current = responder {
+            if let controller = current as? UIViewController {
+                return controller
+            }
+            responder = current.next
+        }
+        return nil
+    }
+
+    /// Verifies that `anchor` is not occluded behind a modal sheet, popover, dimming
+    /// scrim, navigation bar, overlay split pane, higher z-order overlay, or foreground
+    /// container within the same view controller.
+    private static func isAnchor(
+        _ anchor: BernIOSTooltipAnchor,
+        frame anchorFrame: CGRect,
+        reachableThrough hitView: UIView,
+        in window: UIWindow
+    ) -> Bool {
+        if hitView === window {
+            guard let anchorBranch = topWindowBranch(of: anchor, in: window) else { return false }
+            let topmostVisible = window.subviews.last { !$0.isHidden && $0.alpha > 0.01 }
+            return anchorBranch === topmostVisible
+        }
+
+        guard let hitBranch = topWindowBranch(of: hitView, in: window),
+              let anchorBranch = topWindowBranch(of: anchor, in: window),
+              hitBranch === anchorBranch else {
+            return false
+        }
+
+        if anchor.isDescendant(of: hitView) {
+            return true
+        }
+
+        // Sibling UIKit control (e.g. UISwitch / UIButton / UITextField) over a
+        // `.background` anchor inside the same hosting controller or navigation bar.
+        guard let hitVC = nearestViewController(of: hitView),
+              let anchorVC = nearestViewController(of: anchor),
+              hitVC === anchorVC else {
+            return false
+        }
+
+        // Reject if `hitView` sits on a strictly higher CoreAnimation z-order branch
+        // than `anchor` (e.g. an in-scene floating panel or `.zIndex` overlay).
+        if hasHigherZPosition(hitView, over: anchor, in: window) {
+            return false
+        }
+
+        // A genuine foreground control owning `.background(anchor)` stays bounded
+        // within the anchor's control footprint (with small tolerance for system
+        // control chrome), whereas an occluding sibling card/scrim/overlay extends
+        // beyond the anchor's bounds.
+        let hitFrame = hitView.convert(hitView.bounds, to: window)
+        guard anchorFrame.insetBy(dx: -16, dy: -16).contains(hitFrame) else {
+            return false
+        }
+
+        // Reject if hitView lies inside a foreground UIScrollView that does not host
+        // `anchor` (except when the tooltip is attached directly to a UITextView itself).
+        var current: UIView? = hitView
+        while let node = current, node !== window {
+            if let scrollView = node as? UIScrollView, !anchor.isDescendant(of: scrollView) {
+                let scrollFrame = scrollView.convert(scrollView.bounds, to: window)
+                if !anchorFrame.insetBy(dx: -8, dy: -8).contains(scrollFrame) {
+                    return false
+                }
+            }
+            current = node.superview
+        }
+        return true
+    }
+
+    private static func hasHigherZPosition(_ front: UIView, over back: UIView, in window: UIWindow) -> Bool {
+        let frontChain = ancestorChain(of: front, upTo: window)
+        let backChain = ancestorChain(of: back, upTo: window)
+        guard !frontChain.isEmpty, !backChain.isEmpty, frontChain[0] === backChain[0] else {
+            return false
+        }
+        var sharedIndex = 0
+        let limit = min(frontChain.count, backChain.count)
+        while sharedIndex + 1 < limit && frontChain[sharedIndex + 1] === backChain[sharedIndex + 1] {
+            sharedIndex += 1
+        }
+        guard sharedIndex + 1 < frontChain.count, sharedIndex + 1 < backChain.count else {
+            return false
+        }
+        let frontBranch = frontChain[sharedIndex + 1]
+        let backBranch = backChain[sharedIndex + 1]
+        return frontBranch.layer.zPosition > backBranch.layer.zPosition
+    }
+
+    private static func isCandidate(
+        _ candidate: BernIOSTooltipAnchor,
+        rect candidateRect: CGRect,
+        preferredOver currentBest: BernIOSTooltipAnchor,
+        bestRect: CGRect,
+        in window: UIWindow
+    ) -> Bool {
+        let candidateArea = candidateRect.width * candidateRect.height
+        let bestArea = bestRect.width * bestRect.height
+
+        // Nested tooltip: prefer the inner child control over an enclosing container.
+        let candidateInsideBest = bestRect.insetBy(dx: -1, dy: -1).contains(candidateRect)
+            && candidateArea < bestArea * 0.95
+        if candidateInsideBest {
+            return true
+        }
+        let bestInsideCandidate = candidateRect.insetBy(dx: -1, dy: -1).contains(bestRect)
+            && bestArea < candidateArea * 0.95
+        if bestInsideCandidate {
+            return false
+        }
+
+        // Overlapping controls (e.g. floating panel over primary content): prefer frontmost.
+        if let order = compareVisualOrder(candidate, currentBest, in: window), order != 0 {
+            return order > 0
+        }
+        return candidateArea < bestArea
+    }
+
+    /// Returns `> 0` when `lhs` paints in front of `rhs`, `< 0` when behind, `0` when equal.
+    private static func compareVisualOrder(_ lhs: UIView, _ rhs: UIView, in window: UIWindow) -> Int? {
+        guard lhs !== rhs else { return 0 }
+        let lhsChain = ancestorChain(of: lhs, upTo: window)
+        let rhsChain = ancestorChain(of: rhs, upTo: window)
+        guard !lhsChain.isEmpty, !rhsChain.isEmpty, lhsChain[0] === rhsChain[0] else {
+            return nil
+        }
+
+        var sharedIndex = 0
+        let limit = min(lhsChain.count, rhsChain.count)
+        while sharedIndex + 1 < limit && lhsChain[sharedIndex + 1] === rhsChain[sharedIndex + 1] {
+            sharedIndex += 1
+        }
+        if sharedIndex + 1 == lhsChain.count {
+            return -1
+        }
+        if sharedIndex + 1 == rhsChain.count {
+            return 1
+        }
+
+        let parent = lhsChain[sharedIndex]
+        let lhsBranch = lhsChain[sharedIndex + 1]
+        let rhsBranch = rhsChain[sharedIndex + 1]
+        if lhsBranch.layer.zPosition != rhsBranch.layer.zPosition {
+            return lhsBranch.layer.zPosition > rhsBranch.layer.zPosition ? 1 : -1
+        }
+        if let lhsIdx = parent.subviews.firstIndex(of: lhsBranch),
+           let rhsIdx = parent.subviews.firstIndex(of: rhsBranch) {
+            return lhsIdx > rhsIdx ? 1 : -1
+        }
+        return 0
+    }
+
+    private static func ancestorChain(of view: UIView, upTo root: UIWindow) -> [UIView] {
+        var chain: [UIView] = []
+        var current: UIView? = view
+        while let node = current {
+            chain.append(node)
+            if node === root { break }
+            current = node.superview
+        }
+        return chain.reversed()
+    }
+
+    private static func resolvedUserInterfaceStyle(
+        for anchor: BernIOSTooltipAnchor,
+        in window: UIWindow
+    ) -> UIUserInterfaceStyle {
+        var current: UIView? = anchor
+        while let node = current {
+            if node.overrideUserInterfaceStyle != .unspecified {
+                return node.overrideUserInterfaceStyle
+            }
+            if node === window { break }
+            current = node.superview
+        }
+        return window.overrideUserInterfaceStyle
+    }
+}
+private struct BernIOSTooltipModifier: ViewModifier {
+    let title: String
+    let keys: String
+    let detail: String
+    let placement: String?
+    let shown: String
+    @Environment(\.bernInert) private var inert
+
+    func body(content: Content) -> some View {
+        let hasContent = !title.isEmpty || !keys.isEmpty || !detail.isEmpty
+        content
+            .environment(\.bernHasTooltip, true)
+            .background {
+                if hasContent && !inert {
+                    BernIOSTooltipAnchorView(
+                        title: title,
+                        keys: keys,
+                        detail: detail,
+                        placement: placement
+                    )
+                    .allowsHitTesting(false)
+                }
+            }
+            .help(BernTooltipSettings.shared.enabled ? shown : "")
+            .accessibilityHint(Text(verbatim: shown))
+    }
+}
+#endif
+
 private struct BernDefaultTooltipModifier: ViewModifier {
     let text: String
     @Environment(\.bernHasTooltip) private var hasTooltip
+    #if os(iOS)
+    @Environment(\.bernInert) private var inert
+    #endif
 
     func body(content: Content) -> some View {
         #if os(macOS)
@@ -13450,6 +14536,17 @@ private struct BernDefaultTooltipModifier: ViewModifier {
         #elseif os(iOS)
         let presentable = !hasTooltip && !text.isEmpty
         content
+            .background {
+                if presentable && !inert {
+                    BernIOSTooltipAnchorView(
+                        title: text,
+                        keys: "",
+                        detail: "",
+                        placement: nil
+                    )
+                    .allowsHitTesting(false)
+                }
+            }
             .help(BernTooltipSettings.shared.enabled && presentable ? text : "")
             .accessibilityHint(Text(verbatim: presentable ? text : ""))
         #else
@@ -13512,10 +14609,13 @@ extension View {
             if trimmedDetail.isEmpty { return headline }
             return headline.isEmpty ? trimmedDetail : "\(headline)\n\(trimmedDetail)"
         }()
-        self
-            .environment(\.bernHasTooltip, true)
-            .help(BernTooltipSettings.shared.enabled ? shown : "")
-            .accessibilityHint(Text(verbatim: shown))
+        self.modifier(BernIOSTooltipModifier(
+            title: text,
+            keys: formattedKeys,
+            detail: trimmedDetail,
+            placement: placement,
+            shown: shown
+        ))
         #else
         self
         #endif
