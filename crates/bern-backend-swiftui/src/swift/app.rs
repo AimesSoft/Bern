@@ -289,6 +289,23 @@ impl Generator<'_> {
                 }
             }
         }
+        if self.platform == Platform::Ios && menu_bar {
+            let settings_window = app
+                .windows
+                .windows
+                .iter()
+                .find(|window| window.role == WindowRole::Settings);
+            let has_settings = settings_window.is_some();
+            let title_key = settings_window
+                .map(|w| string(&w.title.key))
+                .unwrap_or_else(|| "nil".into());
+            let window_id = settings_window
+                .map(|w| string(&w.id))
+                .unwrap_or_else(|| "nil".into());
+            out.line(format!(
+                "BernIOSMenuBarRuntime.shared.install(hasSettingsWindow: {has_settings}, settingsTitleKey: {title_key}, settingsWindowID: {window_id}) {{ BernIOSMenuBar.buildGroups() }}"
+            ));
+        }
         if status_native {
             out.line("BernStatusArea.installNative(BernNativeStatusItem.configuration())");
         } else if status_item {
@@ -801,11 +818,12 @@ impl Generator<'_> {
         out.close("}");
         out.line(".environment(BernEngine.shared)");
         scene_modifiers(out, primary);
-        if let Some(settings) = app
-            .windows
-            .windows
-            .iter()
-            .find(|window| window.role == WindowRole::Settings)
+        if !menu_bar
+            && let Some(settings) = app
+                .windows
+                .windows
+                .iter()
+                .find(|window| window.role == WindowRole::Settings)
         {
             out.open(".commands {");
             out.open("SwiftUI.CommandGroup(replacing: .appSettings) {");
@@ -817,9 +835,6 @@ impl Generator<'_> {
             out.line("    .keyboardShortcut(\",\")");
             out.close("}");
             out.close("}");
-        }
-        if menu_bar {
-            out.line(".commands { BernMenuBar() }");
         }
     }
 

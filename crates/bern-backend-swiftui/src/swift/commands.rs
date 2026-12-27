@@ -51,11 +51,9 @@ fn placement(role: &str) -> &'static str {
 }
 
 impl Generator<'_> {
-    /// `BernMenuBar`, the scene's commands, when the application declares a
-    /// `MenuBar` and runs on macOS or iOS (iPadOS menu bar & keyboard HUD);
-    /// whether it did. Each menu's items are a view of their own, `BernMenuN`,
-    /// so that they follow the state they read, as views do, which commands
-    /// alone do not.
+    /// `BernMenuBar` (macOS SwiftUI `Commands`) or `BernIOSMenuBar` (iOS/iPadOS
+    /// native `UIMenuBuilder` groups), when the application declares a `MenuBar`
+    /// and runs on macOS or iOS; returns whether it generated one.
     pub(super) fn menu_bar(&self, out: &mut Out) -> bool {
         let Some(bar) = self.app.windows.menu_bar.as_ref() else {
             return false;
@@ -75,25 +73,13 @@ impl Generator<'_> {
                 _ => None,
             })
             .collect();
-        let has_settings_window = app
-            .windows
-            .windows
-            .iter()
-            .any(|w| w.role == bern_ir::WindowRole::Settings);
+        if self.platform == Platform::Ios {
+            self.ios_menu_bar(out, &menus, sessions);
+            return true;
+        }
         let mut entries: Vec<String> = Vec::with_capacity(menus.len());
         for (number, menu) in menus.iter().enumerate() {
             match menu.keyword("role") {
-                Some("app") if self.platform == Platform::Ios && !has_settings_window => {
-                    entries.push(format!(
-                        "SwiftUI.CommandGroup(replacing: .appSettings) {{ BernMenu{number}() }}"
-                    ));
-                }
-                Some("edit") if self.platform == Platform::Ios => {
-                    entries.push("SwiftUI.CommandGroup(replacing: .undoRedo) {}".into());
-                    entries.push(format!(
-                        "SwiftUI.CommandGroup(replacing: .pasteboard) {{ BernMenu{number}() }}"
-                    ));
-                }
                 Some(role) => {
                     entries.push(format!(
                         "SwiftUI.CommandGroup({}) {{ BernMenu{number}() }}",
@@ -161,6 +147,176 @@ impl Generator<'_> {
             out.line("");
         }
         true
+    }
+
+    /// Generates `BernIOSMenuBar` for iPadOS native `UIMenuBuilder` construction.
+    fn ios_menu_bar(&self, out: &mut Out, menus: &[&Element], sessions: &[String]) {
+        out.line("// MARK: - Menu bar");
+        out.line("");
+        out.line("/// Native UIKit `UIMenuBuilder` groups for the iPadOS `MenuBar`.");
+        out.line("@MainActor");
+        out.open("enum BernIOSMenuBar {");
+        out.line("private static var bernEngine: BernEngine { BernEngine.shared }");
+        out.line("private static var bernWindow: BernWindowContext { BernMenuBarWindow.primary }");
+        for session in sessions {
+            out.line(format!(
+                "private static var {}: {} {{ bernWindow.session({}.self) }}",
+                session_var(session),
+                session_class(session),
+                session_class(session)
+            ));
+        }
+        out.line("");
+        out.open("static func buildGroups() -> [BernIOSMenuGroup] {");
+        out.line("var groups: [BernIOSMenuGroup] = []");
+        for (number, menu) in menus.iter().enumerate() {
+            let role = match menu.keyword("role") {
+                Some("app") => ".app",
+                Some("about") => ".about",
+                Some("file") => ".file",
+                Some("edit") => ".edit",
+                Some("view") => ".view",
+                Some("window") => ".window",
+                Some(_) => ".help",
+                None => "nil",
+            };
+            let label = match menu.keyword("role") {
+                Some(_) => "nil".to_string(),
+                None => self
+                    .text_prop(menu, "label")
+                    .unwrap_or_else(|| "\"\"".into()),
+            };
+            out.line(format!(
+                "groups.append(BernIOSMenuGroup(role: {role}, label: {label}, entries: menu{number}()))"
+            ));
+        }
+        out.line("return groups");
+        out.close("}");
+        let ctx = Ctx {
+            component: "menu_bar".into(),
+            ..Ctx::default()
+        };
+        for (number, menu) in menus.iter().enumerate() {
+            out.line("");
+            out.open(format!(
+                "private static func menu{number}() -> [BernIOSMenuEntry] {{"
+            ));
+            out.line("var entries: [BernIOSMenuEntry] = []");
+            self.ios_menu_entries(out, &menu.children, &ctx, "entries", 0);
+            out.line("return entries");
+            out.close("}");
+        }
+        out.close("}");
+        out.line("");
+    }
+
+    /// Emits imperative `BernIOSMenuEntry` builder statements for the children
+    /// of an iPadOS `CommandMenu` (`CommandItem`, nested `CommandMenu`,
+    /// `Divider`, `if`, `if let`, `match`, and `ForEach`).
+    fn ios_menu_entries(
+        &self,
+        out: &mut Out,
+        nodes: &[Node],
+        ctx: &Ctx,
+        list_var: &str,
+        depth: usize,
+    ) {
+        for node in nodes {
+            match node {
+                Node::Element(element) => match element.kind.as_str() {
+                    "Divider" => out.line(format!("{list_var}.append(.divider)")),
+                    "CommandItem" => {
+                        let label = self.text_prop(element, "label").unwrap_or_default();
+                        let (action, _) = self.pressed(element);
+                        let enabled = element
+                            .expr("enabled")
+                            .map(|expr| self.expr(expr))
+                            .unwrap_or_else(|| "true".into());
+                        let checked = element
+                            .expr("checked")
+                            .map(|expr| self.expr(expr))
+                            .unwrap_or_else(|| "nil".into());
+                        let shortcut = self.shortcut(element).unwrap_or_else(|| "nil".into());
+                        let target = self.target(element, ctx);
+                        out.open(format!(
+                            "{list_var}.append(.item(target: {target}, label: {label}, enabled: {enabled}, checked: {checked}, shortcut: {shortcut}) {{"
+                        ));
+                        if !action.is_empty() {
+                            out.line(&action);
+                        }
+                        out.close("})");
+                    }
+                    "CommandMenu" => {
+                        let label = self.text_prop(element, "label").unwrap_or_default();
+                        let sub_var = format!("subEntries{}", depth + 1);
+                        out.open("do {");
+                        out.line(format!("var {sub_var}: [BernIOSMenuEntry] = []"));
+                        self.ios_menu_entries(out, &element.children, ctx, &sub_var, depth + 1);
+                        out.line(format!(
+                            "{list_var}.append(.submenu(label: {label}, items: {sub_var}))"
+                        ));
+                        out.close("}");
+                    }
+                    "ForEach" => {
+                        if let (Some(items), Some(template)) =
+                            (element.expr("items"), &element.template)
+                        {
+                            let var = member(&template.var);
+                            out.open(format!("for {var} in {} {{", self.expr(items)));
+                            self.ios_menu_entries(out, &element.children, ctx, list_var, depth + 1);
+                            out.close("}");
+                        }
+                    }
+                    _ => {}
+                },
+                Node::If(node) => {
+                    for (index, (condition, body)) in node.branches.iter().enumerate() {
+                        if index == 0 {
+                            out.open(format!("if {} {{", self.expr(condition)));
+                        } else {
+                            out.indent = out.indent.saturating_sub(1);
+                            out.open(format!("}} else if {} {{", self.expr(condition)));
+                        }
+                        self.ios_menu_entries(out, body, ctx, list_var, depth + 1);
+                    }
+                    if !node.otherwise.is_empty() {
+                        out.indent = out.indent.saturating_sub(1);
+                        out.open("} else {");
+                        self.ios_menu_entries(out, &node.otherwise, ctx, list_var, depth + 1);
+                    }
+                    out.close("}");
+                }
+                Node::IfLet(node) => {
+                    out.open(format!(
+                        "if let {} = {} {{",
+                        member(&node.var),
+                        self.expr(&node.value)
+                    ));
+                    self.ios_menu_entries(out, &node.then, ctx, list_var, depth + 1);
+                    if !node.otherwise.is_empty() {
+                        out.indent = out.indent.saturating_sub(1);
+                        out.open("} else {");
+                        self.ios_menu_entries(out, &node.otherwise, ctx, list_var, depth + 1);
+                    }
+                    out.close("}");
+                }
+                Node::Match(node) => {
+                    let def = self.types().enum_def(&node.enum_name).expect("enum");
+                    out.open(format!("switch {} {{", self.expr(&node.value)));
+                    for arm in &node.arms {
+                        out.open(format!("{}:", case_pattern(def, arm)));
+                        if arm.body.is_empty() {
+                            out.line("break");
+                        } else {
+                            self.ios_menu_entries(out, &arm.body, ctx, list_var, depth + 1);
+                        }
+                        out.indent = out.indent.saturating_sub(1);
+                    }
+                    out.close("}");
+                }
+                Node::Component(_) => {}
+            }
+        }
     }
 
     /// `BernMenuBarWindow`, the window the items of the menu bar and the

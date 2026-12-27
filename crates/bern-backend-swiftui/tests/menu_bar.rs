@@ -316,11 +316,11 @@ fn the_menu_bar_is_the_macos_commands_and_shortcuts_follow_state() {
 fn ios_generates_native_menu_bar_and_runtime_menu_bar_flag() {
     let swift = generate("ios", &SwiftUiIos);
     for expected in [
-        "struct BernMenuBar: Commands {",
-        ".commands { BernMenuBar() }",
-        "SwiftUI.CommandGroup(replacing: .newItem) { BernMenu0() }",
-        "SwiftUI.CommandMenu(SwiftUI.Text(verbatim: BernText.string(\"app.0.2.1.label\"))) { BernMenu1() }",
-        "BernMenuItems.register(\"menu_bar.open_file\"",
+        "enum BernIOSMenuBar {",
+        "BernIOSMenuBarRuntime.shared.install(",
+        "BernIOSMenuGroup(role: .file, label: nil, entries: menu0())",
+        "BernIOSMenuGroup(role: nil, label: BernText.string(\"app.0.2.1.label\"), entries: menu1())",
+        "entries.append(.item(target: \"menu_bar.open_file\"",
         "BernKeyShortcut(shortcut: BernShortcuts.keyboard(bernEngine.keys.back), enabled: bernEngine.playing)",
         // `window.menu_bar` stays dynamic on iOS (true on iPad, false on iPhone).
         "if bernWindow.menuBar {",
@@ -328,6 +328,14 @@ fn ios_generates_native_menu_bar_and_runtime_menu_bar_flag() {
     ] {
         assert!(swift.contains(expected), "iOS lacks `{expected}`:\n{swift}");
     }
+    assert!(
+        !swift.contains("struct BernMenuBar: Commands"),
+        "iOS should use UIMenuBuilder runtime instead of SwiftUI Commands:\n{swift}"
+    );
+    assert!(
+        !swift.contains(".commands { BernMenuBar() }"),
+        "iOS:\n{swift}"
+    );
     assert!(!swift.contains("MenuBarExtra"), "iOS:\n{swift}");
     assert!(!swift.contains("BernStatusMenu"), "iOS:\n{swift}");
     typecheck("ios");
@@ -761,10 +769,13 @@ pub fn app(app: keys::Client, windows: AppWindows) -> impl View {
                 }
                 CommandMenu(role: edit) {
                     CommandItem(id: undo_item, label: tr! { "en" => "Undo" }, shortcut: "cmd+z") => app.back()
+                    Divider
                     CommandItem(id: copy_item, label: tr! { "en" => "Copy" }, shortcut: "cmd+c") => app.back()
                     CommandItem(id: paste_item, label: tr! { "en" => "Paste" }, shortcut: "cmd+v") => app.back()
                 }
                 CommandMenu(role: file) {
+                    CommandItem(id: new_item, label: tr! { "en" => "New" }, shortcut: "cmd+n") => app.toggle()
+                    Divider
                     CommandItem(id: reload, label: tr! { "en" => "Reload" }, shortcut: "cmd+r") => app.toggle()
                 }
             }
@@ -777,10 +788,12 @@ pub fn app(app: keys::Client, windows: AppWindows) -> impl View {
 
     let ios_swift = emit_target(&config, &compiled, "ios", &SwiftUiIos, &ios_output);
     for expected in [
-        "SwiftUI.CommandGroup(replacing: .appSettings) { BernMenu0() }",
-        "SwiftUI.CommandGroup(replacing: .undoRedo) {}",
-        "SwiftUI.CommandGroup(replacing: .pasteboard) { BernMenu1() }",
-        "SwiftUI.CommandGroup(replacing: .newItem) { BernMenu2() }",
+        "enum BernIOSMenuBar {",
+        "BernIOSMenuBarRuntime.shared.install(hasSettingsWindow: false, settingsTitleKey: nil, settingsWindowID: nil) { BernIOSMenuBar.buildGroups() }",
+        "BernIOSMenuGroup(role: .app, label: nil, entries: menu0())",
+        "BernIOSMenuGroup(role: .edit, label: nil, entries: menu1())",
+        "BernIOSMenuGroup(role: .file, label: nil, entries: menu2())",
+        "entries.append(.divider)",
         "if bernWindow.platform.windowControlsLeadingInset > 0 {",
         "SwiftUI.Color.clear.frame(width: bernWindow.platform.windowControlsLeadingInset, height: 1)",
         "if bernWindow.menuBar {",
@@ -791,12 +804,8 @@ pub fn app(app: keys::Client, windows: AppWindows) -> impl View {
         );
     }
     assert!(
-        !ios_swift.contains("SwiftUI.CommandGroup(after: .appSettings)"),
-        "iOS without Settings window should replace `.appSettings`:\n{ios_swift}"
-    );
-    assert!(
-        !ios_swift.contains("SwiftUI.CommandGroup(after: .pasteboard)"),
-        "iOS edit menu should replace `.pasteboard`:\n{ios_swift}"
+        !ios_swift.contains("SwiftUI.CommandGroup("),
+        "iOS MenuBar should build via UIMenuBuilder instead of SwiftUI CommandGroup:\n{ios_swift}"
     );
     support::check_ios(&root, &ios_output);
 
@@ -884,50 +893,29 @@ pub fn app(app: keys::Client, windows: AppWindows) -> impl View {
     let (config, compiled) = build_custom_project(&dir, "iossettings", ui);
     let ios_swift = emit_target(&config, &compiled, "ios", &SwiftUiIos, &ios_output);
 
-    // 10 declared menus become 11 command entries on iOS after `role: edit`
-    // expands to `.undoRedo` + `.pasteboard`, so chunking must kick in.
+    // Native UIKit `UIMenuBuilder` handles any number of menus without SwiftUI's
+    // 10-child `CommandsBuilder` limit, and receives the Settings window metadata
+    // so `role: app` appends after Settings (`⌘,`) instead of replacing it.
     for expected in [
-        "struct BernMenuBar: Commands {",
-        "BernMenuBarChunk0()",
-        "BernMenuBarChunk1()",
-        "struct BernMenuBarChunk0: Commands {",
-        "struct BernMenuBarChunk1: Commands {",
-        "SwiftUI.CommandGroup(after: .appSettings) { BernMenu0() }",
-        "SwiftUI.CommandGroup(replacing: .undoRedo) {}",
-        "SwiftUI.CommandGroup(replacing: .pasteboard) { BernMenu3() }",
+        "enum BernIOSMenuBar {",
+        "BernIOSMenuBarRuntime.shared.install(hasSettingsWindow: true, settingsTitleKey: \"app.0.1.title\", settingsWindowID: \"settings\") { BernIOSMenuBar.buildGroups() }",
+        "BernIOSMenuGroup(role: .app, label: nil, entries: menu0())",
+        "BernIOSMenuGroup(role: .about, label: nil, entries: menu1())",
+        "BernIOSMenuGroup(role: .file, label: nil, entries: menu2())",
+        "BernIOSMenuGroup(role: .edit, label: nil, entries: menu3())",
+        "BernIOSMenuGroup(role: .view, label: nil, entries: menu4())",
+        "BernIOSMenuGroup(role: nil, label: BernText.string(\"app.0.2.5.label\"), entries: menu5())",
+        "BernIOSMenuGroup(role: .window, label: nil, entries: menu8())",
+        "BernIOSMenuGroup(role: .help, label: nil, entries: menu9())",
     ] {
         assert!(
             ios_swift.contains(expected),
-            "iOS settings+chunking lacks `{expected}`:\n{ios_swift}"
+            "iOS settings+menu_bar lacks `{expected}`:\n{ios_swift}"
         );
     }
     assert!(
-        !ios_swift.contains("SwiftUI.CommandGroup(replacing: .appSettings) { BernMenu0() }"),
-        "iOS with Settings window should keep `after: .appSettings` in BernMenuBar:\n{ios_swift}"
+        !ios_swift.contains("SwiftUI.CommandGroup("),
+        "iOS with MenuBar should not emit SwiftUI CommandGroup alongside UIMenuBuilder:\n{ios_swift}"
     );
-    for header in [
-        "struct BernMenuBar: Commands {",
-        "struct BernMenuBarChunk0: Commands {",
-        "struct BernMenuBarChunk1: Commands {",
-    ] {
-        let section = ios_swift
-            .split(header)
-            .nth(1)
-            .and_then(|rest| rest.split("\n}\n").next())
-            .unwrap_or_else(|| panic!("missing `{header}` in:\n{ios_swift}"));
-        let child_count = section
-            .lines()
-            .filter(|line| {
-                let trimmed = line.trim();
-                trimmed.starts_with("SwiftUI.CommandGroup(")
-                    || trimmed.starts_with("SwiftUI.CommandMenu(")
-                    || trimmed.starts_with("BernMenuBarChunk")
-            })
-            .count();
-        assert!(
-            (1..=10).contains(&child_count),
-            "`{header}` has {child_count} child commands (expected 1..=10):\n{section}"
-        );
-    }
     support::check_ios(&root, &ios_output);
 }
