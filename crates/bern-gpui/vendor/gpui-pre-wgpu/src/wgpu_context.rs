@@ -490,7 +490,10 @@ impl WgpuContext {
 
     #[cfg(not(target_family = "wasm"))]
     pub fn instance(display: Option<Box<dyn wgpu::wgt::WgpuHasDisplayHandle>>) -> wgpu::Instance {
-        let backends = match std::env::var("BERN_WGPU_BACKEND").ok().as_deref() {
+        let backend_override = std::env::var("BERN_WGPU_BACKEND")
+            .ok()
+            .map(|v| v.to_ascii_lowercase());
+        let backends = match backend_override.as_deref() {
             Some("gl") => wgpu::Backends::GL,
             Some("vulkan") => wgpu::Backends::VULKAN,
             _ => wgpu::Backends::VULKAN | wgpu::Backends::GL,

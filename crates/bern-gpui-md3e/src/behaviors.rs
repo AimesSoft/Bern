@@ -88,6 +88,18 @@ struct Md3SliderElement {
 /// Minimum interval between preview commands during a continuous drag.
 const CONTINUOUS_PREVIEW_INTERVAL: Duration = Duration::from_millis(4);
 
+fn should_emit_continuous_preview(
+    throttle_preview: bool,
+    dragging: bool,
+    last_preview_at: Option<Instant>,
+    now: Instant,
+) -> bool {
+    !throttle_preview
+        || !dragging
+        || last_preview_at
+            .is_none_or(|last| now.saturating_duration_since(last) >= CONTINUOUS_PREVIEW_INTERVAL)
+}
+
 /// Resolve Bern's optional `step` to `gpui-base`'s `SliderState` step value.
 /// `gpui-base` defaults `SliderState::new()` to `step = 1.0`, which snaps
 /// normalized `[0.0, 1.0]` continuous tracks to endpoints; passing `0.0`
@@ -193,13 +205,14 @@ impl RenderOnce for Md3SliderElement {
                         }
                         if let Some(preview) = preview {
                             let dragging = mouse_drag_sub.get() || touch_drag_sub.get();
-                            let due = !throttle_preview
-                                || !dragging
-                                || last_preview_at.get().is_none_or(|last: Instant| {
-                                    last.elapsed() >= CONTINUOUS_PREVIEW_INTERVAL
-                                });
-                            if due {
-                                last_preview_at.set(Some(Instant::now()));
+                            let now = Instant::now();
+                            if should_emit_continuous_preview(
+                                throttle_preview,
+                                dragging,
+                                last_preview_at.get(),
+                                now,
+                            ) {
+                                last_preview_at.set(Some(now));
                                 preview(f64::from(*v));
                             }
                         }
@@ -231,6 +244,7 @@ impl RenderOnce for Md3SliderElement {
                         mouse_drag_sub.set(false);
                         touch_drag_sub.set(false);
                         key_step_sub.set(false);
+                        last_preview_at.set(None);
                         let (enabled, commit) = {
                             let h = hooks_sub.borrow();
                             (h.enabled, h.commit.clone())
@@ -1822,5 +1836,39 @@ mod tests {
             "re-enabling after mid-drag disable must not fire a ghost commit, got {:?}",
             commits.borrow()
         );
+    }
+
+    #[test]
+    fn continuous_slider_preview_throttle_respects_interval_and_non_drag_events() {
+        use std::time::{Duration, Instant};
+
+        let start = Instant::now();
+        assert!(super::should_emit_continuous_preview(
+            true, true, None, start
+        ));
+        assert!(!super::should_emit_continuous_preview(
+            true,
+            true,
+            Some(start),
+            start + Duration::from_millis(2),
+        ));
+        assert!(super::should_emit_continuous_preview(
+            true,
+            true,
+            Some(start),
+            start + Duration::from_millis(4),
+        ));
+        assert!(super::should_emit_continuous_preview(
+            true,
+            false,
+            Some(start),
+            start + Duration::from_millis(1),
+        ));
+        assert!(super::should_emit_continuous_preview(
+            false,
+            true,
+            Some(start),
+            start + Duration::from_millis(1),
+        ));
     }
 }

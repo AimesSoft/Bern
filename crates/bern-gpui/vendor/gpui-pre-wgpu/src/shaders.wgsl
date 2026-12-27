@@ -1458,7 +1458,7 @@ fn sample_poly_sprite(texcoord: vec2<f32>, nearest: u32, tile_bounds: vec4<f32>)
         let coord = clamp(vec2<i32>(floor(texcoord * atlas_size)), origin, max_coord);
         return textureLoad(t_sprite, coord, 0);
     }
-    return textureSample(t_sprite, s_sprite, texcoord);
+    return textureSampleLevel(t_sprite, s_sprite, texcoord, 0.0);
 }
 
 @fragment

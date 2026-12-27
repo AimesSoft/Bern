@@ -715,6 +715,8 @@ struct PolychromeSpriteFragmentInput {
   float2 tile_position;
   uint sprite_id [[flat]];
   float opacity [[flat]];
+  uint nearest [[flat]];
+  float4 tile_bounds [[flat]];
 };
 
 vertex PolychromeSpriteFragmentInput polychrome_sprite_vertex(
@@ -734,21 +736,39 @@ vertex PolychromeSpriteFragmentInput polychrome_sprite_vertex(
       to_tile_position(clipped.unit_vertex, sprite.tile, atlas_size);
   bool simple =
       !has_rounded_corners(sprite.corner_radii) && sprite.grayscale == 0u;
+  float4 tile_bounds = float4(
+      float(sprite.tile.bounds.origin.x),
+      float(sprite.tile.bounds.origin.y),
+      float(sprite.tile.bounds.size.width),
+      float(sprite.tile.bounds.size.height));
   return PolychromeSpriteFragmentInput{
       device_position,
       tile_position,
       sprite_id | (simple ? SIMPLE_PRIMITIVE_FLAG : 0u),
-      sprite.opacity};
+      sprite.opacity,
+      sprite.pad != 0u ? 1u : 0u,
+      tile_bounds};
 }
 
 fragment float4 polychrome_sprite_fragment(
     PolychromeSpriteFragmentInput input [[stage_in]],
     constant PolychromeSprite *sprites [[buffer(SpriteInputIndex_Sprites)]],
     texture2d<float> atlas_texture [[texture(SpriteInputIndex_AtlasTexture)]]) {
-  constexpr sampler atlas_texture_sampler(mag_filter::linear,
-                                          min_filter::linear);
-  float4 color =
-      atlas_texture.sample(atlas_texture_sampler, input.tile_position);
+  float4 color;
+  if (input.nearest != 0u) {
+    float2 atlas_size =
+        float2(atlas_texture.get_width(), atlas_texture.get_height());
+    int2 origin = int2(input.tile_bounds.xy);
+    int2 tile_size = int2(input.tile_bounds.zw);
+    int2 max_coord = origin + max(tile_size - int2(1, 1), int2(0, 0));
+    int2 coord = clamp(int2(floor(input.tile_position * atlas_size)), origin,
+                       max_coord);
+    color = atlas_texture.read(uint2(coord), 0);
+  } else {
+    constexpr sampler atlas_texture_sampler(mag_filter::linear,
+                                            min_filter::linear);
+    color = atlas_texture.sample(atlas_texture_sampler, input.tile_position);
+  }
   if ((input.sprite_id & SIMPLE_PRIMITIVE_FLAG) != 0u) {
     return float4(color.rgb, color.a * input.opacity);
   }
