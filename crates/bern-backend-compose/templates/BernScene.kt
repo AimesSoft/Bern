@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -711,7 +712,12 @@ fun BernStack(
         surface = surface.shadow(lift.dp, shape ?: RectangleShape, clip = false, ambientColor = shade, spotColor = shade)
     }
     if (shape != null) surface = surface.clip(shape)
-    style?.base?.background?.let { surface = surface.background(palette.color(it)) }
+    val interaction = remember { BernInteractions() }
+    val hovered = interaction.hovered
+    val hoverBackground = style?.hover?.background
+    if (hoverBackground != null && enabled) surface = surface.hoverable(interaction)
+    val background = if (hovered && enabled) hoverBackground else style?.base?.background
+    background?.let { surface = surface.background(palette.color(it)) }
     style?.base?.border?.let {
         surface = surface.border(style.base.borderWidth.dp, palette.color(it), shape ?: RectangleShape)
     }

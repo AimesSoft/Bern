@@ -887,6 +887,7 @@ public:
     std::shared_ptr<Region> rootRegion;
     std::vector<QPointer<QQuickItem>> orderedChildren;
     std::function<void(QRectF const&)> onGeometry;
+    std::function<void(QQuickItem*)> onChildAdded;
 
     void MarkDirty();
     void LayoutNow() { updatePolish(); }

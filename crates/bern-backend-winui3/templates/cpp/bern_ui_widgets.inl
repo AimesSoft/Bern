@@ -6489,6 +6489,8 @@ inline void Layers(Parent const& p, Ctx const& ctx, LayersProps props, Build con
     if (auto style = props.style) {
         if (auto const& background = style->base.background)
             PaintWith<controls::Grid>(layers, L"Grid", L"Background", *background, [](controls::Grid const& e, media::Brush const& b) { e.Background(b); });
+        if (!style->base.background && style->hover && style->hover->background)
+            layers.Background(media::SolidColorBrush(winrt::Windows::UI::Colors::Transparent()));
         if (auto const& foreground = style->base.foreground)
             PaintWith<controls::ContentControl>(holder, L"ContentControl", L"Foreground", *foreground,
                 [](controls::ContentControl const& e, media::Brush const& b) { e.Foreground(b); });
@@ -6503,6 +6505,23 @@ inline void Layers(Parent const& p, Ctx const& ctx, LayersProps props, Build con
             double r = *style->corner;
             layers.CornerRadius(xaml::CornerRadius{r, r, r, r});
             RoundedClip(layers, [r](float, float) { return static_cast<float>(r); });
+        }
+        if (style->hover && style->hover->background) {
+            controls::Border hover;
+            hover.IsHitTestVisible(false);
+            double r = style->corner.value_or(0.0);
+            hover.CornerRadius(xaml::CornerRadius{r, r, r, r});
+            PaintWith<controls::Border>(hover, L"Border", L"Background", *style->hover->background,
+                [](controls::Border const& e, media::Brush const& b) { e.Background(b); });
+            hover.Visibility(xaml::Visibility::Collapsed);
+            layers.Children().InsertAt(0, hover);
+            auto hoverState = std::make_shared<StyleState>();
+            auto syncHover = [weak = winrt::make_weak(hover), hoverState] {
+                if (auto overlay = weak.get()) {
+                    overlay.Visibility(hoverState->hover ? xaml::Visibility::Visible : xaml::Visibility::Collapsed);
+                }
+            };
+            TrackState(layers, hoverState, syncHover, kTrackHover);
         }
         // Its texts, icons, pictures and shapes cast the shadow, behind
         // every layer. Record the host in the root region so conditional or

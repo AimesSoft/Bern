@@ -38,6 +38,9 @@ fn named(role: &str) -> (&'static str, f64) {
         "control.thumb" => ("view_bg_color", 1.0),
         "focus.indicator" => ("accent_color", 0.5),
         "selection.background" => ("accent_bg_color", 0.25),
+        "selection.container" => ("accent_bg_color", 0.25),
+        "selection.on_container" => ("window_fg_color", 1.0),
+        "selection.container.hover" => ("accent_bg_color", 0.32),
         "disabled.surface" => ("window_fg_color", 0.05),
         "fill.subtle" => ("window_fg_color", 0.07),
         _ => ("window_fg_color", 1.0),
@@ -133,6 +136,9 @@ pub(crate) fn pair(background: &Color) -> Option<Color> {
     match background {
         Color::Role("accent") => Some(Color::Role("on_accent")),
         Color::Role("status.error") => Some(Color::Role("on_error")),
+        Color::Role("selection.container") | Color::Role("selection.container.hover") => {
+            Some(Color::Role("selection.on_container"))
+        }
         _ => None,
     }
 }
@@ -1093,6 +1099,18 @@ mod tests {
         assert_eq!(
             css(&Color::Role("selection.background"), None),
             "alpha(@accent_bg_color, 0.25)"
+        );
+        assert_eq!(
+            css(&Color::Role("selection.container"), None),
+            "alpha(@accent_bg_color, 0.25)"
+        );
+        assert_eq!(
+            css(&Color::Role("selection.on_container"), None),
+            "@window_fg_color"
+        );
+        assert_eq!(
+            css(&Color::Role("selection.container.hover"), None),
+            "alpha(@accent_bg_color, 0.32)"
         );
         // A role the runtime does not know is the window's text color.
         assert_eq!(css(&Color::Role("brand.unknown"), None), "@window_fg_color");

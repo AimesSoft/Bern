@@ -471,6 +471,8 @@ enum BernColor: Equatable, Sendable {
             return BernColor.role("on_accent").color
         case .role("selection.background"):
             return BernColor.role("selection.foreground").color
+        case .role("selection.container"), .role("selection.container.hover"):
+            return BernColor.role("selection.on_container").color
         case .role(let role) where role.hasPrefix("status."):
             return .white
         case .role:
@@ -622,6 +624,9 @@ enum BernColor: Equatable, Sendable {
         case "fill.subtle", "disabled.surface": return Color.primary.opacity(0.06)
         case "fill.strong", "control.track": return Color.primary.opacity(0.12)
         case "control.thumb": return .white
+        case "selection.container": return MainActor.assumeIsolated { accentColor }.opacity(0.22)
+        case "selection.on_container": return .primary
+        case "selection.container.hover": return MainActor.assumeIsolated { accentColor }.opacity(0.30)
         default: break
         }
         #if os(macOS)

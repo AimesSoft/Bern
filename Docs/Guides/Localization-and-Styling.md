@@ -75,6 +75,8 @@ style! {
 
 Apply named variants via `variant: hero` on components, and structural transitions via `appear:`, `disappear:`, `stagger:`, `reflow:`, and shared-element `hero:` / `hero_key:`.
 
+- A `Stack` can declare a hover background with the same `style!` syntax, for example `Stack.row { background: surface.raised, hover: background(fill.subtle) }`; it paints on every desktop and web target, including when buttons or native views sit on top.
+- Selected rows use `selection.container` as their background and `selection.on_container` for text and icons; `selection.container.hover` marks hover on a selected row. On MD3e these map to Material `secondaryContainer` / `onSecondaryContainer`, with a blended hover tone for selected rows.
 - All backends respect OS reduced-motion settings automatically (on `ui = "gpui-md3e"`, Material motion switches automatically from `MotionScheme::Expressive` to `MotionScheme::Standard`); for local testing, set `BERN_MOTION=reduce` (reduced motion) or `BERN_MOTION=slow` (10× slow motion on SwiftUI/GPUI).
 
 ## 4. Automatic compile-time skeletons

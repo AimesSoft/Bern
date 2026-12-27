@@ -87,6 +87,7 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -160,6 +161,9 @@ data class BernPalette(
             "control.border" -> scheme.outlineVariant
             "selection.background" -> scheme.secondaryContainer
             "selection.foreground" -> scheme.onSecondaryContainer
+            "selection.container" -> scheme.secondaryContainer
+            "selection.container.hover" -> lerp(scheme.secondaryContainer, scheme.onSecondaryContainer, 0.08f)
+            "selection.on_container" -> scheme.onSecondaryContainer
             "disabled.foreground" -> scheme.onSurface.copy(alpha = 0.38f)
             else -> scheme.onSurface
         }
@@ -170,6 +174,8 @@ data class BernPalette(
     fun onTop(color: BernColor): Color = when {
         color == BernColor.Role("accent") -> role("on_accent")
         color == BernColor.Role("selection.background") -> role("selection.foreground")
+        color == BernColor.Role("selection.container") ||
+            color == BernColor.Role("selection.container.hover") -> role("selection.on_container")
         color is BernColor.Role && color.role.startsWith("status.") -> Color.White
         color is BernColor.Role -> role("text.primary")
         else -> if (color(color).luminance() > 0.4f) Color(0xFF111114) else Color.White

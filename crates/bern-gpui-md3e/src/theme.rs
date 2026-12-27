@@ -142,10 +142,10 @@ fn apply_palette_overrides(mut scheme: Scheme, dark: bool) -> Scheme {
             "on_secondary" => {
                 set(&mut scheme, ColorRole::ON_SECONDARY, color);
             }
-            "secondary_container" => {
+            "secondary_container" | "selection.container" => {
                 set(&mut scheme, ColorRole::SECONDARY_CONTAINER, color);
             }
-            "on_secondary_container" => {
+            "on_secondary_container" | "selection.on_container" => {
                 set(&mut scheme, ColorRole::ON_SECONDARY_CONTAINER, color);
             }
             "tertiary" => {
@@ -416,6 +416,13 @@ pub(crate) fn bern_role_color(scheme: &Scheme, role: &str) -> Option<Rgba> {
         "disabled.foreground" => with_alpha(on_surface, 0.38),
 
         // Accent & selection
+        "selection.container" => role_rgba(ColorRole::SECONDARY_CONTAINER),
+        "selection.on_container" => role_rgba(ColorRole::ON_SECONDARY_CONTAINER),
+        "selection.container.hover" => mat_theme::blend(
+            role_rgba(ColorRole::SECONDARY_CONTAINER),
+            role_rgba(ColorRole::ON_SECONDARY_CONTAINER),
+            0.08,
+        ),
         "accent" | "accent.text" | "focus.indicator" | "selection.background" => primary,
         "on_accent" | "selection.foreground" => role_rgba(ColorRole::ON_PRIMARY),
         "button.prominent.hover" => {

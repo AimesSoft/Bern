@@ -600,6 +600,9 @@ pub struct Layers {
     pub width: Len,
     pub height: Len,
     pub style: Option<&'static Style>,
+    /// Stable key for a styled Stack that reacts to hover: GPUI only tracks
+    /// hover state and schedules repaints for elements with an element id.
+    pub key: &'static str,
 }
 
 /// `Stack`: layers on top of each other in one cell of a grid, later ones
@@ -668,7 +671,18 @@ pub fn stack(c: &Ctx, props: Layers, children: Vec<El>) -> El {
         };
         place.child(layer)
     });
-    element.children(layers).into_any_element()
+    let element = element.children(layers);
+    // GPUI only listens for hover changes and schedules repaints on elements
+    // with an id, so a Stack whose style reacts to the pointer gets one.
+    if !props.key.is_empty()
+        && props
+            .style
+            .is_some_and(|style| style.hover_background.is_some())
+    {
+        element.id(c.element_id(props.key)).into_any_element()
+    } else {
+        element.into_any_element()
+    }
 }
 
 /// `ScrollView`: its content, scrolling down, or across with
@@ -1800,6 +1814,115 @@ mod tests {
         assert_ne!(
             value_key_hash(&Value::Text("item-1".into())),
             value_key_hash(&Value::Text("item-2".into()))
+        );
+    }
+
+    #[gpui::test]
+    fn stack_hover_repaints_immediately_without_any_tooltip(cx: &mut gpui::TestAppContext) {
+        use crate::ctx::{Ctx, Win};
+        use gpui::{
+            AppContext as _, Context, IntoElement, ParentElement, Render, Window, div, point, px,
+        };
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        static HOVER: Style = Style {
+            hover_background: Some(Color::Fixed {
+                light: (200, 200, 200),
+                dark: (200, 200, 200),
+            }),
+            ..Style::NONE
+        };
+
+        struct StackHoverView {
+            renders: Rc<Cell<usize>>,
+            stack_bounds: Rc<Cell<(f32, f32, f32, f32)>>,
+        }
+
+        impl Render for StackHoverView {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                self.renders.set(self.renders.get() + 1);
+                let win = Win::new(0, 0, "main".into(), vec![], (800.0, 600.0), None);
+                let ctx = Ctx::root(
+                    crate::theme::of(true, None),
+                    (None, None),
+                    win,
+                    "main",
+                    None,
+                );
+                let probe_bounds = Rc::clone(&self.stack_bounds);
+                let probe = gpui::canvas(
+                    move |b, _, _| {
+                        probe_bounds.set((
+                            f32::from(b.origin.x),
+                            f32::from(b.origin.y),
+                            f32::from(b.size.width),
+                            f32::from(b.size.height),
+                        ));
+                    },
+                    |_, _, _, _| {},
+                )
+                .size_full()
+                .into_any_element();
+                div().size_full().child(stack(
+                    &ctx,
+                    Layers {
+                        key: "stack.hover.test",
+                        width: Len::Fixed(100.0),
+                        height: Len::Fixed(100.0),
+                        style: Some(&HOVER),
+                        ..Default::default()
+                    },
+                    vec![probe],
+                ))
+            }
+        }
+
+        let renders = Rc::new(Cell::new(0));
+        let stack_bounds = Rc::new(Cell::new((0.0, 0.0, 0.0, 0.0)));
+        let window = cx.add_window({
+            let renders = Rc::clone(&renders);
+            let stack_bounds = Rc::clone(&stack_bounds);
+            move |_, _| StackHoverView {
+                renders,
+                stack_bounds,
+            }
+        });
+        let handle = gpui::AnyWindowHandle::from(window);
+        cx.update_window(handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            // Park the pointer outside the Stack so the hover transition below
+            // starts from a resting state.
+            window.simulate_mouse_move(point(px(300.0), px(300.0)), cx);
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+        assert_eq!(stack_bounds.get(), (0.0, 0.0, 100.0, 100.0));
+
+        let before = renders.get();
+        cx.update_window(handle, |_, window, cx| {
+            window.simulate_mouse_move(point(px(50.0), px(50.0)), cx);
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+        assert!(
+            renders.get() > before,
+            "moving onto a hovered Stack must schedule a repaint without a tooltip"
+        );
+
+        let before = renders.get();
+        cx.update_window(handle, |_, window, cx| {
+            window.simulate_mouse_move(point(px(300.0), px(300.0)), cx);
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+        assert!(
+            renders.get() > before,
+            "moving off a hovered Stack must schedule a repaint"
         );
     }
 }

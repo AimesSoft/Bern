@@ -22,6 +22,22 @@ namespace bern::qt {
 
 namespace {
 
+void WatchStackHover(QQuickItem* item, BernInteractionFilter* filter) {
+    if (!item || !filter) return;
+    item->installEventFilter(filter);
+    if (auto* nested = qobject_cast<BernBoxItem*>(item)) {
+        QPointer<BernInteractionFilter> guard(filter);
+        auto previous = std::move(nested->onChildAdded);
+        nested->onChildAdded = [previous = std::move(previous), guard](QQuickItem* added) {
+            if (previous) previous(added);
+            if (guard) WatchStackHover(added, guard.data());
+        };
+    }
+    for (QQuickItem* child : item->childItems()) {
+        WatchStackHover(child, filter);
+    }
+}
+
 bool PropBool(QQuickItem const* item, char const* key, bool fallback = false) {
     if (!item) return fallback;
     QVariant v = item->property(key);
@@ -304,6 +320,7 @@ void BernBoxItem::geometryChange(QRectF const& newGeometry, QRectF const& oldGeo
 void BernBoxItem::itemChange(ItemChange change, ItemChangeData const& value) {
     QQuickItem::itemChange(change, value);
     if (change == ItemChildAddedChange && value.item) {
+        if (onChildAdded) onChildAdded(value.item);
         if (IsInternalDecorationChild(value.item)) return;
         bool known = false;
         for (auto const& p : orderedChildren) {
@@ -1616,6 +1633,36 @@ void Layers(Parent const& p, Ctx const& c, LayersProps props, Build children) {
     box->fillWidth = fills && !props.width.Given();
     box->fillHeight = fills && !props.height.Given();
 
+    auto hover = std::make_shared<Cell<bool>>(false);
+    bool const tracksHover = props.style && props.style->hover;
+    BernInteractionFilter* hoverFilter = nullptr;
+    if (tracksHover) {
+        box->setAcceptHoverEvents(true);
+        hoverFilter = new BernInteractionFilter(box);
+        hoverFilter->handler = [hover, weakBox = QPointer<BernBoxItem>(box)](QObject*, QEvent* ev) {
+            bool const isHoverEvent = ev->type() == QEvent::HoverEnter || ev->type() == QEvent::HoverMove || ev->type() == QEvent::HoverLeave;
+            if (isHoverEvent && weakBox) {
+                auto* he = static_cast<QHoverEvent*>(ev);
+                bool inside = weakBox->contains(weakBox->mapFromScene(he->scenePosition()));
+                if (ev->type() == QEvent::HoverLeave) {
+                    inside = false;
+                    if (QWindow* win = weakBox->window()) {
+                        QPoint const global = QCursor::pos();
+                        if (QGuiApplication::topLevelAt(global) == win) {
+                            QPointF const scene = win->mapFromGlobal(global);
+                            inside = weakBox->contains(weakBox->mapFromScene(scene));
+                        }
+                    }
+                }
+                hover->Set(inside && weakBox->isEnabled());
+            } else if (ev->type() == QEvent::EnabledChange && weakBox) {
+                hover->Set(weakBox->isEnabled() && hover->Peek());
+            }
+            return false;
+        };
+        box->installEventFilter(hoverFilter);
+    }
+
     BernSurfaceItem* bgRect = nullptr;
     if (props.style && props.style->draws) {
         bgRect = new BernSurfaceItem();
@@ -1639,7 +1686,7 @@ void Layers(Parent const& p, Ctx const& c, LayersProps props, Build children) {
 
     QPointer<BernBoxItem> weak(box);
     QPointer<QQuickItem> weakBg(bgRect);
-    Reactive::Run([weak, weakBg, c, props] {
+    Reactive::Run([weak, weakBg, c, props, hover, tracksHover] {
         if (!weak) return;
         if (props.width.Given()) {
             weak->fixedWidth = props.width.Now(c);
@@ -1653,10 +1700,11 @@ void Layers(Parent const& p, Ctx const& c, LayersProps props, Build children) {
             weak->setEnabled(R::Truthy(props.enabled(c)));
         }
         if (props.style) {
+            bool const hovered = tracksHover && hover->Get();
             if (weakBg) {
-                ApplyStyle(weakBg, c, props.style);
+                ApplyStyle(weakBg, c, props.style, hovered);
             }
-            ApplyShadow(weak, props.style);
+            ApplyShadow(weak, props.style, hovered);
         }
         weak->MarkDirty();
     });
@@ -1680,6 +1728,15 @@ void Layers(Parent const& p, Ctx const& c, LayersProps props, Build children) {
     Ctx inner = c;
     if (props.underBars || props.covers) inner.inUnderBars = true;
     if (children) children(Parent::Of(box), inner);
+    if (tracksHover && hoverFilter) {
+        QPointer<BernInteractionFilter> guard(hoverFilter);
+        box->onChildAdded = [guard](QQuickItem* added) {
+            if (guard) WatchStackHover(added, guard.data());
+        };
+        for (QQuickItem* child : box->childItems()) {
+            WatchStackHover(child, hoverFilter);
+        }
+    }
 }
 
 void ScaleBox(Parent const& p, Ctx const& c, ScaleBoxProps props, Build children) {

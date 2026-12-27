@@ -3293,8 +3293,9 @@ pub fn app() -> b::AppDef {{
                 } else {
                     children
                 };
+                let stack_key = string(&format!("stack.hover.{}", element.path));
                 format!(
-                    "b::stack(c, b::Layers {{ under_bars: {under_bars}, align: b::Align::{}, width: {}, height: {}, style: {} }}, {children})",
+                    "b::stack(c, b::Layers {{ key: {stack_key}, under_bars: {under_bars}, align: b::Align::{}, width: {}, height: {}, style: {} }}, {children})",
                     stack_align(element.keyword("align")),
                     self.length(element, "width"),
                     self.length(element, "height"),

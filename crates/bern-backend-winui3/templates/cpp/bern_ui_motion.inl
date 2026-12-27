@@ -768,6 +768,9 @@ inline wchar_t const* RoleKey(std::string_view role) {
         {"focus.indicator", L"FocusStrokeColorOuterBrush", L"SystemControlFocusVisualPrimaryBrush"},
         {"selection.background", L"SubtleFillColorTertiaryBrush", L"SystemControlHighlightListLowBrush"},
         {"selection.foreground", L"TextFillColorPrimaryBrush", L"SystemControlForegroundBaseHighBrush"},
+        {"selection.container", L"SubtleFillColorTertiaryBrush", L"SystemControlHighlightListLowBrush"},
+        {"selection.on_container", L"TextFillColorPrimaryBrush", L"SystemControlForegroundBaseHighBrush"},
+        {"selection.container.hover", L"ControlAltFillColorQuarternaryBrush", L"SystemControlBackgroundListMediumBrush"},
         {"disabled.foreground", L"TextFillColorDisabledBrush", L"SystemControlDisabledBaseMediumLowBrush"},
         {"disabled.surface", L"ControlFillColorDisabledBrush", L"SystemControlDisabledBaseLowBrush"},
         {"fill.subtle", L"SubtleFillColorSecondaryBrush", L"SystemControlBackgroundListLowBrush"},
@@ -1725,6 +1728,9 @@ inline std::optional<Paint> PairOf(std::optional<Paint> const& fill) {
     std::string_view role = fill->role;
     if (role == "accent") return Paint{"on_accent"};
     if (role == "status.error") return Paint{"on_error"};
+    if (role == "selection.container" || role == "selection.container.hover") {
+        return Paint{"selection.on_container"};
+    }
     return std::nullopt;
 }
 
