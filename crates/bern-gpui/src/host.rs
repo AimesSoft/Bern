@@ -873,6 +873,8 @@ pub(crate) fn run(def: &'static AppDef, start: StartEngine) {
         };
         crate::platform::install_text_system(std::sync::Arc::clone(cx.text_system()));
         bern_ffi::platform::install(crate::platform::Services);
+        #[cfg(target_os = "linux")]
+        crate::desktop_overlay::install_linux_host(cx);
         if let Err(message) = start_engine(&shared, start) {
             bern_ffi::logs::frontend_log(bern_ffi::logs::Level::Error, "bern.gpui", &message);
             eprintln!("bern: {message}");
@@ -970,8 +972,21 @@ pub(crate) fn run(def: &'static AppDef, start: StartEngine) {
         // The application ends with its last window unless a visible `StatusItem`
         // keeps it running in the status area.
         cx.on_window_closed(|cx, window_id| {
+            #[cfg(target_os = "linux")]
+            crate::desktop_overlay::on_window_closed(window_id);
             windows::on_window_closed(window_id, cx);
-            if cx.windows().is_empty() && !crate::status::keeps_running() {
+            let app_windows_empty = cx.windows().iter().all(|handle| {
+                #[cfg(target_os = "linux")]
+                {
+                    crate::desktop_overlay::is_overlay_window(handle.window_id())
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    let _ = handle;
+                    false
+                }
+            });
+            if app_windows_empty && !crate::status::keeps_running() {
                 cx.quit();
             }
         })

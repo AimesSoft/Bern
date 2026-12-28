@@ -589,7 +589,7 @@ fn cleanup_closed(win: &Win, cx: &mut App) {
     crate::query::end(&win.id, true);
     crate::media::end(&win.id, true);
     crate::media::forget_window(&win.id);
-    crate::webpage::end(&win.id, true);
+    crate::webpage::end(&win.id, true, cx);
     crate::skeleton::end(&win.id, true);
     crate::content::end_streaming(&win.id, true);
     crate::motion::forget(&win.id);
@@ -1189,7 +1189,7 @@ impl Render for WindowView {
         }
         crate::query::end(&self.win.id, false);
         crate::media::end(&self.win.id, false);
-        crate::webpage::end(&self.win.id, false);
+        crate::webpage::end(&self.win.id, false, cx);
         crate::host::end_openers();
         // Under a video the window paints nothing, so the video shows.
         let canvas = ctx.color("surface.canvas");
@@ -1995,6 +1995,101 @@ pub(crate) fn sync_overlay(overlay_id: &str, cx: &mut App) {
     }
 }
 
+/// Compute a clamped top-left screen origin for a utility window of
+/// `(width, height)` placed beside an overlay rectangle `(ox, oy, ow, oh)`
+/// inside display work area `(vx, vy, vw, vh)`.
+#[cfg(any(target_os = "linux", target_os = "freebsd", test))]
+fn compute_beside_overlay_origin(
+    owner: (f64, f64, f64, f64),
+    win_size: (f64, f64),
+    visible: (f64, f64, f64, f64),
+) -> (f32, f32) {
+    let (ox, oy, ow, oh) = owner;
+    let (width, height) = win_size;
+    let (vx, vy, vw, vh) = visible;
+    const GAP: f64 = 8.0;
+    let owner_right = ox + ow;
+    let owner_bottom = oy + oh;
+    let vis_right = vx + vw;
+    let vis_bottom = vy + vh;
+    let max_x = (vis_right - width).max(vx);
+    let max_y = (vis_bottom - height).max(vy);
+    let clamp_x = |v: f64| v.clamp(vx, max_x);
+    let clamp_y = |v: f64| v.clamp(vy, max_y);
+    let center_x = clamp_x(ox + (ow - width) * 0.5);
+    let center_y = clamp_y(oy + (oh - height) * 0.5);
+
+    let (x, y) = if owner_right + GAP + width <= vis_right {
+        (owner_right + GAP, center_y)
+    } else if ox - GAP - width >= vx {
+        (ox - GAP - width, center_y)
+    } else if oy - GAP - height >= vy {
+        (center_x, oy - GAP - height)
+    } else if owner_bottom + GAP + height <= vis_bottom {
+        (center_x, owner_bottom + GAP)
+    } else {
+        let candidates = [
+            (clamp_x(owner_right + GAP), center_y),
+            (clamp_x(ox - GAP - width), center_y),
+            (center_x, clamp_y(oy - GAP - height)),
+            (center_x, clamp_y(owner_bottom + GAP)),
+        ];
+        let overlap_area = |(cx, cy): (f64, f64)| -> f64 {
+            let ix0 = cx.max(ox);
+            let iy0 = cy.max(oy);
+            let ix1 = (cx + width).min(owner_right);
+            let iy1 = (cy + height).min(owner_bottom);
+            (ix1 - ix0).max(0.0) * (iy1 - iy0).max(0.0)
+        };
+        candidates
+            .into_iter()
+            .min_by(|a, b| {
+                overlap_area(*a)
+                    .partial_cmp(&overlap_area(*b))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .unwrap_or((clamp_x(owner_right + GAP), center_y))
+    };
+    (x as f32, y as f32)
+}
+
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+fn place_beside_overlay(overlay_id: &str, width: f32, height: f32, cx: &App) -> Option<(f32, f32)> {
+    let (ox, oy, ow, oh) = bern_ffi::overlay::screen_rect(overlay_id)?;
+    if ow <= 0.0 || oh <= 0.0 {
+        return None;
+    }
+    let displays = cx.displays();
+    let display = displays
+        .iter()
+        .find(|d| {
+            let b = d.bounds();
+            let dx = f64::from(f32::from(b.origin.x));
+            let dy = f64::from(f32::from(b.origin.y));
+            let dw = f64::from(f32::from(b.size.width));
+            let dh = f64::from(f32::from(b.size.height));
+            ox < dx + dw && ox + ow > dx && oy < dy + dh && oy + oh > dy
+        })
+        .cloned()
+        .or_else(|| cx.primary_display());
+    let visible = display
+        .map(|d| {
+            let b = d.bounds();
+            (
+                f64::from(f32::from(b.origin.x)),
+                f64::from(f32::from(b.origin.y)),
+                f64::from(f32::from(b.size.width)).max(320.0),
+                f64::from(f32::from(b.size.height)).max(240.0),
+            )
+        })
+        .unwrap_or((0.0, 0.0, 1440.0, 900.0));
+    Some(compute_beside_overlay_origin(
+        (ox, oy, ow, oh),
+        (f64::from(width), f64::from(height)),
+        visible,
+    ))
+}
+
 /// Restore windows hidden on application deactivation without stealing focus
 /// from the newly activated window (Windows GPUI).
 #[cfg(target_os = "windows")]
@@ -2168,6 +2263,13 @@ fn open_with_anchor(
     #[cfg(not(target_os = "windows"))]
     if let Some((ax, ay)) = anchor.map(|a| a.place(f64::from(width), f64::from(height))) {
         bounds.origin = point(px(ax as f32), px(ay as f32));
+    }
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    if anchor.is_none()
+        && let Some(overlay_id) = def.overlay
+        && let Some((ox, oy)) = place_beside_overlay(overlay_id, width, height, cx)
+    {
+        bounds.origin = point(px(ox), px(oy));
     }
     let offscreen = offscreen();
     // Windows would give a window outside every display a size of its own:
@@ -3521,5 +3623,32 @@ mod modal_occlusion_tests {
         );
         crate::controls::clear_shortcuts();
         assert!(win.idle());
+    }
+}
+
+#[cfg(test)]
+mod overlay_placement_tests {
+    use super::compute_beside_overlay_origin;
+
+    #[test]
+    fn places_right_then_left_then_above_within_display_bounds() {
+        let screen = (0.0, 0.0, 1440.0, 900.0);
+        // Plenty of room to the right of overlay.
+        let (x, y) =
+            compute_beside_overlay_origin((400.0, 760.0, 400.0, 80.0), (280.0, 320.0), screen);
+        assert_eq!(x, 808.0);
+        assert_eq!(y, 580.0);
+
+        // Too close to the right edge -> flips to the left.
+        let (x, y) =
+            compute_beside_overlay_origin((1100.0, 760.0, 300.0, 80.0), (280.0, 320.0), screen);
+        assert_eq!(x, 812.0);
+        assert_eq!(y, 580.0);
+
+        // Wide overlay near bottom -> places centered above.
+        let (x, y) =
+            compute_beside_overlay_origin((100.0, 760.0, 1240.0, 80.0), (280.0, 320.0), screen);
+        assert_eq!(x, 580.0);
+        assert_eq!(y, 432.0);
     }
 }

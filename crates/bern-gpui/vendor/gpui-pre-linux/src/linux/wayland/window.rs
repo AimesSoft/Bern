@@ -526,6 +526,36 @@ impl WaylandSurfaceState {
         }
     }
 
+    fn set_layer_margin(&self, margin: (Pixels, Pixels, Pixels, Pixels)) -> bool {
+        if let WaylandSurfaceState::LayerShell(WaylandLayerSurfaceState { layer_surface, .. }) =
+            self
+        {
+            layer_surface.set_margin(
+                f32::from(margin.0) as i32,
+                f32::from(margin.1) as i32,
+                f32::from(margin.2) as i32,
+                f32::from(margin.3) as i32,
+            );
+            true
+        } else {
+            false
+        }
+    }
+
+    fn set_layer_anchor(&mut self, next_anchor: Anchor) -> bool {
+        if let WaylandSurfaceState::LayerShell(WaylandLayerSurfaceState {
+            layer_surface,
+            anchor,
+        }) = self
+        {
+            *anchor = next_anchor;
+            layer_surface.set_anchor(super::layer_shell::wayland_anchor(next_anchor));
+            true
+        } else {
+            false
+        }
+    }
+
     fn destroy(&mut self) {
         match self {
             WaylandSurfaceState::Xdg(WaylandXdgSurfaceState {
@@ -2693,6 +2723,20 @@ impl PlatformWindow for WaylandWindow {
         if state.surface_state.set_exclusive_edge(edge) {
             // Commit to apply it immediately, otherwise it only takes effect
             // on the next frame.
+            state.surface.commit();
+        }
+    }
+
+    fn set_layer_margin(&self, margin: (Pixels, Pixels, Pixels, Pixels)) {
+        let state = self.borrow();
+        if state.surface_state.set_layer_margin(margin) {
+            state.surface.commit();
+        }
+    }
+
+    fn set_layer_anchor(&self, anchor: Anchor) {
+        let mut state = self.borrow_mut();
+        if state.surface_state.set_layer_anchor(anchor) {
             state.surface.commit();
         }
     }

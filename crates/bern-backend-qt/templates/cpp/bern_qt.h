@@ -2370,6 +2370,11 @@ inline QMetaObject::Connection ConnectQml(QObject* sender, char const* signal, Q
 /// Configure the Qt Quick Controls 2 style (also re-applied after
 /// QApplication construction because desktop platform themes may override it).
 void ConfigureQuickControlsStyle();
+/// Install the native Linux/Qt desktop overlay host before `Host::Start` so
+/// `bern::overlay::supported()` is true during engine startup.
+void InstallOverlayHost();
+/// Close and destroy all active desktop overlay windows during shutdown.
+void UninstallOverlayHost();
 /// Run the Qt 6 visual runtime (called by `bern_main.cpp`).
 int Run(int argc, char** argv);
 /// Alternative entry point accepting an explicit `AppDef` (used when `app_ui.inl` defines `static` entry points).

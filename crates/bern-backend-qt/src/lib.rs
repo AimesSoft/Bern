@@ -55,6 +55,10 @@ pub(crate) const RUNTIME: &[(&str, &str)] = &[
         include_str!("../templates/cpp/bern_qt_drawing.cpp"),
     ),
     (
+        "bern_qt_overlay.cpp",
+        include_str!("../templates/cpp/bern_qt_overlay.cpp"),
+    ),
+    (
         "bern_qt_windows.cpp",
         include_str!("../templates/cpp/bern_qt_windows.cpp"),
     ),

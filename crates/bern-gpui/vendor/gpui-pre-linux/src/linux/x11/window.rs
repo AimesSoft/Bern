@@ -20,7 +20,7 @@ use x11rb::{
     errors::ConnectionError,
     properties::{WmHints, WmSizeHints},
     protocol::{
-        sync,
+        shape, sync,
         xinput::{self, ConnectionExt as _},
         xproto::{self, ClientMessageEvent, ConnectionExt, TranslateCoordinatesReply},
     },
@@ -67,6 +67,9 @@ x11rb::atom_manager! {
         _NET_WM_STATE_FULLSCREEN,
         _NET_WM_STATE_HIDDEN,
         _NET_WM_STATE_FOCUSED,
+        _NET_WM_STATE_ABOVE,
+        _NET_WM_STATE_SKIP_TASKBAR,
+        _NET_WM_STATE_SKIP_PAGER,
         _NET_ACTIVE_WINDOW,
         _NET_WM_SYNC_REQUEST,
         _NET_WM_SYNC_REQUEST_COUNTER,
@@ -631,14 +634,12 @@ impl X11WindowState {
                 )?;
             }
 
-            if params.kind == WindowKind::Floating || params.kind == WindowKind::Dialog {
+            if params.kind == WindowKind::Dialog {
                 if let Some(parent_window) = parent_window.as_ref().map(|w| w.x_window) {
-                    // WM_TRANSIENT_FOR hint indicating the main application window. For floating windows, we set
-                    // a parent window (WM_TRANSIENT_FOR) such that the window manager knows where to
-                    // place the floating window in relation to the main window.
+                    // WM_TRANSIENT_FOR hint indicating the main application window for modal dialogs.
                     // https://specifications.freedesktop.org/wm-spec/1.4/ar01s05.html
                     check_reply(
-                        || "X11 ChangeProperty32 setting WM_TRANSIENT_FOR for floating window failed.",
+                        || "X11 ChangeProperty32 setting WM_TRANSIENT_FOR for dialog window failed.",
                         xcb.change_property32(
                             xproto::PropMode::REPLACE,
                             x_window,
@@ -685,6 +686,23 @@ impl X11WindowState {
                         atoms._NET_WM_STATE,
                         xproto::AtomEnum::ATOM,
                         &[atoms._NET_WM_STATE_MODAL],
+                    ),
+                )?;
+            }
+
+            if params.kind == WindowKind::Floating {
+                check_reply(
+                    || "X11 ChangeProperty32 setting floating state failed.",
+                    xcb.change_property32(
+                        xproto::PropMode::REPLACE,
+                        x_window,
+                        atoms._NET_WM_STATE,
+                        xproto::AtomEnum::ATOM,
+                        &[
+                            atoms._NET_WM_STATE_ABOVE,
+                            atoms._NET_WM_STATE_SKIP_TASKBAR,
+                            atoms._NET_WM_STATE_SKIP_PAGER,
+                        ],
                     ),
                 )?;
             }
@@ -1875,6 +1893,71 @@ impl PlatformWindow for X11Window {
     fn start_window_resize(&self, edge: ResizeEdge) {
         self.send_moveresize(resize_edge_to_moveresize(edge))
             .log_err();
+    }
+
+    fn set_input_region(&self, region: Option<&[Bounds<Pixels>]>) {
+        match region {
+            None => {
+                check_reply(
+                    || "X11 ShapeMask resetting input region failed.",
+                    shape::mask(
+                        &*self.0.xcb,
+                        shape::SO::SET,
+                        shape::SK::INPUT,
+                        self.0.x_window,
+                        0,
+                        0,
+                        x11rb::NONE,
+                    ),
+                )
+                .log_err();
+            }
+            Some(rects) => {
+                let scale = self.0.state.borrow().scale_factor;
+                let x_rects: Vec<xproto::Rectangle> = rects
+                    .iter()
+                    .filter_map(|rect| {
+                        let x = (f32::from(rect.origin.x) * scale)
+                            .floor()
+                            .clamp(f32::from(i16::MIN), f32::from(i16::MAX))
+                            as i16;
+                        let y = (f32::from(rect.origin.y) * scale)
+                            .floor()
+                            .clamp(f32::from(i16::MIN), f32::from(i16::MAX))
+                            as i16;
+                        let width = (f32::from(rect.size.width) * scale)
+                            .ceil()
+                            .clamp(0.0, f32::from(u16::MAX))
+                            as u16;
+                        let height = (f32::from(rect.size.height) * scale)
+                            .ceil()
+                            .clamp(0.0, f32::from(u16::MAX))
+                            as u16;
+                        (width > 0 && height > 0).then_some(xproto::Rectangle {
+                            x,
+                            y,
+                            width,
+                            height,
+                        })
+                    })
+                    .collect();
+                check_reply(
+                    || "X11 ShapeRectangles setting input region failed.",
+                    shape::rectangles(
+                        &*self.0.xcb,
+                        shape::SO::SET,
+                        shape::SK::INPUT,
+                        xproto::ClipOrdering::UNSORTED,
+                        self.0.x_window,
+                        0,
+                        0,
+                        &x_rects,
+                    ),
+                )
+                .log_err();
+            }
+        }
+        xcb_flush(&self.0.xcb);
     }
 
     fn window_decorations(&self) -> gpui::Decorations {

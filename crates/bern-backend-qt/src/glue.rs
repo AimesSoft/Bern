@@ -322,6 +322,7 @@ add_executable({exe}
     {runtime_dir}/bern_qt_layout.cpp
     {runtime_dir}/bern_qt_controls.cpp
     {runtime_dir}/bern_qt_drawing.cpp
+    {runtime_dir}/bern_qt_overlay.cpp
     {runtime_dir}/bern_qt_windows.cpp
     {catalog_src}
     {ui_src}{extra_ui_entries}{native_qrc_entry}

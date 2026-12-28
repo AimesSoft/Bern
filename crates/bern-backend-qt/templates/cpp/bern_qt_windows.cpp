@@ -603,6 +603,58 @@ bool OverlayActive(std::string const& overlayId) {
     return bern_overlay_rect(reinterpret_cast<uint8_t const*>(overlayId.data()), overlayId.size(), &x, &y, &w, &h) != 0;
 }
 
+static bool PlaceBesideOverlay(Win& win) {
+    auto const& def = win.Def();
+    if (def.overlay.empty() || !win.window) return false;
+    bool isWayland = QGuiApplication::platformName().contains(QStringLiteral("wayland"), Qt::CaseInsensitive);
+    if (isWayland) return false;
+
+    double ox = 0.0, oy = 0.0, ow = 0.0, oh = 0.0;
+    if (!bern_overlay_rect(reinterpret_cast<uint8_t const*>(def.overlay.data()), def.overlay.size(),
+            &ox, &oy, &ow, &oh) ||
+        ow <= 0.0 || oh <= 0.0) {
+        return false;
+    }
+
+    int winW = win.window->width();
+    int winH = win.window->height();
+    if (winW <= 0) winW = static_cast<int>(std::lround(def.width.value_or(320.0)));
+    if (winH <= 0) winH = static_cast<int>(std::lround(def.height.value_or(240.0)));
+
+    QRect overlayRect(
+        static_cast<int>(std::lround(ox)),
+        static_cast<int>(std::lround(oy)),
+        static_cast<int>(std::lround(ow)),
+        static_cast<int>(std::lround(oh)));
+    QScreen* screen = QGuiApplication::screenAt(overlayRect.center());
+    if (!screen) screen = QGuiApplication::primaryScreen();
+    QRect avail = screen ? screen->availableGeometry() : QRect(0, 0, 1920, 1080);
+
+    constexpr int kGap = 8;
+    constexpr int kMargin = 8;
+    int minX = avail.left() + kMargin;
+    int maxX = std::max(minX, avail.right() - winW - kMargin + 1);
+    int x = std::clamp(overlayRect.center().x() - winW / 2, minX, maxX);
+
+    int minY = avail.top() + kMargin;
+    int maxY = std::max(minY, avail.bottom() - winH - kMargin + 1);
+    int aboveY = overlayRect.top() - kGap - winH;
+    int belowY = overlayRect.bottom() + 1 + kGap;
+    int y = minY;
+    if (aboveY >= minY) {
+        y = std::clamp(aboveY, minY, maxY);
+    } else if (belowY + winH <= avail.bottom() - kMargin + 1) {
+        y = std::clamp(belowY, minY, maxY);
+    } else {
+        int roomAbove = overlayRect.top() - avail.top();
+        int roomBelow = avail.bottom() - overlayRect.bottom();
+        y = std::clamp(roomAbove >= roomBelow ? aboveY : belowY, minY, maxY);
+    }
+
+    win.window->setPosition(x, y);
+    return true;
+}
+
 static void SavePersistedFrame(Win const& win) {
     if (!win.Def().persistFrame || !win.window || win.attachedHost) return;
     QRect g = win.window->geometry();
@@ -975,6 +1027,9 @@ std::string Open(std::string const& kindId, std::string const& key, Win* attache
     if (!def->multi && !attachedTo) {
         for (auto const& existing : all) {
             if (existing->kind == kindIdx) {
+                if (!def->overlay.empty()) {
+                    PlaceBesideOverlay(*existing);
+                }
                 Show(*existing);
                 return existing->id;
             }
@@ -1536,6 +1591,9 @@ Window {
 
     syncRootSize();
     if (!attachedTo) {
+        if (!def->overlay.empty()) {
+            PlaceBesideOverlay(*win);
+        }
         Show(*win);
     } else if (def->shown) {
         Ctx c;
@@ -2491,6 +2549,8 @@ int Run(int argc, char** argv, AppDef appDef) {
         }
     });
 
+    InstallOverlayHost();
+
     std::string resDir = Utf8(QCoreApplication::applicationDirPath() + QStringLiteral("/resources"));
     if (auto err = Host::Start(appDef.catalog, resDir)) {
         Report("engine start failed: " + *err);
@@ -2527,6 +2587,7 @@ int Run(int argc, char** argv, AppDef appDef) {
     WindowManager::DestroyParkedPool();
     DeferredDispose::FlushAll();
     StatusArea::Uninstall();
+    UninstallOverlayHost();
     Media::DetachExecutor();
     Host::Stop();
     app = nullptr;

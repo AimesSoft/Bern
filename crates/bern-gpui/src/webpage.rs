@@ -2,8 +2,9 @@
 //! - macOS: `WKWebView` subview attached directly to GPUI's `NSView`.
 //! - Windows: `WebView2` hosted on a child `HWND` via `WebView2Loader.dll` or
 //!   the installed Edge WebView2 runtime (`EmbeddedBrowserWebView.dll`).
-//! - Linux: `WebKitGTK` (`libwebkitgtk-6.0.so.4` / `libwebkit2gtk-4.1.so.0`)
-//!   reparented inside GPUI's X11 window (or as a synced Wayland window).
+//! - Linux: `WebKitGTK` (`libwebkit2gtk-4.1.so.0` + `libgtk-3.so.0`)
+//!   reparented inside GPUI's X11 window on X11, or rendered offscreen via an
+//!   in-process Wayland `wl_shm` bridge into a GPUI `RenderImage` on pure Wayland.
 
 use crate::El;
 use crate::ctx::{Act, Ctx};
@@ -79,6 +80,8 @@ struct LivePage {
     props: WebPageProps,
     on_close: Option<(Act, Ctx)>,
     native: platform::NativeWebView,
+    #[cfg(target_os = "linux")]
+    painted_frame: Option<std::sync::Arc<gpui::RenderImage>>,
 }
 
 thread_local! {
@@ -97,8 +100,8 @@ pub(crate) fn begin(window_id: &str) {
 }
 
 /// Destroy any `WebPage` instances in `window_id` that were not rendered this frame
-/// (or all of them when `closing` is true).
-pub(crate) fn end(window_id: &str, closing: bool) {
+/// (or all of them when `closing` is true), releasing any GPU-cached frames.
+pub(crate) fn end(window_id: &str, closing: bool, cx: &mut gpui::App) {
     let alive = if closing {
         SEEN.with(|seen| {
             seen.borrow_mut().remove(window_id);
@@ -107,6 +110,8 @@ pub(crate) fn end(window_id: &str, closing: bool) {
     } else {
         SEEN.with(|seen| seen.borrow().get(window_id).cloned().unwrap_or_default())
     };
+    #[cfg(target_os = "linux")]
+    let mut dropped_frames: Vec<std::sync::Arc<gpui::RenderImage>> = Vec::new();
     PAGES.with(|pages| {
         let mut pages = pages.borrow_mut();
         let gone: Vec<String> = pages
@@ -116,10 +121,20 @@ pub(crate) fn end(window_id: &str, closing: bool) {
             .collect();
         for key in gone {
             if let Some(mut page) = pages.remove(&key) {
+                #[cfg(target_os = "linux")]
+                if let Some(frame) = page.painted_frame.take() {
+                    dropped_frames.push(frame);
+                }
                 page.native.destroy();
             }
         }
     });
+    #[cfg(target_os = "linux")]
+    for frame in dropped_frames {
+        cx.drop_image(frame, None);
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = cx;
 }
 
 /// Fire the `on_close` callback registered for `key` (invoked on GPUI's main thread).
@@ -155,7 +170,8 @@ fn sync_native(
             let url_changed = page.props.url != props.url
                 || page.props.cookies_file != props.cookies_file
                 || page.props.cookie_domain != props.cookie_domain
-                || page.props.user_agent != props.user_agent;
+                || page.props.user_agent != props.user_agent
+                || page.props.close_on != props.close_on;
             if url_changed {
                 page.props = props.clone();
                 page.native.navigate(props);
@@ -163,7 +179,8 @@ fn sync_native(
             page.native.set_bounds(window, x, y, w, h, scale);
             return;
         }
-        if let Some(native) = platform::NativeWebView::create(key, window, x, y, w, h, scale, props)
+        if let Some(native) =
+            platform::NativeWebView::create(key, window_id, window, x, y, w, h, scale, props)
         {
             pages.insert(
                 key.to_string(),
@@ -172,10 +189,247 @@ fn sync_native(
                     props: props.clone(),
                     on_close,
                     native,
+                    #[cfg(target_os = "linux")]
+                    painted_frame: None,
                 },
             );
         }
     });
+}
+
+#[cfg(target_os = "linux")]
+fn wayland_frame_for(key: &str, window: &mut Window) -> Option<std::sync::Arc<gpui::RenderImage>> {
+    let (current, evicted) = PAGES.with(|pages| {
+        let mut pages = pages.borrow_mut();
+        let Some(page) = pages.get_mut(key) else {
+            return (None, None);
+        };
+        let next = page.native.wayland_frame();
+        let evicted = match (&page.painted_frame, &next) {
+            (Some(prev), Some(curr)) if std::sync::Arc::ptr_eq(prev, curr) => None,
+            (Some(_), _) => std::mem::replace(&mut page.painted_frame, next.clone()),
+            (None, Some(curr)) => {
+                page.painted_frame = Some(std::sync::Arc::clone(curr));
+                None
+            }
+            (None, None) => None,
+        };
+        (next, evicted)
+    });
+    if let Some(old) = evicted {
+        let _ = window.drop_image(old);
+    }
+    current
+}
+
+#[cfg(target_os = "linux")]
+fn is_wayland_window(window: &Window) -> bool {
+    raw_window_handle::HasWindowHandle::window_handle(window)
+        .ok()
+        .is_some_and(|h| matches!(h.as_raw(), raw_window_handle::RawWindowHandle::Wayland(_)))
+}
+
+#[cfg(target_os = "linux")]
+#[derive(gpui::IntoElement)]
+struct WaylandWebPageElement {
+    key: String,
+    window_id: String,
+    props: WebPageProps,
+    on_close: Option<(Act, Ctx)>,
+}
+
+#[cfg(target_os = "linux")]
+impl gpui::RenderOnce for WaylandWebPageElement {
+    fn render(self, window: &mut Window, cx: &mut gpui::App) -> impl IntoElement {
+        use gpui::{
+            ElementId, InteractiveElement, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent,
+            MouseMoveEvent, MouseUpEvent, ScrollDelta, ScrollEvent, StatefulInteractiveElement,
+        };
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        let key = self.key;
+        let window_id = self.window_id;
+        let props = self.props;
+        let on_close = self.on_close;
+
+        if !is_wayland_window(window) {
+            let place = canvas(
+                move |bounds, window, _| {
+                    sync_native(&key, &window_id, bounds, window, &props, on_close.clone());
+                },
+                |_, _, _, _| {},
+            )
+            .size_full();
+            return div().relative().size_full().child(place).into_any_element();
+        }
+
+        let focus_state = window.use_keyed_state(
+            ElementId::Name(format!("{key}#web-focus").into()),
+            cx,
+            |_, cx| (cx.focus_handle(), Cell::new(false)),
+        );
+        let focus = focus_state.read(cx).0.clone();
+        let was_focused = focus_state.read(cx).1.get();
+        let is_focused = focus.is_focused(window);
+        if is_focused != was_focused {
+            focus_state.read(cx).1.set(is_focused);
+            if let Some(bridge) = crate::webpage_wayland::WaylandBridge::shared() {
+                if is_focused {
+                    bridge.keyboard_enter(&key);
+                } else {
+                    bridge.keyboard_leave(&key);
+                }
+            }
+        }
+
+        let last_bounds: Rc<Cell<Bounds<Pixels>>> = Rc::new(Cell::new(Bounds::default()));
+        let bounds_for_prepaint = Rc::clone(&last_bounds);
+        let key_prepaint = key.clone();
+        let key_paint = key.clone();
+        let place = canvas(
+            move |bounds, window, _| {
+                bounds_for_prepaint.set(bounds);
+                sync_native(
+                    &key_prepaint,
+                    &window_id,
+                    bounds,
+                    window,
+                    &props,
+                    on_close.clone(),
+                );
+            },
+            move |bounds, _, window, _| {
+                if let Some(frame) = wayland_frame_for(&key_paint, window) {
+                    let _ = window.paint_image(
+                        bounds,
+                        bounds,
+                        gpui::Corners::default(),
+                        frame,
+                        0,
+                        false,
+                    );
+                }
+            },
+        )
+        .size_full();
+
+        let local_coords =
+            |bounds: &Cell<Bounds<Pixels>>, pos: gpui::Point<Pixels>| -> (f64, f64) {
+                let b = bounds.get();
+                (
+                    f64::from(f32::from(pos.x - b.origin.x)).max(0.0),
+                    f64::from(f32::from(pos.y - b.origin.y)).max(0.0),
+                )
+            };
+
+        let key_hover = key.clone();
+        let key_move = key.clone();
+        let bounds_move = Rc::clone(&last_bounds);
+        let key_down_l = key.clone();
+        let bounds_down_l = Rc::clone(&last_bounds);
+        let focus_down_l = focus.clone();
+        let key_down_r = key.clone();
+        let bounds_down_r = Rc::clone(&last_bounds);
+        let key_down_m = key.clone();
+        let bounds_down_m = Rc::clone(&last_bounds);
+        let key_up_l = key.clone();
+        let bounds_up_l = Rc::clone(&last_bounds);
+        let key_up_r = key.clone();
+        let bounds_up_r = Rc::clone(&last_bounds);
+        let key_up_m = key.clone();
+        let bounds_up_m = Rc::clone(&last_bounds);
+        let key_scroll = key.clone();
+        let key_kd = key.clone();
+        let key_ku = key.clone();
+
+        div()
+            .id(ElementId::Name(format!("{key}#web-wayland").into()))
+            .relative()
+            .size_full()
+            .track_focus(&focus)
+            .on_hover(move |hovered, _, _| {
+                if let Some(bridge) = crate::webpage_wayland::WaylandBridge::shared() {
+                    if *hovered {
+                        bridge.pointer_enter(&key_hover, 0.0, 0.0);
+                    } else {
+                        bridge.pointer_leave(&key_hover);
+                    }
+                }
+            })
+            .on_mouse_move(move |event: &MouseMoveEvent, _, _| {
+                if let Some(bridge) = crate::webpage_wayland::WaylandBridge::shared() {
+                    let (lx, ly) = local_coords(&bounds_move, event.position);
+                    bridge.pointer_motion(&key_move, lx, ly);
+                }
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                move |event: &MouseDownEvent, window, cx| {
+                    window.focus(&focus_down_l, cx);
+                    if let Some(bridge) = crate::webpage_wayland::WaylandBridge::shared() {
+                        let (lx, ly) = local_coords(&bounds_down_l, event.position);
+                        bridge.pointer_button(&key_down_l, MouseButton::Left, true, lx, ly);
+                    }
+                },
+            )
+            .on_mouse_down(MouseButton::Right, move |event: &MouseDownEvent, _, _| {
+                if let Some(bridge) = crate::webpage_wayland::WaylandBridge::shared() {
+                    let (lx, ly) = local_coords(&bounds_down_r, event.position);
+                    bridge.pointer_button(&key_down_r, MouseButton::Right, true, lx, ly);
+                }
+            })
+            .on_mouse_down(MouseButton::Middle, move |event: &MouseDownEvent, _, _| {
+                if let Some(bridge) = crate::webpage_wayland::WaylandBridge::shared() {
+                    let (lx, ly) = local_coords(&bounds_down_m, event.position);
+                    bridge.pointer_button(&key_down_m, MouseButton::Middle, true, lx, ly);
+                }
+            })
+            .on_mouse_up(MouseButton::Left, move |event: &MouseUpEvent, _, _| {
+                if let Some(bridge) = crate::webpage_wayland::WaylandBridge::shared() {
+                    let (lx, ly) = local_coords(&bounds_up_l, event.position);
+                    bridge.pointer_button(&key_up_l, MouseButton::Left, false, lx, ly);
+                }
+            })
+            .on_mouse_up(MouseButton::Right, move |event: &MouseUpEvent, _, _| {
+                if let Some(bridge) = crate::webpage_wayland::WaylandBridge::shared() {
+                    let (lx, ly) = local_coords(&bounds_up_r, event.position);
+                    bridge.pointer_button(&key_up_r, MouseButton::Right, false, lx, ly);
+                }
+            })
+            .on_mouse_up(MouseButton::Middle, move |event: &MouseUpEvent, _, _| {
+                if let Some(bridge) = crate::webpage_wayland::WaylandBridge::shared() {
+                    let (lx, ly) = local_coords(&bounds_up_m, event.position);
+                    bridge.pointer_button(&key_up_m, MouseButton::Middle, false, lx, ly);
+                }
+            })
+            .on_scroll(move |event: &ScrollEvent, _, cx| {
+                cx.stop_propagation();
+                if let Some(bridge) = crate::webpage_wayland::WaylandBridge::shared() {
+                    let (dx, dy) = match event.delta {
+                        ScrollDelta::Pixels(p) => {
+                            (-f64::from(f32::from(p.x)), -f64::from(f32::from(p.y)))
+                        }
+                        ScrollDelta::Lines(l) => (-f64::from(l.x) * 24.0, -f64::from(l.y) * 24.0),
+                    };
+                    bridge.pointer_axis(&key_scroll, dx, dy);
+                }
+            })
+            .on_key_down(move |event: &KeyDownEvent, _, cx| {
+                cx.stop_propagation();
+                if let Some(bridge) = crate::webpage_wayland::WaylandBridge::shared() {
+                    bridge.keyboard_key(&key_kd, &event.keystroke, true);
+                }
+            })
+            .on_key_up(move |event: &KeyUpEvent, _, cx| {
+                cx.stop_propagation();
+                if let Some(bridge) = crate::webpage_wayland::WaylandBridge::shared() {
+                    bridge.keyboard_key(&key_ku, &event.keystroke, false);
+                }
+            })
+            .child(place)
+            .into_any_element()
+    }
 }
 
 /// `WebPage`: embedded native web browser view synchronized to its GPUI layout box.
@@ -199,16 +453,30 @@ pub fn web_page(c: &Ctx, id: &'static str, props: WebPageProps, action: Option<A
         actions: Actions::default(),
     });
     let on_close = action.map(|act| (act, c.clone()));
-    let place = canvas(
-        move |bounds, window, _| {
-            sync_native(&key, &window_id, bounds, window, &props, on_close.clone());
-        },
-        |_, _, _, _| {},
-    )
-    .size_full();
-    c.grow()
-        .apply(div().relative().size_full().child(place))
-        .into_any_element()
+    #[cfg(target_os = "linux")]
+    {
+        c.grow()
+            .apply(div().relative().size_full().child(WaylandWebPageElement {
+                key,
+                window_id,
+                props,
+                on_close,
+            }))
+            .into_any_element()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let place = canvas(
+            move |bounds, window, _| {
+                sync_native(&key, &window_id, bounds, window, &props, on_close.clone());
+            },
+            |_, _, _, _| {},
+        )
+        .size_full();
+        c.grow()
+            .apply(div().relative().size_full().child(place))
+            .into_any_element()
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -400,6 +668,7 @@ mod platform {
         #[allow(clippy::too_many_arguments)]
         pub(super) fn create(
             key: &str,
+            _window_id: &str,
             window: &Window,
             x: f32,
             y: f32,
@@ -1054,6 +1323,7 @@ mod platform {
         #[allow(clippy::too_many_arguments)]
         pub(super) fn create(
             key: &str,
+            _window_id: &str,
             window: &Window,
             x: f32,
             y: f32,
@@ -1247,6 +1517,7 @@ mod platform {
         Create {
             key: String,
             parent_xid: Option<c_ulong>,
+            wayland_embedded: bool,
             rect: (i32, i32, i32, i32),
             props: WebPageProps,
         },
@@ -1286,7 +1557,9 @@ mod platform {
     struct Api {
         gtk_init: unsafe extern "C" fn(*mut c_int, *mut *mut *mut c_char) -> c_int,
         gtk_main: unsafe extern "C" fn(),
+        gdk_set_allowed_backends: Option<unsafe extern "C" fn(*const c_char)>,
         gtk_window_new: unsafe extern "C" fn(c_int) -> *mut c_void,
+        gtk_window_set_title: Option<unsafe extern "C" fn(*mut c_void, *const c_char)>,
         gtk_window_set_decorated: unsafe extern "C" fn(*mut c_void, c_int),
         gtk_window_set_default_size: unsafe extern "C" fn(*mut c_void, c_int, c_int),
         gtk_window_resize: unsafe extern "C" fn(*mut c_void, c_int, c_int),
@@ -1328,6 +1601,7 @@ mod platform {
             *const *const c_char,
         ) -> *mut c_void,
         webkit_user_content_manager_add_script: unsafe extern "C" fn(*mut c_void, *mut c_void),
+        webkit_user_content_manager_remove_all_scripts: Option<unsafe extern "C" fn(*mut c_void)>,
         webkit_web_view_new_with_context: unsafe extern "C" fn(*mut c_void) -> *mut c_void,
         webkit_web_view_get_user_content_manager:
             Option<unsafe extern "C" fn(*mut c_void) -> *mut c_void>,
@@ -1335,6 +1609,8 @@ mod platform {
         webkit_web_view_stop_loading: unsafe extern "C" fn(*mut c_void),
         webkit_web_view_get_settings: unsafe extern "C" fn(*mut c_void) -> *mut c_void,
         webkit_settings_set_user_agent: unsafe extern "C" fn(*mut c_void, *const c_char),
+        webkit_settings_set_hardware_acceleration_policy:
+            Option<unsafe extern "C" fn(*mut c_void, c_int)>,
         webkit_navigation_policy_decision_get_navigation_action:
             Option<unsafe extern "C" fn(*mut c_void) -> *mut c_void>,
         webkit_navigation_action_get_request:
@@ -1426,6 +1702,7 @@ mod platform {
                     Cmd::Create {
                         key,
                         parent_xid,
+                        wayland_embedded,
                         rect,
                         props,
                     } => {
@@ -1486,11 +1763,19 @@ mod platform {
                                 (api.webkit_user_content_manager_add_script)(ucm, script);
                             }
                         }
-                        if !props.user_agent.is_empty()
-                            && let Ok(ua) = CString::new(props.user_agent.as_str())
-                        {
-                            let settings = (api.webkit_web_view_get_settings)(view);
-                            if !settings.is_null() {
+                        let settings = (api.webkit_web_view_get_settings)(view);
+                        if !settings.is_null() {
+                            if wayland_embedded
+                                && let Some(set_hw) =
+                                    api.webkit_settings_set_hardware_acceleration_policy
+                            {
+                                // WEBKIT_HARDWARE_ACCELERATION_POLICY_NEVER == 2:
+                                // forces software wl_shm rendering into the private Wayland bridge.
+                                set_hw(settings, 2);
+                            }
+                            if !props.user_agent.is_empty()
+                                && let Ok(ua) = CString::new(props.user_agent.as_str())
+                            {
                                 (api.webkit_settings_set_user_agent)(settings, ua.as_ptr());
                             }
                         }
@@ -1504,6 +1789,12 @@ mod platform {
                             0,
                         );
                         let win = (api.gtk_window_new)(0);
+                        if wayland_embedded
+                            && let Some(set_title) = api.gtk_window_set_title
+                            && let Ok(title) = CString::new(key.as_str())
+                        {
+                            set_title(win, title.as_ptr());
+                        }
                         (api.gtk_window_set_decorated)(win, 0);
                         (api.gtk_window_set_default_size)(win, rect.2, rect.3);
                         (api.gtk_container_add)(win, view);
@@ -1571,6 +1862,32 @@ mod platform {
                     Cmd::Navigate { key, props } => {
                         LIVE.with(|live| {
                             if let Some(p) = live.borrow().get(&key) {
+                                if let Some(get_ucm) = api.webkit_web_view_get_user_content_manager
+                                {
+                                    let ucm = get_ucm(p.view);
+                                    if !ucm.is_null() {
+                                        if let Some(clear) =
+                                            api.webkit_user_content_manager_remove_all_scripts
+                                        {
+                                            clear(ucm);
+                                        }
+                                        if !props.close_on.is_empty()
+                                            && let Ok(js) =
+                                                CString::new(close_script(&props.close_on))
+                                        {
+                                            let script = (api.webkit_user_script_new)(
+                                                js.as_ptr(),
+                                                1,
+                                                0,
+                                                std::ptr::null(),
+                                                std::ptr::null(),
+                                            );
+                                            (api.webkit_user_content_manager_add_script)(
+                                                ucm, script,
+                                            );
+                                        }
+                                    }
+                                }
                                 if !props.user_agent.is_empty()
                                     && let Ok(ua) = CString::new(props.user_agent.as_str())
                                 {
@@ -1625,7 +1942,7 @@ mod platform {
         0
     }
 
-    fn runtime() -> Option<&'static GtkRuntime> {
+    fn runtime(wayland_display: Option<String>) -> Option<&'static GtkRuntime> {
         RUNTIME
             .get_or_init(|| unsafe {
                 let flags = libc::RTLD_LAZY | libc::RTLD_LOCAL;
@@ -1646,7 +1963,13 @@ mod platform {
                 let api = Api {
                     gtk_init: sym(gtk, c"gtk_init_check")?,
                     gtk_main: sym(gtk, c"gtk_main")?,
+                    gdk_set_allowed_backends: if gdk.is_null() {
+                        None
+                    } else {
+                        sym(gdk, c"gdk_set_allowed_backends")
+                    },
                     gtk_window_new: sym(gtk, c"gtk_window_new")?,
+                    gtk_window_set_title: sym(gtk, c"gtk_window_set_title"),
                     gtk_window_set_decorated: sym(gtk, c"gtk_window_set_decorated")?,
                     gtk_window_set_default_size: sym(gtk, c"gtk_window_set_default_size")?,
                     gtk_window_resize: sym(gtk, c"gtk_window_resize")?,
@@ -1683,6 +2006,10 @@ mod platform {
                         wk,
                         c"webkit_user_content_manager_add_script",
                     )?,
+                    webkit_user_content_manager_remove_all_scripts: sym(
+                        wk,
+                        c"webkit_user_content_manager_remove_all_scripts",
+                    ),
                     webkit_web_view_new_with_context: sym(wk, c"webkit_web_view_new_with_context")?,
                     webkit_web_view_get_user_content_manager: sym(
                         wk,
@@ -1692,6 +2019,10 @@ mod platform {
                     webkit_web_view_stop_loading: sym(wk, c"webkit_web_view_stop_loading")?,
                     webkit_web_view_get_settings: sym(wk, c"webkit_web_view_get_settings")?,
                     webkit_settings_set_user_agent: sym(wk, c"webkit_settings_set_user_agent")?,
+                    webkit_settings_set_hardware_acceleration_policy: sym(
+                        wk,
+                        c"webkit_settings_set_hardware_acceleration_policy",
+                    ),
                     webkit_navigation_policy_decision_get_navigation_action: sym(
                         wk,
                         c"webkit_navigation_policy_decision_get_navigation_action",
@@ -1728,6 +2059,23 @@ mod platform {
                 let _ = QUEUE.set(Mutex::new(rx));
                 std::thread::spawn(move || {
                     let Some(api) = API.get() else { return };
+                    if let Some(display_arg) = wayland_display {
+                        if let Some(set_backends) = api.gdk_set_allowed_backends {
+                            set_backends(c"wayland".as_ptr());
+                        }
+                        if let (Ok(arg0), Ok(arg1)) = (
+                            CString::new("bern-web"),
+                            CString::new(format!("--display={display_arg}")),
+                        ) {
+                            let mut ptrs = [arg0.into_raw(), arg1.into_raw(), std::ptr::null_mut()];
+                            let mut argc: c_int = 2;
+                            let mut argv: *mut *mut c_char = ptrs.as_mut_ptr();
+                            if (api.gtk_init)(&mut argc, &mut argv) != 0 {
+                                (api.gtk_main)();
+                            }
+                            return;
+                        }
+                    }
                     let mut argc = 0;
                     let mut argv: *mut *mut c_char = std::ptr::null_mut();
                     if (api.gtk_init)(&mut argc, &mut argv) != 0 {
@@ -1740,7 +2088,7 @@ mod platform {
     }
 
     fn send(cmd: Cmd) {
-        if let Some(rt) = runtime() {
+        if let Some(rt) = RUNTIME.get().and_then(|r| r.as_ref()) {
             let _ = rt.tx.send(cmd);
             unsafe {
                 (rt.wake)(drain_commands, std::ptr::null_mut());
@@ -1751,12 +2099,15 @@ mod platform {
     pub(super) struct NativeWebView {
         key: String,
         last_rect: (i32, i32, i32, i32),
+        #[cfg(target_os = "linux")]
+        wayland_frame: Option<std::sync::Arc<Mutex<Option<std::sync::Arc<gpui::RenderImage>>>>>,
     }
 
     impl NativeWebView {
         #[allow(clippy::too_many_arguments)]
         pub(super) fn create(
             key: &str,
+            window_id: &str,
             window: &Window,
             x: f32,
             y: f32,
@@ -1765,31 +2116,74 @@ mod platform {
             scale: f32,
             props: &WebPageProps,
         ) -> Option<Self> {
-            runtime()?;
-            let parent_xid =
-                HasWindowHandle::window_handle(window)
-                    .ok()
-                    .and_then(|h| match h.as_raw() {
-                        RawWindowHandle::Xcb(x) => Some(x.window.get() as c_ulong),
-                        RawWindowHandle::Xlib(x) => Some(x.window as c_ulong),
-                        _ => None,
-                    });
-            let rect = (
-                (x * scale).round() as i32,
-                (y * scale).round() as i32,
-                (w * scale).round().max(1.0) as i32,
-                (h * scale).round().max(1.0) as i32,
-            );
+            let raw_handle = HasWindowHandle::window_handle(window)
+                .ok()
+                .map(|h| h.as_raw());
+            let parent_xid = match raw_handle {
+                Some(RawWindowHandle::Xcb(x)) => Some(x.window.get() as c_ulong),
+                Some(RawWindowHandle::Xlib(x)) => Some(x.window as c_ulong),
+                _ => None,
+            };
+
+            #[cfg(target_os = "linux")]
+            let wayland_embedded = matches!(raw_handle, Some(RawWindowHandle::Wayland(_)));
+            #[cfg(not(target_os = "linux"))]
+            let wayland_embedded = false;
+
+            #[cfg(target_os = "linux")]
+            let (wayland_display, wayland_frame, rect) = if wayland_embedded {
+                let bridge = crate::webpage_wayland::WaylandBridge::shared()?;
+                let lw = w.round().max(1.0) as i32;
+                let lh = h.round().max(1.0) as i32;
+                let frame = bridge.register_page(key, window_id, lw, lh);
+                (
+                    Some(bridge.display_arg().to_string()),
+                    Some(frame),
+                    (0, 0, lw, lh),
+                )
+            } else {
+                let rect = (
+                    (x * scale).round() as i32,
+                    (y * scale).round() as i32,
+                    (w * scale).round().max(1.0) as i32,
+                    (h * scale).round().max(1.0) as i32,
+                );
+                (None, None, rect)
+            };
+
+            #[cfg(not(target_os = "linux"))]
+            let (wayland_display, rect) = {
+                let _ = window_id;
+                let rect = (
+                    (x * scale).round() as i32,
+                    (y * scale).round() as i32,
+                    (w * scale).round().max(1.0) as i32,
+                    (h * scale).round().max(1.0) as i32,
+                );
+                (None::<String>, rect)
+            };
+
+            runtime(wayland_display)?;
             send(Cmd::Create {
                 key: key.to_string(),
                 parent_xid,
+                wayland_embedded,
                 rect,
                 props: props.clone(),
             });
             Some(Self {
                 key: key.to_string(),
                 last_rect: rect,
+                #[cfg(target_os = "linux")]
+                wayland_frame,
             })
+        }
+
+        #[cfg(target_os = "linux")]
+        pub(super) fn wayland_frame(&self) -> Option<std::sync::Arc<gpui::RenderImage>> {
+            self.wayland_frame
+                .as_ref()
+                .and_then(|slot| slot.lock().ok().and_then(|guard| guard.clone()))
         }
 
         pub(super) fn navigate(&mut self, props: &WebPageProps) {
@@ -1808,14 +2202,28 @@ mod platform {
             h: f32,
             scale: f32,
         ) {
-            let rect = (
-                (x * scale).round() as i32,
-                (y * scale).round() as i32,
-                (w * scale).round().max(1.0) as i32,
-                (h * scale).round().max(1.0) as i32,
-            );
+            #[cfg(target_os = "linux")]
+            let is_wayland = self.wayland_frame.is_some();
+            #[cfg(not(target_os = "linux"))]
+            let is_wayland = false;
+
+            let rect = if is_wayland {
+                (0, 0, w.round().max(1.0) as i32, h.round().max(1.0) as i32)
+            } else {
+                (
+                    (x * scale).round() as i32,
+                    (y * scale).round() as i32,
+                    (w * scale).round().max(1.0) as i32,
+                    (h * scale).round().max(1.0) as i32,
+                )
+            };
             if rect != self.last_rect {
                 self.last_rect = rect;
+                #[cfg(target_os = "linux")]
+                if is_wayland && let Some(bridge) = crate::webpage_wayland::WaylandBridge::shared()
+                {
+                    bridge.resize(&self.key, rect.2, rect.3);
+                }
                 send(Cmd::Bounds {
                     key: self.key.clone(),
                     rect,
@@ -1824,6 +2232,12 @@ mod platform {
         }
 
         pub(super) fn destroy(&mut self) {
+            #[cfg(target_os = "linux")]
+            if self.wayland_frame.is_some()
+                && let Some(bridge) = crate::webpage_wayland::WaylandBridge::shared()
+            {
+                bridge.unregister_page(&self.key);
+            }
             send(Cmd::Destroy {
                 key: self.key.clone(),
             });

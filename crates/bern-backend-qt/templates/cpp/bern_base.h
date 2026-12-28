@@ -107,6 +107,13 @@ void bern_platform_install(void* context, int32_t (*request)(void*, uint8_t cons
 void bern_platform_install_with_reply(void* context, int32_t (*request)(void*, uint8_t const*, size_t, uint8_t const*, size_t, uint8_t const*, size_t, void*, BernPlatformReply));
 uint8_t bern_overlay_rect(uint8_t const* id, size_t len, double* x, double* y, double* w, double* h);
 intptr_t bern_overlay_window(uint8_t const* id, size_t len);
+using BernOverlayShowFn = void (*)(uint8_t const* id, size_t id_len, uint8_t const* json, size_t json_len, void* ctx);
+using BernOverlayHideFn = void (*)(uint8_t const* id, size_t id_len, void* ctx);
+void bern_overlay_install_host(BernOverlayShowFn on_show, BernOverlayHideFn on_hide, void* ctx);
+void bern_overlay_press(uint8_t const* id, size_t id_len, uint8_t const* button, size_t button_len);
+uint8_t bern_overlay_saved_place(uint8_t const* id, size_t id_len, double* x, double* y);
+void bern_overlay_save_place(uint8_t const* id, size_t id_len, double x, double y);
+void bern_overlay_set_rect(uint8_t const* id, size_t id_len, uint8_t has_rect, double x, double y, double w, double h);
 
 /// The system opened the application with the file at `url` (UTF-8), of a
 /// kind `[[app.opens]]` declares.
