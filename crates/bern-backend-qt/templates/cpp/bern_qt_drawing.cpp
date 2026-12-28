@@ -23,6 +23,13 @@
 #include <QVideoSink>
 #endif
 
+#ifdef BERN_WITH_WEBENGINE
+#include <QNetworkCookie>
+#include <QQuickWebEngineProfile>
+#include <QTimer>
+#include <QWebEngineCookieStore>
+#endif
+
 #include <algorithm>
 #include <cmath>
 #include <list>
@@ -1389,6 +1396,54 @@ void Video(Parent const& p, Ctx const& c, VideoProps props) {
     }
 }
 
+#ifdef BERN_WITH_WEBENGINE
+namespace {
+
+std::vector<QNetworkCookie> ParseWebPageCookies(QString const& cookiesFile, QString const& cookieDomain) {
+    std::vector<QNetworkCookie> out;
+    if (cookiesFile.isEmpty() || cookieDomain.isEmpty()) return out;
+    QFile file(cookiesFile);
+    if (!file.open(QIODevice::ReadOnly)) return out;
+    QString text = QString::fromUtf8(file.readAll());
+    for (QString const& rawPart : text.split(QLatin1Char(';'))) {
+        QString part = rawPart.trimmed();
+        qsizetype eq = part.indexOf(QLatin1Char('='));
+        if (eq <= 0) continue;
+        QString name = part.left(eq).trimmed();
+        if (name.isEmpty()) continue;
+        QString lower = name.toLower();
+        if (lower == QLatin1String("path") || lower == QLatin1String("domain") ||
+            lower == QLatin1String("expires") || lower == QLatin1String("max-age") ||
+            lower == QLatin1String("secure") || lower == QLatin1String("httponly") ||
+            lower == QLatin1String("samesite")) {
+            continue;
+        }
+        QString value = part.mid(eq + 1).trimmed();
+        QNetworkCookie cookie(name.toUtf8(), value.toUtf8());
+        cookie.setDomain(cookieDomain);
+        cookie.setPath(QStringLiteral("/"));
+        cookie.setSecure(true);
+        out.push_back(std::move(cookie));
+    }
+    return out;
+}
+
+struct WebPageState {
+    QPointer<QQuickItem> web;
+    QPointer<QQuickWebEngineProfile> profile;
+    QString lastUrl;
+    QString lastCookiesFile;
+    QString lastCookieDomain;
+    QString lastUserAgent;
+    QString lastCloseOn;
+    bool loadedOnce = false;
+    uint64_t loadGen = 0;
+    QMetaObject::Connection cookieConn;
+};
+
+}  // namespace
+#endif
+
 void WebPage(Parent const& p, Ctx const& c, WebPageProps props) {
 #ifdef BERN_WITH_WEBENGINE
     QQuickItem* web = CreateQmlItem("qrc:/Bern/BernWebPage.qml", nullptr);
@@ -1396,25 +1451,124 @@ void WebPage(Parent const& p, Ctx const& c, WebPageProps props) {
         web->setProperty("bernFillW", true);
         web->setProperty("bernFillH", true);
         web->setProperty("bernWebPage", true);
-        QPointer<QQuickItem> weakWeb(web);
-        Reactive::Run([weakWeb, c, url = props.url] {
-            if (!weakWeb) return;
-            bool shown = c.Shown();
-            weakWeb->setVisible(shown);
-            if (!shown || !url) return;
-            QString target = url(c);
-            if (!target.isEmpty()) {
-                QMetaObject::invokeMethod(weakWeb, "loadUrl", Q_ARG(QVariant, QVariant(target)));
-            }
-        });
-        if (props.closeOn && props.action && web->metaObject()->indexOfSignal("urlUpdated(QString)") >= 0) {
-            ConnectQml(web, SIGNAL(urlUpdated(QString)), web, [c, props](QString const& currentUrl) {
-                QString needle = props.closeOn(c);
-                if (!needle.isEmpty() && currentUrl.contains(needle)) {
-                    props.action(c);
-                }
+
+        auto* profile = new QQuickWebEngineProfile(web);
+        profile->setOffTheRecord(true);
+        web->setProperty("profile", QVariant::fromValue(profile));
+
+        auto st = std::make_shared<WebPageState>();
+        st->web = web;
+        st->profile = profile;
+
+        if (props.action && web->metaObject()->indexOfSignal("closeRequested()") >= 0) {
+            ConnectQml(web, SIGNAL(closeRequested()), web, [c, action = props.action] {
+                action(c);
             });
         }
+
+        Reactive::Run([st, c, props] {
+            if (!st->web) return;
+            if (props.label) {
+                SetQmlProp(st->web, "Accessible.name", props.label(c));
+            }
+            bool shown = c.Shown();
+            st->web->setVisible(shown);
+            if (!shown) return;
+
+            QString targetUrl = props.url ? props.url(c) : QString();
+            QString cookiesFile = props.cookiesFile ? props.cookiesFile(c) : QString();
+            QString cookieDomain = props.cookieDomain ? props.cookieDomain(c) : QString();
+            QString userAgent = props.userAgent ? props.userAgent(c) : QString();
+            QString closeOn = props.closeOn ? props.closeOn(c) : QString();
+
+            if (st->loadedOnce &&
+                targetUrl == st->lastUrl &&
+                cookiesFile == st->lastCookiesFile &&
+                cookieDomain == st->lastCookieDomain &&
+                userAgent == st->lastUserAgent &&
+                closeOn == st->lastCloseOn) {
+                return;
+            }
+
+            if (st->profile && (!st->loadedOnce || userAgent != st->lastUserAgent)) {
+                st->profile->setHttpUserAgent(userAgent);
+            }
+            if (!st->loadedOnce || closeOn != st->lastCloseOn) {
+                QMetaObject::invokeMethod(st->web, "applyCloseSelector",
+                    Q_ARG(QVariant, QVariant(closeOn)));
+            }
+
+            st->lastUrl = targetUrl;
+            st->lastCookiesFile = cookiesFile;
+            st->lastCookieDomain = cookieDomain;
+            st->lastUserAgent = userAgent;
+            st->lastCloseOn = closeOn;
+            st->loadedOnce = true;
+
+            uint64_t gen = ++st->loadGen;
+            if (st->cookieConn) {
+                QObject::disconnect(st->cookieConn);
+                st->cookieConn = {};
+            }
+            if (targetUrl.isEmpty()) return;
+
+            auto loadNow = [st, gen, targetUrl]() {
+                if (!st->web || st->loadGen != gen) return;
+                if (st->cookieConn) {
+                    QObject::disconnect(st->cookieConn);
+                    st->cookieConn = {};
+                }
+                QMetaObject::invokeMethod(st->web, "loadUrl",
+                    Q_ARG(QVariant, QVariant(targetUrl)));
+            };
+
+            auto cookies = ParseWebPageCookies(cookiesFile, cookieDomain);
+            QWebEngineCookieStore* store = st->profile ? st->profile->cookieStore() : nullptr;
+            if (store) {
+                store->deleteAllCookies();
+                if (!cookies.empty()) {
+                    auto remaining = std::make_shared<size_t>(cookies.size());
+                    auto fired = std::make_shared<bool>(false);
+                    st->cookieConn = QObject::connect(store, &QWebEngineCookieStore::cookieAdded, st->web,
+                        [st, gen, remaining, fired, loadNow](QNetworkCookie const&) {
+                            if (!st->web || st->loadGen != gen || *fired) return;
+                            if (*remaining > 0) --(*remaining);
+                            if (*remaining == 0) {
+                                *fired = true;
+                                loadNow();
+                            }
+                        });
+                    for (auto const& ck : cookies) {
+                        store->setCookie(ck);
+                    }
+                    // Safety fallback so loadUrl still proceeds if Chromium deduplicates or skips a cookie.
+                    QTimer::singleShot(300, st->web, [st, gen, fired, loadNow] {
+                        if (!st->web || st->loadGen != gen || *fired) return;
+                        *fired = true;
+                        loadNow();
+                    });
+                    return;
+                }
+            }
+            loadNow();
+        });
+
+        Reactive::OnCleanup([st] {
+            ++st->loadGen;
+            if (st->cookieConn) {
+                QObject::disconnect(st->cookieConn);
+                st->cookieConn = {};
+            }
+            if (st->web) {
+                QMetaObject::invokeMethod(st->web, "stopLoading");
+            }
+            if (st->profile) {
+                if (auto* store = st->profile->cookieStore()) {
+                    store->deleteAllCookies();
+                }
+            }
+        });
+
         p.Add(web);
         return;
     }

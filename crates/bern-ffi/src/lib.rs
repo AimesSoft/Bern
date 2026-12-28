@@ -1844,6 +1844,322 @@ pub unsafe extern "C" fn bern_overlay_window(id: *const u8, len: usize) -> isize
     bern_command::overlay::native_handle(id).unwrap_or(0)
 }
 
+/// Callback invoked when a C/C++ overlay host should display or update an
+/// overlay. `json` is UTF-8 JSON describing the overlay state and text style.
+pub type OverlayShowFn = unsafe extern "C" fn(
+    id: *const u8,
+    id_len: usize,
+    json: *const u8,
+    json_len: usize,
+    ctx: *mut c_void,
+);
+
+/// Callback invoked when a C/C++ overlay host should hide an overlay.
+pub type OverlayHideFn = unsafe extern "C" fn(id: *const u8, id_len: usize, ctx: *mut c_void);
+
+struct FfiOverlayHost {
+    on_show: OverlayShowFn,
+    on_hide: OverlayHideFn,
+    ctx: usize,
+}
+
+// SAFETY: The installed C/C++ host guarantees its callbacks and `ctx` pointer
+// are thread-safe (typically marshaling onto the UI thread).
+unsafe impl Send for FfiOverlayHost {}
+unsafe impl Sync for FfiOverlayHost {}
+
+fn push_json_str(out: &mut String, s: &str) {
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                use std::fmt::Write as _;
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+fn push_json_f64(out: &mut String, v: f64) {
+    use std::fmt::Write as _;
+    if v.is_finite() {
+        let _ = write!(out, "{v}");
+    } else {
+        out.push('0');
+    }
+}
+
+fn serialize_overlay_json(
+    kind: &str,
+    overlay: &bern_command::overlay::Overlay,
+    style: &bern_command::overlay::TextStyle,
+) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(512);
+    out.push_str("{\"kind\":");
+    push_json_str(&mut out, kind);
+    out.push_str(",\"place\":");
+    let place = match overlay.place {
+        bern_command::overlay::Place::Free => "free",
+        bern_command::overlay::Place::Taskbar => "taskbar",
+    };
+    push_json_str(&mut out, place);
+    let _ = write!(out, ",\"locked\":{}", overlay.locked);
+    out.push_str(",\"style\":{\"effect\":");
+    let effect = match style.effect {
+        bern_command::overlay::TextEffect::None => "none",
+        bern_command::overlay::TextEffect::Shadow => "shadow",
+        bern_command::overlay::TextEffect::Outline => "outline",
+    };
+    push_json_str(&mut out, effect);
+    out.push_str(",\"opacity\":");
+    push_json_f64(&mut out, style.opacity);
+    out.push_str(",\"font_family\":");
+    push_json_str(&mut out, style.font_family.as_deref().unwrap_or(""));
+    out.push_str("},\"buttons\":[");
+    for (i, b) in overlay.buttons.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str("{\"id\":");
+        push_json_str(&mut out, &b.id);
+        out.push_str(",\"symbol\":");
+        push_json_str(&mut out, &b.symbol);
+        let _ = write!(out, ",\"while_locked\":{}}}", b.while_locked);
+    }
+    out.push_str("],\"lines\":[");
+    for (i, line) in overlay.lines.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str("{\"text\":");
+        push_json_str(&mut out, &line.text);
+        out.push_str(",\"ruby\":");
+        push_json_str(&mut out, &line.ruby);
+        out.push_str(",\"size\":");
+        push_json_f64(&mut out, line.size);
+        let _ = write!(
+            out,
+            ",\"bold\":{},\"color\":[{},{},{},{}]",
+            line.bold, line.color[0], line.color[1], line.color[2], line.color[3]
+        );
+        out.push_str(",\"lit\":");
+        match line.lit {
+            Some(v) if v.is_finite() => push_json_f64(&mut out, v),
+            _ => out.push_str("null"),
+        }
+        out.push_str(",\"route\":");
+        match &line.route {
+            Some(route) => {
+                out.push_str("{\"points\":[");
+                for (j, (s, p)) in route.points.iter().enumerate() {
+                    if j > 0 {
+                        out.push(',');
+                    }
+                    out.push('[');
+                    push_json_f64(&mut out, *s);
+                    out.push(',');
+                    push_json_f64(&mut out, *p);
+                    out.push(']');
+                }
+                out.push_str("],\"clock\":");
+                push_json_f64(&mut out, route.clock);
+                out.push_str(",\"since\":");
+                push_json_f64(&mut out, route.since);
+                out.push('}');
+            }
+            None => out.push_str("null"),
+        }
+        out.push('}');
+    }
+    out.push_str("]}");
+    out
+}
+
+impl bern_command::overlay::Host for FfiOverlayHost {
+    fn show(&self, id: &str, overlay: &bern_command::overlay::Overlay) {
+        self.show_styled(id, overlay, bern_command::overlay::TextStyle::default());
+    }
+
+    fn show_styled(
+        &self,
+        id: &str,
+        overlay: &bern_command::overlay::Overlay,
+        style: bern_command::overlay::TextStyle,
+    ) {
+        let json = serialize_overlay_json("show", overlay, &style);
+        // SAFETY: `id` and `json` are valid for the duration of the callback.
+        unsafe {
+            (self.on_show)(
+                id.as_ptr(),
+                id.len(),
+                json.as_ptr(),
+                json.len(),
+                self.ctx as *mut c_void,
+            );
+        }
+    }
+
+    fn lit(&self, id: &str, overlay: &bern_command::overlay::Overlay) {
+        let json =
+            serialize_overlay_json("lit", overlay, &bern_command::overlay::TextStyle::default());
+        // SAFETY: `id` and `json` are valid for the duration of the callback.
+        unsafe {
+            (self.on_show)(
+                id.as_ptr(),
+                id.len(),
+                json.as_ptr(),
+                json.len(),
+                self.ctx as *mut c_void,
+            );
+        }
+    }
+
+    fn color(
+        &self,
+        id: &str,
+        overlay: &bern_command::overlay::Overlay,
+        style: bern_command::overlay::TextStyle,
+    ) {
+        let json = serialize_overlay_json("color", overlay, &style);
+        // SAFETY: `id` and `json` are valid for the duration of the callback.
+        unsafe {
+            (self.on_show)(
+                id.as_ptr(),
+                id.len(),
+                json.as_ptr(),
+                json.len(),
+                self.ctx as *mut c_void,
+            );
+        }
+    }
+
+    fn hide(&self, id: &str) {
+        // SAFETY: `id` is valid for the duration of the callback.
+        unsafe {
+            (self.on_hide)(id.as_ptr(), id.len(), self.ctx as *mut c_void);
+        }
+    }
+}
+
+/// Install a native C/C++ overlay host so `bern::overlay::supported()` returns
+/// `true` and overlay requests are dispatched through `on_show` / `on_hide`.
+///
+/// # Safety
+/// `on_show` and `on_hide` must remain valid function pointers for the lifetime
+/// of the process and be safe to call from any thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bern_overlay_install_host(
+    on_show: OverlayShowFn,
+    on_hide: OverlayHideFn,
+    ctx: *mut c_void,
+) {
+    bern_command::overlay::install(FfiOverlayHost {
+        on_show,
+        on_hide,
+        ctx: ctx as usize,
+    });
+}
+
+/// Notify the engine that button `button` on overlay `id` was pressed.
+///
+/// # Safety
+/// `id` and `button` must point to `id_len` and `button_len` readable UTF-8 bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bern_overlay_press(
+    id: *const u8,
+    id_len: usize,
+    button: *const u8,
+    button_len: usize,
+) {
+    // SAFETY: the caller keeps both buffers readable for this call.
+    let (Some(id), Some(button)) = (unsafe { url_text(id, id_len) }, unsafe {
+        url_text(button, button_len)
+    }) else {
+        return;
+    };
+    bern_command::overlay::press(id, button);
+}
+
+/// Read the saved bottom-center position of overlay `id`, returning `1` when
+/// found and `0` otherwise.
+///
+/// # Safety
+/// `id` must point to `id_len` readable UTF-8 bytes; non-null `x`/`y` must be
+/// writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bern_overlay_saved_place(
+    id: *const u8,
+    id_len: usize,
+    x: *mut f64,
+    y: *mut f64,
+) -> u8 {
+    // SAFETY: the caller keeps `id` readable for this call.
+    let Some(id) = (unsafe { url_text(id, id_len) }) else {
+        return 0;
+    };
+    let Some((px, py)) = bern_command::overlay::saved_place(id) else {
+        return 0;
+    };
+    // SAFETY: the caller guarantees non-null pointers are valid for writing.
+    unsafe {
+        if !x.is_null() {
+            *x = px;
+        }
+        if !y.is_null() {
+            *y = py;
+        }
+    }
+    1
+}
+
+/// Persist the bottom-center screen position of overlay `id`.
+///
+/// # Safety
+/// `id` must point to `id_len` readable UTF-8 bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bern_overlay_save_place(id: *const u8, id_len: usize, x: f64, y: f64) {
+    // SAFETY: the caller keeps `id` readable for this call.
+    let Some(id) = (unsafe { url_text(id, id_len) }) else {
+        return;
+    };
+    bern_command::overlay::save_place(id, x, y);
+}
+
+/// Update (when `has_rect != 0`) or clear (when `has_rect == 0`) the active
+/// screen rectangle of an unlocked free overlay, syncing any attached windows.
+///
+/// # Safety
+/// `id` must point to `id_len` readable UTF-8 bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bern_overlay_set_rect(
+    id: *const u8,
+    id_len: usize,
+    has_rect: u8,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+) {
+    // SAFETY: the caller keeps `id` readable for this call.
+    let Some(id) = (unsafe { url_text(id, id_len) }) else {
+        return;
+    };
+    let rect = if has_rect != 0 && w > 0.0 && h > 0.0 {
+        Some((x, y, w, h))
+    } else {
+        None
+    };
+    bern_command::overlay::update_rect(id, rect);
+}
+
 /// The system opened the application with the file at `url` (UTF-8), of a
 /// kind `[[app.opens]]` declares: the engine takes it with
 /// `bern::files::take_opened`. Hosts may call it before `bern_app_start`.

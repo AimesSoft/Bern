@@ -21,6 +21,8 @@ mod chrome;
 mod content;
 mod controls;
 mod ctx;
+#[cfg(target_os = "linux")]
+mod desktop_overlay;
 mod dynamic_color;
 mod extra;
 mod files;
@@ -70,6 +72,8 @@ mod trace;
 mod units;
 pub mod value;
 mod webpage;
+#[cfg(target_os = "linux")]
+mod webpage_wayland;
 mod windows;
 pub use gestures::{SwipeProps, swipe};
 pub use webpage::{WebPageProps, web_page};

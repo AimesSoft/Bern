@@ -3248,6 +3248,17 @@ impl Window {
         self.platform_window.set_exclusive_edge(edge);
     }
 
+    /// Set margins `(top, right, bottom, left)` for a Wayland layer-shell surface.
+    pub fn set_layer_margin(&self, margin: (Pixels, Pixels, Pixels, Pixels)) {
+        self.platform_window.set_layer_margin(margin);
+    }
+
+    /// Set the anchor edges for a Wayland layer-shell surface.
+    #[cfg(all(target_os = "linux", feature = "wayland"))]
+    pub fn set_layer_anchor(&self, anchor: crate::layer_shell::Anchor) {
+        self.platform_window.set_layer_anchor(anchor);
+    }
+
     /// Start an interactive window resize operation if this window is resizable.
     pub fn start_window_resize(&self, edge: ResizeEdge) {
         if self.is_resizable {

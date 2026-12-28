@@ -129,7 +129,8 @@ target/bern/gpui_macos/bin/tasks window screenshot --output gpui.png
   - **菜单栏**：`platform = "macos"` 时原生呈现 macOS `MenuBar`。
   - **系统托盘（`StatusItem`）**：三端均提供原生托盘图标与动态菜单（macOS `NSStatusBar`、Windows `Shell_NotifyIconW`、Linux D-Bus `StatusNotifierItem` + `com.canonical.dbusmenu`），支持关窗常驻与 `--at-login` 静默启动。
   - **开机自启（`Switch(login_item: true)`）**：macOS `SMAppService`（非 bundle 场景回退 LaunchAgent）、Windows `HKCU\...\Run` 注册表与 Linux XDG Autostart `.desktop`。
-- **原生内嵌 `WebPage`**：三端使用系统原生 WebView（macOS `WKWebView`、Windows `WebView2`、Linux `WebKitGTK`），支持 `cookies_file`、`cookie_domain`、`user_agent` 与 `close_on`，并在 macOS 上支持 WebKit 原生 `content_mode`（Windows 与 Linux 与 WinUI 3 / GTK 一致，保留引擎默认模式并在构建时提示警告）。
+  - **桌面悬浮窗（`bern::overlay`）**：在 Linux 上，GPUI 自动注册原生悬浮窗宿主（`bern::overlay::supported()` 返回 `true`），在支持 `wlr-layer-shell` 的 Wayland 合成器上使用 `Layer::Overlay`（不支持时自动回退为透明浮动窗），在 X11 上启用 `_NET_WM_STATE_ABOVE` 与 `ShapeInput` 精准点击穿透，完整支持 `TextEffect`、注音、`lit`/`route` 逐字点亮、拖拽位置记忆与 `Window(overlay:)` 贴边定位。
+- **原生内嵌 `WebPage`**：三端使用系统原生 WebView（macOS `WKWebView`、Windows `WebView2`、Linux `WebKitGTK`），支持 `cookies_file`、`cookie_domain`、`user_agent` 与 `close_on`，并在 macOS 上支持 WebKit 原生 `content_mode`（Windows 与 Linux 与 WinUI 3 / GTK 一致，保留引擎默认模式并在构建时提示警告）。在 Linux X11 下通过子窗口重挂内嵌；在纯 Wayland 会话下通过进程内 Wayland `wl_shm` 桥接将网页帧直接绘制于 GPUI 视图内并转发指针、滚轮与键盘事件，不再弹出独立顶层窗口。
 - **媒体播放（`Video`）**：三端内置原生媒体执行器（macOS `AVFoundation`、Windows `IMFMediaEngine`、Linux `GStreamer`）并提供 GPUI 标准 `Video(controls:)` 播放控制栏；若应用注册了自定义 `MediaKernel`，仍会自动优先使用应用内核。
 - **原生视图**：`ui = "gpui"` 与 `ui = "gpui-md3e"` 均通过 `NativeView(gpui: "...")` 直接嵌入同仓 GPUI 视图（同时保留 `Fallback` 给其他目标）。详见 [原生视图](../Topics/Native-Views.md)。
 

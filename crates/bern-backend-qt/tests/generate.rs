@@ -1378,3 +1378,134 @@ ui = "qt"
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn overlay_host_and_place_beside_overlay_are_generated_for_qt() {
+    let root = workspace();
+    let (config, compiled) = compile_example("hello");
+    let target = qt_target(vec!["ipc".into()]);
+    let output = root.join("target/bern-test/qt-overlay-contract");
+    let context = build_context(&config, &compiled, target, output);
+    let files = QtLinux.generate(&compiled.app, &context).unwrap();
+
+    let cmake = find_text(&files, "app/CMakeLists.txt");
+    assert!(
+        cmake.contains("runtime/bern_qt_overlay.cpp"),
+        "CMakeLists.txt missing bern_qt_overlay.cpp"
+    );
+
+    let base_h = find_text(&files, "app/runtime/bern_base.h");
+    for expected in [
+        "bern_overlay_install_host(",
+        "bern_overlay_press(",
+        "bern_overlay_saved_place(",
+        "bern_overlay_save_place(",
+        "bern_overlay_set_rect(",
+    ] {
+        assert!(base_h.contains(expected), "bern_base.h missing `{expected}`");
+    }
+
+    let overlay_cpp = find_text(&files, "app/runtime/bern_qt_overlay.cpp");
+    for expected in [
+        "void InstallOverlayHost()",
+        "void UninstallOverlayHost()",
+        "bern_overlay_install_host(",
+        "bern_overlay_press(",
+        "bern_overlay_saved_place(",
+        "bern_overlay_save_place(",
+        "bern_overlay_set_rect(",
+        "Qt::QueuedConnection",
+        "Qt::WA_TranslucentBackground",
+        "Qt::WA_ShowWithoutActivating",
+        "Qt::WindowStaysOnTopHint",
+        "Qt::WindowTransparentForInput",
+        "startSystemMove()",
+        "setMask(",
+        "QPainterPath",
+        "ParseRubySpans(",
+    ] {
+        assert!(
+            overlay_cpp.contains(expected),
+            "bern_qt_overlay.cpp missing `{expected}`"
+        );
+    }
+
+    let windows_cpp = find_text(&files, "app/runtime/bern_qt_windows.cpp");
+    let install_pos = windows_cpp
+        .find("InstallOverlayHost();")
+        .expect("bern_qt_windows.cpp must call InstallOverlayHost()");
+    let start_pos = windows_cpp
+        .find("Host::Start(appDef.catalog, resDir)")
+        .expect("bern_qt_windows.cpp must call Host::Start");
+    assert!(
+        install_pos < start_pos,
+        "InstallOverlayHost() must run before Host::Start()"
+    );
+    assert!(
+        windows_cpp.contains("static bool PlaceBesideOverlay(Win& win)"),
+        "bern_qt_windows.cpp missing PlaceBesideOverlay"
+    );
+    assert!(
+        windows_cpp.contains("PlaceBesideOverlay(*win);"),
+        "Open() must invoke PlaceBesideOverlay for overlay-anchored windows"
+    );
+}
+
+#[test]
+fn webpage_profile_cookies_ua_and_close_selector_are_wired_for_qt() {
+    let root = workspace();
+    let (config, compiled) = compile_example("hello");
+    let target = qt_target(vec![]);
+    let output = root.join("target/bern-test/qt-webpage-contract");
+    let context = build_context(&config, &compiled, target, output);
+    let files = QtLinux.generate(&compiled.app, &context).unwrap();
+
+    let webpage_qml = find_text(&files, "app/qml/Bern/BernWebPage.qml");
+    for expected in [
+        "offTheRecord: true",
+        "signal closeRequested()",
+        "function stopLoading()",
+        "function applyCloseSelector(selector)",
+        "WebEngineScript.DocumentCreation",
+        "runsOnSubFrames: false",
+        "bern-web-page://close",
+        "WebEngineNavigationRequest.IgnoreRequest",
+        "root.closeRequested()",
+        "onNewWindowRequested:",
+        "root.url = request.requestedUrl",
+    ] {
+        assert!(
+            webpage_qml.contains(expected),
+            "BernWebPage.qml missing `{expected}`"
+        );
+    }
+
+    let drawing_cpp = find_text(&files, "app/runtime/bern_qt_drawing.cpp");
+    for expected in [
+        "#include <QQuickWebEngineProfile>",
+        "#include <QWebEngineCookieStore>",
+        "#include <QNetworkCookie>",
+        "new QQuickWebEngineProfile(web)",
+        "profile->setOffTheRecord(true)",
+        "props.userAgent",
+        "setHttpUserAgent(userAgent)",
+        "props.cookiesFile",
+        "props.cookieDomain",
+        "deleteAllCookies()",
+        "QWebEngineCookieStore::cookieAdded",
+        "props.closeOn",
+        "applyCloseSelector",
+        "SIGNAL(closeRequested())",
+        "Accessible.name",
+        "stopLoading",
+    ] {
+        assert!(
+            drawing_cpp.contains(expected),
+            "bern_qt_drawing.cpp missing `{expected}`"
+        );
+    }
+    assert!(
+        !drawing_cpp.contains("currentUrl.contains(needle)"),
+        "bern_qt_drawing.cpp must not use legacy url.contains matching for close_on"
+    );
+}

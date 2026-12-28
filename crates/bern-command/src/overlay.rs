@@ -102,7 +102,7 @@ pub fn taskbar_light() -> bool {
     }
 }
 
-pub(crate) fn update_handle(id: &str, handle: Option<isize>) {
+pub fn update_handle(id: &str, handle: Option<isize>) {
     let mut handles = HANDLES.lock().unwrap_or_else(|e| e.into_inner());
     match handle.filter(|&h| h != 0) {
         Some(h) => {
@@ -120,7 +120,7 @@ pub fn set_sync_hook(hook: impl Fn(&str) + Send + Sync + 'static) {
     *SYNC_HOOK.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(hook));
 }
 
-pub(crate) fn update_rect(id: &str, rect: Option<(f64, f64, f64, f64)>) {
+pub fn update_rect(id: &str, rect: Option<(f64, f64, f64, f64)>) {
     let deactivated = {
         let mut rects = RECTS.lock().unwrap_or_else(|e| e.into_inner());
         match rect {
@@ -371,7 +371,7 @@ pub fn press(overlay: &str, button: &str) {
     }
 }
 
-/// A host that draws overlays itself (the GTK host on Linux).
+/// A host that draws overlays itself (for example, Linux GUI hosts).
 pub trait Host: Send + Sync {
     fn show(&self, id: &str, overlay: &Overlay);
     fn show_styled(&self, id: &str, overlay: &Overlay, _style: TextStyle) {
