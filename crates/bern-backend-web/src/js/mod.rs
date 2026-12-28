@@ -12,7 +12,9 @@
 //! are objects with their declared field names; `null` is `None`.
 
 use crate::icons;
-use bern_ir::{Application, Node, Presentation, Prop, WindowInitial, WindowResizable, WindowRole};
+use bern_ir::{
+    Application, Node, Presentation, Prop, WindowChrome, WindowInitial, WindowResizable, WindowRole,
+};
 use bern_protocol::{TypeTable, Value};
 use codecs::{codec, decode, encode, generate_enum, generate_record, literal};
 use std::collections::BTreeSet;
@@ -452,7 +454,10 @@ impl<'a> Generator<'a> {
                 .iter()
                 .map(|window| {
                     let settings = window.role == WindowRole::Settings;
-                    let presentation = if window.presentation == Presentation::Floating {
+                    let utility = window.role == WindowRole::Utility;
+                    let borderless = window.chrome == WindowChrome::Borderless;
+                    let switcher = window.presentation == Presentation::Floating;
+                    let presentation = if window.presentation == Presentation::Floating || utility {
                         "floating"
                     } else if window.id == app.windows.primary {
                         "page"
@@ -481,7 +486,7 @@ impl<'a> Generator<'a> {
                         .map(|e| format!("(ctx) => ({})", self.expr(e)))
                         .unwrap_or_else(|| "null".into());
                     format!(
-                        "{{ id: {}, title: {}, presentation: \"{presentation}\", settings: {settings}, resizable: {}, multi: {}, width: {}, height: {}, minWidth: {}, minHeight: {}, initial: {}, render: w_{}, closeCheck: {}, idleAfter: {}, hoverLeaveDelay: {}, idleEnabled: {idle_enabled}, immersive: {immersive}, landscape: {landscape}, hideOnDeactivate: {hide_on_deactivate} }}",
+                        "{{ id: {}, title: {}, presentation: \"{presentation}\", settings: {settings}, utility: {utility}, borderless: {borderless}, switcher: {switcher}, resizable: {}, multi: {}, width: {}, height: {}, minWidth: {}, minHeight: {}, initial: {}, render: w_{}, closeCheck: {}, idleAfter: {}, hoverLeaveDelay: {}, idleEnabled: {idle_enabled}, immersive: {immersive}, landscape: {landscape}, hideOnDeactivate: {hide_on_deactivate} }}",
                         string(&window.id),
                         string(&window.title.key),
                         !settings && window.resizable != WindowResizable::None,
@@ -763,9 +768,13 @@ impl<'a> Generator<'a> {
             .iter()
             .map(|window| {
                 let settings = window.role == WindowRole::Settings;
-                // The main window is the page and other windows are
-                // dialogs; only an explicit `floating` gets a window frame.
-                let presentation = if window.presentation == Presentation::Floating {
+                let utility = window.role == WindowRole::Utility;
+                let borderless = window.chrome == WindowChrome::Borderless;
+                let switcher = window.presentation == Presentation::Floating;
+                // The main window is the page, utility panels and explicit
+                // `floating` windows float non-modally over it, and other
+                // secondary windows open as dialogs.
+                let presentation = if window.presentation == Presentation::Floating || utility {
                     "floating"
                 } else if window.id == app.windows.primary {
                     "page"
@@ -786,7 +795,7 @@ impl<'a> Generator<'a> {
                     .map(|e| format!("(ctx) => ({})", self.expr(e)))
                     .unwrap_or_else(|| "null".into());
                 format!(
-                    "{{ id: {}, title: {}, presentation: \"{presentation}\", settings: {settings}, resizable: {}, multi: {}, width: {}, height: {}, minWidth: {}, minHeight: {}, initial: {}, render: w_{}, closeCheck: {}, idleAfter: {}, hoverLeaveDelay: {}, idleEnabled: {idle_enabled}, immersive: {immersive}, landscape: {landscape}, hideOnDeactivate: {hide_on_deactivate} }}",
+                    "{{ id: {}, title: {}, presentation: \"{presentation}\", settings: {settings}, utility: {utility}, borderless: {borderless}, switcher: {switcher}, resizable: {}, multi: {}, width: {}, height: {}, minWidth: {}, minHeight: {}, initial: {}, render: w_{}, closeCheck: {}, idleAfter: {}, hoverLeaveDelay: {}, idleEnabled: {idle_enabled}, immersive: {immersive}, landscape: {landscape}, hideOnDeactivate: {hide_on_deactivate} }}",
                     string(&window.id),
                     string(&window.title.key),
                     !settings && window.resizable != WindowResizable::None,

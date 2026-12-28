@@ -794,6 +794,9 @@ pub fn app(
         "B.activateWindow(\"main\")",
         "B.closeWindow(\"tool\", ctx.win.key)",
         "multi: true",
+        "utility: true",
+        "borderless: true",
+        "switcher: true",
         "hideOnDeactivate: (ctx) => (ctx.s.PanelDraft.auto_hide.get())",
     ] {
         assert!(
@@ -810,6 +813,7 @@ pub fn app(
         "\"bern_window_opened_keyed\"",
         "export function activateWindow(id, key = \"\")",
         "this.draggableRegion(win, body);",
+        "bern-window-borderless",
     ] {
         assert!(bern_js.contains(expected), "bern.js missing `{expected}`");
     }

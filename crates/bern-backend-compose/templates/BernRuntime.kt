@@ -17,8 +17,12 @@ import android.os.Looper
 import android.provider.OpenableColumns
 import androidx.activity.compose.BackHandler
 import androidx.annotation.Keep
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -26,9 +30,15 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.zIndex
+import kotlin.math.roundToInt
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
@@ -1079,8 +1089,17 @@ class BernWindowKind(
     val overlay: String? = null,
     val width: Double? = null,
     val height: Double? = null,
+    val minWidth: Double? = null,
+    val minHeight: Double? = null,
     val multi: Boolean = false,
 )
+
+/// Non-modal floating window drag/focus callbacks provided by `BernFloatingWindowCard`
+/// and consumed by `BernWindowDragArea`.
+internal val LocalBernFloatingWindowDrag =
+    staticCompositionLocalOf<((dx: Float, dy: Float, ended: Boolean) -> Unit)?> { null }
+internal val LocalBernFloatingWindowFocus =
+    staticCompositionLocalOf<(() -> Unit)?> { null }
 
 /// The functions of the Rust runtime, in `libbern_app.so`.
 object BernNative {
@@ -1759,6 +1778,11 @@ object BernHost {
         private set
     /// Window slots (`kindID` or `kindID\u0000key`) shown over the primary window, bottom first.
     val sheets = mutableStateListOf<String>()
+    /// Non-modal utility floating window slots in stable insertion order so Compose
+    /// preserves per-card state while `floatingWindowOrder` drives z-order.
+    val floatingWindows = mutableStateListOf<String>()
+    /// Z-order of open non-modal floating utility windows, back to front.
+    val floatingWindowOrder = mutableStateListOf<String>()
     var appContext: Context? = null
         private set
     var activeActivity: java.lang.ref.WeakReference<android.app.Activity>? = null
@@ -1991,8 +2015,16 @@ object BernHost {
     private fun effectiveKey(kind: BernWindowKind, key: String): String =
         if (kind.multi) key else ""
 
+    fun bringFloatingToFront(slot: String) {
+        if (slot !in floatingWindows) return
+        if (floatingWindowOrder.lastOrNull() == slot) return
+        floatingWindowOrder.remove(slot)
+        floatingWindowOrder.add(slot)
+    }
+
     /// Open a window kind (or a keyed instance of a multi-instance window):
-    /// the primary fills the screen again, any other becomes the top sheet.
+    /// the primary fills the screen again, utility windows float non-modally
+    /// above the primary window, and other windows become the top sheet.
     fun open(kindID: String, key: String = "") {
         val kind = kinds.firstOrNull { it.id == kindID } ?: return
         val instanceKey = effectiveKey(kind, key)
@@ -2001,6 +2033,11 @@ object BernHost {
             primaryOpen = true
         } else if (kind.overlay != null && BernOverlay.isActive(kind.overlay) && BernOverlay.openWindow(appContext, kind, instanceKey)) {
             return
+        } else if (kind.isUtility) {
+            if (slot !in floatingWindows) {
+                floatingWindows.add(slot)
+            }
+            bringFloatingToFront(slot)
         } else if (slot !in sheets) {
             sheets.add(slot)
         }
@@ -2013,6 +2050,9 @@ object BernHost {
         val slot = slot(kindID, instanceKey)
         if (kindID == primary && instanceKey.isEmpty()) {
             primaryOpen = true
+        } else if (slot in floatingWindows) {
+            bringFloatingToFront(slot)
+            reportFacts()
         } else if (slot in sheets) {
             if (sheets.lastOrNull() != slot) {
                 sheets.remove(slot)
@@ -2057,27 +2097,40 @@ object BernHost {
         }
     }
 
-    /// Whether a sheet covers the window.
+    /// Whether a sheet covers the window: modal sheets cover the primary
+    /// window, floating utility panels, and the sheets below them.
     private fun isCovered(context: BernWindowContext): Boolean {
         val index = sheets.indexOf(context.slot)
         if (index >= 0) return index < sheets.size - 1
-        return context.kindID == primary && context.key.isEmpty() && sheets.isNotEmpty()
+        if ((context.kindID == primary && context.key.isEmpty()) || context.slot in floatingWindows) {
+            return sheets.isNotEmpty()
+        }
+        return false
     }
 
     private fun covered(context: BernWindowContext) =
         BernCommandFailure("target_unavailable", "`${context.id}` is covered by another window; close the windows over it first")
 
     private fun checkClosable(context: BernWindowContext) {
-        if (!(context.kindID == primary && context.key.isEmpty()) && isCovered(context)) throw covered(context)
+        if (!(context.kindID == primary && context.key.isEmpty()) && context.slot !in floatingWindows && isCovered(context)) {
+            throw covered(context)
+        }
     }
 
     private fun activateContext(context: BernWindowContext) {
         if (isCovered(context)) throw covered(context)
+        if (context.slot in floatingWindows) {
+            bringFloatingToFront(context.slot)
+            reportFacts()
+        }
     }
 
     private fun finishClose(context: BernWindowContext) {
         if (context.kindID == primary && context.key.isEmpty()) {
             primaryOpen = false
+        } else if (context.slot in floatingWindows) {
+            floatingWindows.remove(context.slot)
+            floatingWindowOrder.remove(context.slot)
         } else {
             BernOverlay.closeWindow(appContext, context.slot)
             val index = sheets.indexOf(context.slot)
@@ -2091,7 +2144,7 @@ object BernHost {
         for (context in windows.values) {
             if (context.generation == 0L) continue
             val covered = isCovered(context)
-            val closable = (context.kindID == primary && context.key.isEmpty()) || !covered
+            val closable = (context.kindID == primary && context.key.isEmpty()) || context.slot in floatingWindows || !covered
             val actions = (if (covered) 0 else 1) or (if (closable) 2 else 0)
             BernNative.windowFacts(
                 handle, context.kind, context.generation, 1, 0, 0,
@@ -2599,11 +2652,12 @@ fun BernVirtualHost(window: @Composable (String, String) -> Unit) {
         } else {
             BernClosedPrimary()
         }
+        BernFloatingWindowsOverlay(window)
         for (slot in BernHost.sheets) {
             val kind = BernHost.slotKind(slot)
             val instanceKey = BernHost.slotKey(slot)
             androidx.compose.runtime.key(slot) {
-                val dialog = BernHost.kinds.firstOrNull { it.id == kind && (it.isDialog || it.isUtility) }
+                val dialog = BernHost.kinds.firstOrNull { it.id == kind && it.isDialog }
                 if (dialog != null) {
                     // A dialog window floats over the primary window at its
                     // declared size, with its title bar.
@@ -2612,7 +2666,7 @@ fun BernVirtualHost(window: @Composable (String, String) -> Unit) {
                         properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
                     ) {
                         androidx.compose.material3.Surface(
-                            shape = androidx.compose.foundation.shape.RoundedCornerShape(28.dp),
+                            shape = RoundedCornerShape(28.dp),
                             modifier = Modifier
                                 .padding(24.dp)
                                 .width((dialog.width ?: 360.0).dp)
@@ -2627,6 +2681,187 @@ fun BernVirtualHost(window: @Composable (String, String) -> Unit) {
     }
     val top = BernHost.sheets.lastOrNull()
     BackHandler(enabled = top != null) { top?.let { BernHost.close(BernHost.slotKind(it), BernHost.slotKey(it)) } }
+}
+
+/// Hosts non-modal utility windows inside the primary scene on Android so they
+/// float over the full workspace without blocking interaction with the main window.
+@Composable
+private fun BernFloatingWindowsOverlay(window: @Composable (String, String) -> Unit) {
+    if (BernHost.floatingWindows.isEmpty()) return
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val hostWidthPx = constraints.maxWidth.toFloat()
+        val hostHeightPx = constraints.maxHeight.toFloat()
+        for ((insertionIndex, slot) in BernHost.floatingWindows.withIndex()) {
+            val zRank = BernHost.floatingWindowOrder.indexOf(slot).let { if (it >= 0) it else insertionIndex }
+            androidx.compose.runtime.key(slot) {
+                BernFloatingWindowCard(
+                    slot = slot,
+                    cascadeIndex = insertionIndex,
+                    hostWidthPx = hostWidthPx,
+                    hostHeightPx = hostHeightPx,
+                    zOrder = (zRank + 1).toFloat(),
+                    window = window,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun BernFloatingWindowCard(
+    slot: String,
+    cascadeIndex: Int,
+    hostWidthPx: Float,
+    hostHeightPx: Float,
+    zOrder: Float,
+    window: @Composable (String, String) -> Unit,
+) {
+    val kindID = BernHost.slotKind(slot)
+    val instanceKey = BernHost.slotKey(slot)
+    val kindSpec = remember(kindID) { BernHost.kinds.firstOrNull { it.id == kindID } }
+    val density = LocalDensity.current
+    val marginPx = with(density) { 12.dp.toPx() }
+    val minWFloorPx = with(density) { 180.dp.toPx() }
+    val minHFloorPx = with(density) { 160.dp.toPx() }
+
+    fun clampSize(proposedW: Float, proposedH: Float): Pair<Float, Float> {
+        val maxW = maxOf(minWFloorPx, hostWidthPx - marginPx * 2f)
+        val maxH = maxOf(minHFloorPx, hostHeightPx - marginPx * 2f)
+        val declMinW = with(density) { (kindSpec?.minWidth ?: 220.0).dp.toPx() }
+        val declMinH = with(density) { (kindSpec?.minHeight ?: 180.0).dp.toPx() }
+        val minW = minOf(maxOf(minWFloorPx, declMinW), maxW)
+        val minH = minOf(maxOf(minHFloorPx, declMinH), maxH)
+        return proposedW.coerceIn(minW, maxW) to proposedH.coerceIn(minH, maxH)
+    }
+
+    fun clampOrigin(proposedX: Float, proposedY: Float, w: Float, h: Float): Pair<Float, Float> {
+        val maxX = maxOf(marginPx, hostWidthPx - w - marginPx)
+        val maxY = maxOf(marginPx, hostHeightPx - h - marginPx)
+        return proposedX.coerceIn(marginPx, maxX) to proposedY.coerceIn(marginPx, maxY)
+    }
+
+    val initialSize = remember(slot) {
+        val prefW = with(density) { (kindSpec?.width ?: 340.0).dp.toPx() }
+        val prefH = with(density) { (kindSpec?.height ?: 380.0).dp.toPx() }
+        clampSize(prefW, prefH)
+    }
+    var widthPx by remember(slot) { mutableStateOf(initialSize.first) }
+    var heightPx by remember(slot) { mutableStateOf(initialSize.second) }
+    var originX by remember(slot) {
+        val step = with(density) { ((cascadeIndex % 6) * 28).dp.toPx() }
+        val padRight = with(density) { 48.dp.toPx() }
+        val topY = with(density) { 68.dp.toPx() }
+        val (cx, _) = clampOrigin(hostWidthPx - initialSize.first - padRight - step, topY + step, initialSize.first, initialSize.second)
+        mutableStateOf(cx)
+    }
+    var originY by remember(slot) {
+        val step = with(density) { ((cascadeIndex % 6) * 28).dp.toPx() }
+        val padRight = with(density) { 48.dp.toPx() }
+        val topY = with(density) { 68.dp.toPx() }
+        val (_, cy) = clampOrigin(hostWidthPx - initialSize.first - padRight - step, topY + step, initialSize.first, initialSize.second)
+        mutableStateOf(cy)
+    }
+
+    LaunchedEffect(hostWidthPx, hostHeightPx) {
+        if (hostWidthPx > 1f && hostHeightPx > 1f) {
+            val (cw, ch) = clampSize(widthPx, heightPx)
+            val (cx, cy) = clampOrigin(originX, originY, cw, ch)
+            widthPx = cw
+            heightPx = ch
+            originX = cx
+            originY = cy
+        }
+    }
+
+    val widthDp = with(density) { widthPx.toDp() }
+    val heightDp = with(density) { heightPx.toDp() }
+    val outlineColor = MaterialTheme.colorScheme.outlineVariant
+    val resizeStrokeColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f)
+    val latestHostWidth by androidx.compose.runtime.rememberUpdatedState(hostWidthPx)
+    val latestHostHeight by androidx.compose.runtime.rememberUpdatedState(hostHeightPx)
+    val onFocus = remember(slot) { { BernHost.bringFloatingToFront(slot) } }
+    val onDrag = remember(slot, density) {
+        { dx: Float, dy: Float, _: Boolean ->
+            BernHost.bringFloatingToFront(slot)
+            val maxX = maxOf(marginPx, latestHostWidth - widthPx - marginPx)
+            val maxY = maxOf(marginPx, latestHostHeight - heightPx - marginPx)
+            originX = (originX + dx).coerceIn(marginPx, maxX)
+            originY = (originY + dy).coerceIn(marginPx, maxY)
+        }
+    }
+
+    androidx.compose.material3.Surface(
+        shape = RoundedCornerShape(10.dp),
+        tonalElevation = 3.dp,
+        shadowElevation = 10.dp,
+        border = BorderStroke(1.dp, outlineColor),
+        modifier = Modifier
+            .zIndex(zOrder)
+            .offset { IntOffset(originX.roundToInt(), originY.roundToInt()) }
+            .size(width = widthDp, height = heightDp)
+            .pointerInput(slot) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        if (event.type == PointerEventType.Press) {
+                            BernHost.bringFloatingToFront(slot)
+                        }
+                    }
+                }
+            },
+    ) {
+        Box(Modifier.fillMaxSize()) {
+            CompositionLocalProvider(
+                LocalBernFloatingWindowFocus provides onFocus,
+                LocalBernFloatingWindowDrag provides onDrag,
+            ) {
+                window(kindID, instanceKey)
+            }
+            Canvas(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(3.dp)
+                    .size(18.dp)
+                    .pointerInput(slot, density) {
+                        detectDragGestures(
+                            onDragStart = { BernHost.bringFloatingToFront(slot) },
+                        ) { change, dragAmount ->
+                            change.consume()
+                            val maxW = maxOf(minWFloorPx, latestHostWidth - marginPx * 2f)
+                            val maxH = maxOf(minHFloorPx, latestHostHeight - marginPx * 2f)
+                            val declMinW = with(density) { (kindSpec?.minWidth ?: 220.0).dp.toPx() }
+                            val declMinH = with(density) { (kindSpec?.minHeight ?: 180.0).dp.toPx() }
+                            val minW = minOf(maxOf(minWFloorPx, declMinW), maxW)
+                            val minH = minOf(maxOf(minHFloorPx, declMinH), maxH)
+                            val nw = (widthPx + dragAmount.x).coerceIn(minW, maxW)
+                            val nh = (heightPx + dragAmount.y).coerceIn(minH, maxH)
+                            val maxX = maxOf(marginPx, latestHostWidth - nw - marginPx)
+                            val maxY = maxOf(marginPx, latestHostHeight - nh - marginPx)
+                            widthPx = nw
+                            heightPx = nh
+                            originX = originX.coerceIn(marginPx, maxX)
+                            originY = originY.coerceIn(marginPx, maxY)
+                        }
+                    },
+            ) {
+                val stroke = 1.25.dp.toPx()
+                drawLine(
+                    color = resizeStrokeColor,
+                    start = Offset(size.width * 0.72f, size.height * 0.33f),
+                    end = Offset(size.width * 0.33f, size.height * 0.72f),
+                    strokeWidth = stroke,
+                    cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                )
+                drawLine(
+                    color = resizeStrokeColor,
+                    start = Offset(size.width * 0.72f, size.height * 0.56f),
+                    end = Offset(size.width * 0.56f, size.height * 0.72f),
+                    strokeWidth = stroke,
+                    cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -2650,6 +2885,7 @@ fun BernWindowRoot(
     idleEnabled: Boolean = true,
     landscape: Boolean? = null,
     unified: Boolean = false,
+    borderless: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val top = BernHost.sheets.lastOrNull() ?: BernHost.primary
@@ -2731,7 +2967,13 @@ fun BernWindowRoot(
         val title = titled ?: context.title
         val back = chrome.lastOrNull { it.back != null }?.back
         val sheet = !(context.kindID == BernHost.primary && context.key.isEmpty())
+        val isFloating = context.slot in BernHost.floatingWindows
         Scaffold(
+            contentWindowInsets = if (isFloating) {
+                androidx.compose.foundation.layout.WindowInsets(0)
+            } else {
+                androidx.compose.material3.ScaffoldDefaults.contentWindowInsets
+            },
             // The width for `window.compact` and its siblings, and touches
             // for `window.idle`. Keyboard shortcuts and keys come from the
             // activity, which sees them whether or not a control has focus.
@@ -2769,42 +3011,61 @@ fun BernWindowRoot(
                 // A unified window has no bar of its own: it shows one only
                 // for what the content puts there, a title, the way back or
                 // toolbar items, and never repeats the window's name.
-                val bar = !unified || sheet || titled != null || back != null ||
-                    chrome.any { it.leading != null || it.actions != null }
-                if (!hidden && bar) TopAppBar(
-                    title = { if (!unified || titled != null) Text(title, maxLines = 1) },
-                    colors = if (context.underBars > 0) {
-                        TopAppBarDefaults.topAppBarColors(containerColor = androidx.compose.ui.graphics.Color.Transparent)
+                // A borderless floating utility panel draws its own header bar.
+                val bar = if (isFloating) {
+                    !borderless
+                } else {
+                    !unified || sheet || titled != null || back != null ||
+                        chrome.any { it.leading != null || it.actions != null }
+                }
+                if (!hidden && bar) {
+                    val renderBar: @Composable () -> Unit = {
+                        TopAppBar(
+                            title = { if (!unified || titled != null) Text(title, maxLines = 1) },
+                            windowInsets = if (isFloating) {
+                                androidx.compose.foundation.layout.WindowInsets(0)
+                            } else {
+                                TopAppBarDefaults.windowInsets
+                            },
+                            colors = if (context.underBars > 0) {
+                                TopAppBarDefaults.topAppBarColors(containerColor = androidx.compose.ui.graphics.Color.Transparent)
+                            } else {
+                                TopAppBarDefaults.topAppBarColors()
+                            },
+                            navigationIcon = {
+                                // The way back, then the toolbar items at the
+                                // leading end.
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    when {
+                                        back != null -> IconButton(onClick = back) {
+                                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null)
+                                        }
+                                        sheet -> IconButton(onClick = { BernHost.close(context.kindID, context.key) }) {
+                                            Icon(Icons.Filled.Close, contentDescription = BernText.string("bern.window.done"))
+                                        }
+                                    }
+                                    chrome.forEach { entry ->
+                                        val d = entry.dark
+                                        if (d != null) BernAppearance(d) { entry.leading?.invoke(this) }
+                                        else entry.leading?.invoke(this)
+                                    }
+                                }
+                            },
+                            actions = {
+                                chrome.forEach { entry ->
+                                    val d = entry.dark
+                                    if (d != null) BernAppearance(d) { entry.actions?.invoke(this) }
+                                    else entry.actions?.invoke(this)
+                                }
+                            },
+                        )
+                    }
+                    if (isFloating) {
+                        BernWindowDragArea { renderBar() }
                     } else {
-                        TopAppBarDefaults.topAppBarColors()
-                    },
-                    navigationIcon = {
-                        // The way back, then the toolbar items at the
-                        // leading end.
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            when {
-                                back != null -> IconButton(onClick = back) {
-                                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null)
-                                }
-                                sheet -> IconButton(onClick = { BernHost.close(context.kindID, context.key) }) {
-                                    Icon(Icons.Filled.Close, contentDescription = BernText.string("bern.window.done"))
-                                }
-                            }
-                            chrome.forEach { entry ->
-                                val d = entry.dark
-                                if (d != null) BernAppearance(d) { entry.leading?.invoke(this) }
-                                else entry.leading?.invoke(this)
-                            }
-                        }
-                    },
-                    actions = {
-                        chrome.forEach { entry ->
-                            val d = entry.dark
-                            if (d != null) BernAppearance(d) { entry.actions?.invoke(this) }
-                            else entry.actions?.invoke(this)
-                        }
-                    },
-                )
+                        renderBar()
+                    }
+                }
             },
         ) { padding ->
             // What is smaller than the window starts at its top leading

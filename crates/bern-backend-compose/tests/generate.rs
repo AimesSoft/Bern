@@ -4080,6 +4080,7 @@ pub fn app(
             "fun BernWindow1(windowKey: String = \"\") {",
             "BernWindowContext(1, \"tool\", false, listOf(App_PanelDraft()), key = windowKey)",
             "BernWindowKind(\"tool\", \"app.0.1.title\", false, isUtility = true, overlay = null, multi = true)",
+            "BernWindowRoot(context, unified = true, borderless = true) {",
             "\"main\" -> BernWindow0()",
             "\"tool\" -> BernWindow1(windowKey)",
             "BernText.text(bernWindow.key)",
@@ -4104,6 +4105,9 @@ pub fn app(
         "fun activate(kindID: String, key: String = \"\")",
         "fun close(kindID: String, key: String = \"\")",
         "optionalTrailingKey(reader)",
+        "val floatingWindows = mutableStateListOf<String>()",
+        "fun BernFloatingWindowsOverlay(",
+        "LocalBernFloatingWindowDrag",
     ] {
         assert!(
             runtime.contains(expected),
@@ -4112,6 +4116,7 @@ pub fn app(
     }
     let views = include_str!("../templates/BernViews.kt");
     assert!(views.contains("fun BernWindowDragArea(content: @Composable () -> Unit)"));
+    assert!(views.contains("LocalBernFloatingWindowDrag.current"));
     let wear_root = include_str!("../templates/wear/BernWearRoot.kt");
     assert!(
         wear_root.contains("fun BernVirtualHost(window: @Composable (String, String) -> Unit)")

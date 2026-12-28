@@ -20,6 +20,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.wear.compose.foundation.LocalScreenIsActive
 import androidx.wear.compose.foundation.hierarchicalFocusGroup
 import androidx.wear.compose.foundation.lazy.*
@@ -144,6 +145,18 @@ fun BernVirtualHost(window: @Composable (String, String) -> Unit) {
                 }
             }
         }
+        if (BernHost.floatingWindows.isNotEmpty()) {
+            Box(Modifier.fillMaxSize()) {
+                for ((insertionIndex, slot) in BernHost.floatingWindows.withIndex()) {
+                    val kind = BernHost.slotKind(slot)
+                    val instanceKey = BernHost.slotKey(slot)
+                    val zRank = BernHost.floatingWindowOrder.indexOf(slot).let { if (it >= 0) it else insertionIndex }
+                    androidx.compose.runtime.key(slot) {
+                        Box(Modifier.fillMaxSize().zIndex((zRank + 1).toFloat())) { window(kind, instanceKey) }
+                    }
+                }
+            }
+        }
         for (slot in BernHost.sheets) {
             val kind = BernHost.slotKind(slot)
             val instanceKey = BernHost.slotKey(slot)
@@ -164,11 +177,16 @@ fun BernWindowRoot(
     idleEnabled: Boolean = true,
     landscape: Boolean? = null,
     unified: Boolean = false,
+    borderless: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     // Watches keep the device's orientation; this property is not applicable,
     // as on a TV. Never crash when a shared declaration requests landscape.
-    val onTop = (BernHost.sheets.lastOrNull() ?: BernHost.primary) == context.slot
+    val topSlot = BernHost.sheets.lastOrNull()
+        ?: BernHost.floatingWindowOrder.lastOrNull()
+        ?: BernHost.floatingWindows.lastOrNull()
+        ?: BernHost.primary
+    val onTop = topSlot == context.slot
     var input by remember { mutableLongStateOf(0L) }
     if (idleAfter != null) LaunchedEffect(input, BernShortcuts.keys, idleEnabled) {
         context.idle = false

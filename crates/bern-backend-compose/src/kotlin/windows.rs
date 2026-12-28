@@ -192,6 +192,9 @@ impl Generator<'_> {
         ) {
             args.push("unified = true".to_string());
         }
+        if window.chrome == bern_ir::WindowChrome::Borderless {
+            args.push("borderless = true".to_string());
+        }
         let args = if args.is_empty() {
             String::new()
         } else {

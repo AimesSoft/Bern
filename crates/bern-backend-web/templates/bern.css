@@ -664,7 +664,7 @@ button:disabled {
   }
 }
 
-/* Floating windows exist only for an explicit `presentation: floating`. */
+/* Floating windows exist for `presentation: floating` and `role: utility`. */
 .bern-window-floating {
   position: absolute;
   min-width: 240px;
@@ -675,6 +675,11 @@ button:disabled {
   box-shadow: 0 0 0 1px var(--bern-separator), 0 12px 32px -8px var(--bern-scrim);
   overflow: hidden;
   animation: bern-dialog-in 180ms ease-out;
+}
+
+.bern-window-floating.bern-window-borderless {
+  display: flex;
+  flex-direction: column;
 }
 
 .bern-window-floating.bern-maximized,
