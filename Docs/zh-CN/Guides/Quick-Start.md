@@ -94,6 +94,7 @@ bern run --target gpui_md3e_macos   # 使用基于 GPUI 的 Material 3 Expressiv
 ```sh
 bern build                          # 构建当前电脑能构建的全部目标
 bern build --target macos --release # 以 release 模式构建单个目标
+bern build --target ios --device    # 直接为物理 Apple 设备构建（跳过模拟器）
 ```
 
 构建产物统一位于 `target/bern/<目标>/`，包含原生应用、同级 `bin/` 下的应用 CLI、`features.json`，以及开启 IPC 时生成的 `skills/<应用>/SKILL.md`。

@@ -7,8 +7,7 @@ use bern_target_api::{BuildContext, Framework, Target};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-#[path = "support/cache.rs"]
-mod cache;
+mod support;
 
 fn workspace() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -159,7 +158,7 @@ fn a_macos_settings_window_takes_its_contents_height() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, &file.contents).unwrap();
     }
-    let swift = std::fs::read_to_string(output.join("Sources/BernGenerated.swift")).unwrap();
+    let swift = support::read_generated_swift(&output.join("Sources"));
     let settings = &swift[swift
         .find("/// Root of the `settings` window.")
         .expect("the settings root")..];
@@ -231,14 +230,14 @@ fn typecheck(name: &str) {
         .arg("-target")
         .arg(target)
         .arg("-module-cache-path")
-        .arg(cache::module_cache(&root))
+        .arg(support::cache::module_cache(&root))
         .arg("-import-objc-header")
         .arg(sources.join("bern.h"))
         .arg(sources.join("BernRuntime.swift"))
         .arg(sources.join("BernMedia.swift"))
         .arg(sources.join("BernStyle.swift"))
         .arg(sources.join(platform))
-        .arg(sources.join("BernGenerated.swift"))
+        .args(support::generated_swift_files(&sources))
         .output()
         .unwrap();
     assert!(

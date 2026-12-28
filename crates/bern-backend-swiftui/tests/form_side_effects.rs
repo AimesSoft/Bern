@@ -16,9 +16,7 @@ use std::path::{Path, PathBuf};
 #[cfg(target_os = "macos")]
 use std::process::Command;
 
-#[cfg(target_os = "macos")]
-#[path = "support/cache.rs"]
-mod cache;
+mod support;
 
 fn workspace() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -199,7 +197,7 @@ platform = "macos"
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, &file.contents).unwrap();
     }
-    std::fs::read_to_string(output.join("Sources/BernGenerated.swift")).unwrap()
+    support::read_generated_swift(&output.join("Sources"))
 }
 
 #[test]
@@ -317,14 +315,14 @@ fn side_effects_are_lifted_without_empty_rows_or_group_modifier_fanout() {
             .arg("-target")
             .arg(format!("{arch}-apple-macos{MINIMUM_MACOS}"))
             .arg("-module-cache-path")
-            .arg(cache::module_cache(&workspace()))
+            .arg(support::cache::module_cache(&workspace()))
             .arg("-import-objc-header")
             .arg(sources.join("bern.h"))
             .arg(sources.join("BernRuntime.swift"))
             .arg(sources.join("BernMedia.swift"))
             .arg(sources.join("BernStyle.swift"))
             .arg(sources.join("BernAppKit.swift"))
-            .arg(sources.join("BernGenerated.swift"))
+            .args(support::generated_swift_files(&sources))
             .output()
             .unwrap();
         assert!(

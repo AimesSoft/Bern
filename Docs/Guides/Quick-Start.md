@@ -94,6 +94,7 @@ Useful `bern run` flags:
 ```sh
 bern build                          # Builds every target this machine can build
 bern build --target macos --release # Builds one target in release mode
+bern build --target ios --device    # Builds directly for a physical Apple device (skips simulator)
 ```
 
 Build outputs land in `target/bern/<target>/`, including the generated native app, its companion CLI under `bin/`, `features.json`, and `skills/<app>/SKILL.md` when IPC is enabled.

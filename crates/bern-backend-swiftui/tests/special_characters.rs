@@ -7,6 +7,8 @@ use bern_backend_swiftui::SwiftUiMacos;
 use bern_target_api::{BuildContext, Framework, Target};
 use std::path::{Path, PathBuf};
 
+mod support;
+
 /// What the project declares, as Rust spells it; each is written into the
 /// declarations below where its `@NAME@` stands.
 const TEXT: &str = "Say \"hi\" \\ back\nline $total \\(x) `tick` 100% </script> <b> & Ünïcødé";
@@ -203,7 +205,7 @@ fn read(path: PathBuf) -> String {
 #[test]
 fn special_characters_are_escaped_in_swift_and_the_bundle() {
     let output = generate();
-    let swift = read(output.join("Sources/BernGenerated.swift"));
+    let swift = support::read_generated_swift(&output.join("Sources"));
     for expected in [
         // Texts come from the string tables and are shown verbatim.
         r#"SwiftUI.Text(verbatim: BernText.string("page.0.0.content"))"#,

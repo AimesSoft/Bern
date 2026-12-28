@@ -8,7 +8,7 @@
 //! the IPC channel. The package builds the app again for devices.
 
 use crate::swift::{Generator, Platform};
-use crate::{check_swiftui, component_names, glue, ios16, product_name, resources};
+use crate::{check_swiftui, component_names, glue, ios16, product_name, resources, swift_build};
 use bern_ir::IR_VERSION;
 use bern_ir::{Application, WindowInitial};
 use bern_target_api::{
@@ -58,13 +58,13 @@ pub(crate) fn frontends(target: &TargetConfig) -> IosFrontendKind {
     }
 }
 
-/// Swift sources compiled into the app, in order.
-const SOURCES: &[&str] = &[
+/// Static Swift template sources compiled into the app before the split
+/// generated sources under `Sources/Generated/`.
+const TEMPLATE_SOURCES: &[&str] = &[
     "BernRuntime.swift",
     "BernMedia.swift",
     "BernStyle.swift",
     "BernUIKit.swift",
-    "BernGenerated.swift",
 ];
 
 /// The framework of the front end of iOS 17 and later, in an app of both.
@@ -413,12 +413,12 @@ impl Target for SwiftUiIos {
             "target": self.descriptor().id,
             "ui": "swiftui",
             "platform": "ios",
-            "destination": "simulator",
+            "destination": if context.device { "device" } else { "simulator" },
             "ir_version": app.ir_version,
             "generator": "bern-backend-swiftui",
             "generator_version": env!("CARGO_PKG_VERSION"),
             "minimum_ios": FrontEnds::of(&context.target).minimum(),
-            "architecture": architecture,
+            "architecture": if context.device { "arm64" } else { architecture },
             "profile": if context.release { "release" } else { "debug" },
             "engine_deployment": "in-process",
             "ui_bridge": "c-abi",
@@ -430,7 +430,7 @@ impl Target for SwiftUiIos {
             "languages": app.languages.supported,
             "media": media,
             "resources": app.resources.iter().map(|resource| &resource.name).collect::<Vec<_>>(),
-            "app_bundle": bundle,
+            "app_bundle": if context.device { PathBuf::from("device").join(&bundle) } else { bundle },
         });
         files.push(GeneratedFile::text(
             "build.json",
@@ -442,6 +442,10 @@ impl Target for SwiftUiIos {
         files.extend(bern_target_api::svg::static_files(app, context)?);
         bern_target_api::script::configure(&mut files, context);
         Ok(files)
+    }
+
+    fn package_requires_plan(&self, _context: &BuildContext) -> bool {
+        false
     }
 
     fn plan(
@@ -460,16 +464,8 @@ impl Target for SwiftUiIos {
         let app = &bern_target_api::svg::prepare(app, &context.target);
         let product = product_name(app);
         let output = &context.output_dir;
-        let bundle = output.join(format!("{product}.app"));
-        let (architecture, rust_target, host_target) = architectures();
         let profile = if context.release { "release" } else { "debug" };
         let glue_target = context.workspace_dir.join("target/bern-glue");
-        let rust_output = glue_target.join(rust_target).join(profile);
-        // The command line tools are for the computer that builds and need
-        // no engine, so they build without what the engine links for a device.
-        let tools_target = context.workspace_dir.join("target/bern-tools");
-        let host_output = tools_target.join(host_target).join(profile);
-        let cli = app.app.id.replace('_', "-");
         let path = |path: &std::path::Path| path.display().to_string();
         let cargo = |what: &str, target: &str| {
             let mut args = vec![
@@ -487,25 +483,8 @@ impl Target for SwiftUiIos {
             }
             args
         };
-        let executable = bundle.join(&product);
         let frontends = FrontEnds::of(&context.target);
         let minimum = frontends.minimum();
-        let frameworks = bundle.join("Frameworks");
-        let mut swiftc = swiftc(
-            app,
-            &product,
-            context,
-            "iphonesimulator",
-            &format!("{architecture}-apple-ios{minimum}-simulator"),
-            &rust_output,
-            &executable,
-            frontends,
-            Part::App,
-        );
-        resources::link_simulator_keychain(context, &mut swiftc);
-        let linked_symbols = bundle.join(format!("{product}.dSYM"));
-        let symbols = output.join(format!("{product}.app.dSYM"));
-        let icon_set = output.join(ASSETS).join(format!("{ICON_NAME}.appiconset"));
         let run =
             |description: &str, program: &str, args: Vec<String>, env: Vec<(String, String)>| {
                 BuildStep::Run {
@@ -517,7 +496,27 @@ impl Target for SwiftUiIos {
                 }
             };
 
-        let mut steps = vec![
+        if context.device {
+            return plan_device(app, context, &product, frontends, minimum, profile);
+        }
+
+        let bundle = output.join(format!("{product}.app"));
+        let (architecture, rust_target, host_target) = architectures();
+        let rust_output = glue_target.join(rust_target).join(profile);
+        // The command line tools are for the computer that builds and need
+        // no engine, so they build without what the engine links for a device.
+        let tools_target = context.workspace_dir.join("target/bern-tools");
+        let host_output = tools_target.join(host_target).join(profile);
+        let cli = app.app.id.replace('_', "-");
+        let executable = bundle.join(&product);
+        let frameworks = bundle.join("Frameworks");
+        let mut extra_linker_args = Vec::new();
+        resources::link_simulator_keychain(context, &mut extra_linker_args);
+        let linked_symbols = bundle.join(format!("{product}.dSYM"));
+        let symbols = output.join(format!("{product}.app.dSYM"));
+
+        let mut steps = prune_ios_generated_steps(app, output, frontends);
+        steps.extend([
             BuildStep::Run {
                 description: "Build the Rust engine and bridge for the iOS simulator".into(),
                 program: "cargo".into(),
@@ -578,29 +577,9 @@ impl Target for SwiftUiIos {
                     .chain([PathBuf::from("Info.plist")])
                     .collect(),
             },
-        ];
-        // The asset catalog takes a 1024-pixel icon; a declared
-        // `.appiconset` has its own sizes.
-        let scale = match icon::source(app, "ios", &context.project_dir) {
-            icon::Source::Native(_) => false,
-            _ => {
-                let images = icon::images(app, "ios", &context.project_dir, icon::Shape::Masked)
-                    .map_err(|message| vec![Diagnostic::error(message)])?;
-                icon::largest(&images).size != 1024
-            }
-        };
-        if scale {
-            steps.push(run(
-                "Scale the icon to 1024 pixels",
-                "sips",
-                vec![
-                    "-z".into(),
-                    "1024".into(),
-                    "1024".into(),
-                    path(&icon_set.join(format!("{ICON_NAME}.png"))),
-                ],
-                vec![],
-            ));
+        ]);
+        if let Some(step) = icon_scale_step(app, context)? {
+            steps.push(step);
         }
         steps.extend([
             run(
@@ -625,34 +604,32 @@ impl Target for SwiftUiIos {
                     },
                 ]);
             }
+            steps.push(run(
+                "Link the engine into its framework",
+                "xcrun",
+                engine_link(
+                    "iphonesimulator",
+                    &format!("{architecture}-apple-ios{minimum}-simulator"),
+                    &rust_output,
+                    &frameworks,
+                ),
+                vec![],
+            ));
+            steps.extend(swift_compile_steps(
+                app,
+                &product,
+                context,
+                "iphonesimulator",
+                &format!("{architecture}-apple-ios{MINIMUM_IOS}-simulator"),
+                &rust_output,
+                &ui,
+                frontends,
+                Part::Ui17,
+                "Compile the front end of iOS 17 and later",
+                &format!("iphonesimulator-ui17-{profile}"),
+                Vec::new(),
+            ));
             steps.extend([
-                run(
-                    "Link the engine into its framework",
-                    "xcrun",
-                    engine_link(
-                        "iphonesimulator",
-                        &format!("{architecture}-apple-ios{minimum}-simulator"),
-                        &rust_output,
-                        &frameworks,
-                    ),
-                    vec![],
-                ),
-                run(
-                    "Compile the front end of iOS 17 and later",
-                    "xcrun",
-                    self::swiftc(
-                        app,
-                        &product,
-                        context,
-                        "iphonesimulator",
-                        &format!("{architecture}-apple-ios{MINIMUM_IOS}-simulator"),
-                        &rust_output,
-                        &ui,
-                        frontends,
-                        Part::Ui17,
-                    ),
-                    vec![],
-                ),
                 // As the executable's: beside the bundle.
                 BuildStep::RemoveIfExists {
                     path: output.join(format!("{UI_FRAMEWORK}.framework.dSYM")),
@@ -678,8 +655,21 @@ impl Target for SwiftUiIos {
                 }
             }
         }
-        steps.extend([
-            run("Compile the SwiftUI frontend", "xcrun", swiftc, vec![]),
+        steps.extend(swift_compile_steps(
+            app,
+            &product,
+            context,
+            "iphonesimulator",
+            &format!("{architecture}-apple-ios{minimum}-simulator"),
+            &rust_output,
+            &executable,
+            frontends,
+            Part::App,
+            "Compile the SwiftUI frontend",
+            &format!("iphonesimulator-app-{profile}"),
+            extra_linker_args,
+        ));
+        steps.push(
             // swiftc writes the dSYM next to the executable, inside the
             // bundle; it goes beside the bundle instead.
             run(
@@ -688,7 +678,7 @@ impl Target for SwiftUiIos {
                 vec![path(&linked_symbols), path(&symbols)],
                 vec![],
             ),
-        ]);
+        );
         if context.release {
             steps.push(run(
                 "Strip the symbols the dSYM keeps from the executable",
@@ -789,7 +779,8 @@ impl Target for SwiftUiIos {
         if context.release {
             cargo.push("--release".into());
         }
-        let mut steps = vec![
+        let mut steps = prune_ios_generated_steps(app, output, frontends);
+        steps.extend([
             BuildStep::Run {
                 description: "Build the Rust engine and bridge for iOS devices".into(),
                 program: "cargo".into(),
@@ -808,75 +799,81 @@ impl Target for SwiftUiIos {
             },
             BuildStep::CreateDir { path: dist.clone() },
             BuildStep::RemoveIfExists { path: ipa.clone() },
-            // The simulator's bundle brings the resources, localizations
-            // and Info.plist; what was built for the simulator is replaced.
-            run(
-                "Copy the app",
-                "ditto",
-                vec![path(&output.join(format!("{product}.app"))), path(&staged)],
-            ),
-            BuildStep::RemoveIfExists {
-                path: staged.join("_CodeSignature"),
+            BuildStep::CreateDir {
+                path: staged.clone(),
             },
-            run(
-                "Compile the icon for devices",
-                "xcrun",
-                actool(app, context, &staged, "iphoneos")?,
+            swift_build::stage_device_bundle_mirror(
+                app,
+                context,
+                &output.join(format!("{product}.app")),
+                &staged,
             ),
-        ];
+        ]);
+        if let Some(step) = icon_scale_step(app, context)? {
+            steps.push(step);
+        }
+        steps.push(run(
+            "Compile the icon for devices",
+            "xcrun",
+            actool(app, context, &staged, "iphoneos")?,
+        ));
         let ui = framework(&frameworks, UI_FRAMEWORK);
         if frontends == FrontEnds::Both {
-            steps.extend([
-                run(
-                    "Link the engine into its framework for devices",
-                    "xcrun",
-                    engine_link(
-                        "iphoneos",
-                        &format!("arm64-apple-ios{minimum}"),
-                        &rust_output,
-                        &frameworks,
-                    ),
-                ),
-                run(
-                    "Compile the front end of iOS 17 and later for devices",
-                    "xcrun",
-                    swiftc(
-                        app,
-                        &product,
-                        context,
-                        "iphoneos",
-                        &format!("arm64-apple-ios{MINIMUM_IOS}"),
-                        &rust_output,
-                        &ui,
-                        frontends,
-                        Part::Ui17,
-                    ),
-                ),
-                BuildStep::RemoveIfExists {
-                    path: ui.with_extension("dSYM"),
-                },
-            ]);
-        }
-        steps.extend([
-            run(
-                "Compile the SwiftUI frontend for devices",
+            for name in [ENGINE_FRAMEWORK, UI_FRAMEWORK] {
+                let dir = frameworks.join(format!("{name}.framework"));
+                steps.extend([
+                    BuildStep::CreateDir { path: dir.clone() },
+                    BuildStep::Copy {
+                        from: output.join(format!("Frameworks/{name}.plist")),
+                        to: dir.join("Info.plist"),
+                    },
+                ]);
+            }
+            steps.push(run(
+                "Link the engine into its framework for devices",
                 "xcrun",
-                swiftc(
-                    app,
-                    &product,
-                    context,
+                engine_link(
                     "iphoneos",
                     &format!("arm64-apple-ios{minimum}"),
                     &rust_output,
-                    &executable,
-                    frontends,
-                    Part::App,
+                    &frameworks,
                 ),
-            ),
-            BuildStep::RemoveIfExists {
-                path: staged.join(format!("{product}.dSYM")),
-            },
-        ]);
+            ));
+            steps.extend(swift_compile_steps(
+                app,
+                &product,
+                context,
+                "iphoneos",
+                &format!("arm64-apple-ios{MINIMUM_IOS}"),
+                &rust_output,
+                &ui,
+                frontends,
+                Part::Ui17,
+                "Compile the front end of iOS 17 and later for devices",
+                &format!("iphoneos-ui17-{profile}"),
+                Vec::new(),
+            ));
+            steps.push(BuildStep::RemoveIfExists {
+                path: ui.with_extension("dSYM"),
+            });
+        }
+        steps.extend(swift_compile_steps(
+            app,
+            &product,
+            context,
+            "iphoneos",
+            &format!("arm64-apple-ios{minimum}"),
+            &rust_output,
+            &executable,
+            frontends,
+            Part::App,
+            "Compile the SwiftUI frontend for devices",
+            &format!("iphoneos-app-{profile}"),
+            Vec::new(),
+        ));
+        steps.push(BuildStep::RemoveIfExists {
+            path: staged.join(format!("{product}.dSYM")),
+        });
         if context.release {
             steps.push(run(
                 "Strip the symbols from the executable",
@@ -963,25 +960,24 @@ impl Target for SwiftUiIos {
                 BuildStep::RemoveIfExists {
                     path: staged16.join("_CodeSignature"),
                 },
-                run(
-                    "Compile the front end of iOS 16 for devices",
-                    "xcrun",
-                    swiftc(
-                        app,
-                        &product,
-                        context,
-                        "iphoneos",
-                        &format!("arm64-apple-ios{}", ios16::MINIMUM),
-                        &rust_output,
-                        &executable,
-                        frontends,
-                        Part::App16,
-                    ),
-                ),
-                BuildStep::RemoveIfExists {
-                    path: staged16.join(format!("{product}.dSYM")),
-                },
             ]);
+            steps.extend(swift_compile_steps(
+                app,
+                &product,
+                context,
+                "iphoneos",
+                &format!("arm64-apple-ios{}", ios16::MINIMUM),
+                &rust_output,
+                &executable,
+                frontends,
+                Part::App16,
+                "Compile the front end of iOS 16 for devices",
+                &format!("iphoneos-app16-{profile}"),
+                Vec::new(),
+            ));
+            steps.push(BuildStep::RemoveIfExists {
+                path: staged16.join(format!("{product}.dSYM")),
+            });
             if context.release {
                 steps.push(run(
                     "Strip the symbols from the executable",
@@ -1074,30 +1070,39 @@ fn swift_sources(
     frontends: FrontEnds,
     app_icons: Vec<(String, Vec<bern_target_api::app_icon::Contour>)>,
 ) -> Vec<GeneratedFile> {
-    let sources = [
+    let split_generated = Generator::new(app, Platform::Ios)
+        .with_app_icons(app_icons)
+        .generate_split(app.protocol.fingerprint());
+    let (engine_fields, has_engine) = if frontends == FrontEnds::Current {
+        (Vec::new(), false)
+    } else {
+        ios16::engine_fields_from_sources(split_generated.iter().map(|(_, s)| s.as_str()))
+    };
+    let templates = [
         ("BernRuntime.swift", crate::runtime_with_svg(app, RUNTIME)),
         ("BernMedia.swift", MEDIA.to_string()),
         ("BernStyle.swift", STYLE.to_string()),
         ("BernUIKit.swift", UIKIT.to_string()),
-        (
-            "BernGenerated.swift",
-            Generator::new(app, Platform::Ios)
-                .with_app_icons(app_icons)
-                .generate(app.protocol.fingerprint()),
-        ),
     ];
+    let generated_entries: Vec<(String, String)> = split_generated
+        .into_iter()
+        .map(|(rel, source)| (format!("{}/{rel}", swift_build::GENERATED_DIR), source))
+        .collect();
     let mut files = Vec::new();
     let swift_native: Vec<(String, String)> = crate::native_swift_sources(app)
         .into_iter()
         .map(|(name, _, source)| (name, source.to_string()))
         .collect();
-    for (name, source) in sources.into_iter().map(|(n, s)| (n.to_string(), s)).chain(
-        if frontends == FrontEnds::Current {
+    for (name, source) in templates
+        .into_iter()
+        .map(|(n, s)| (n.to_string(), s))
+        .chain(generated_entries)
+        .chain(if frontends == FrontEnds::Current {
             Vec::new()
         } else {
             swift_native
-        },
-    ) {
+        })
+    {
         match frontends {
             FrontEnds::Current => {
                 files.push(GeneratedFile::text(format!("Sources/{name}"), source));
@@ -1105,19 +1110,19 @@ fn swift_sources(
             FrontEnds::Separate => {
                 files.push(GeneratedFile::text(
                     format!("Sources16/{name}"),
-                    ios16::rewrite(&source),
+                    ios16::rewrite_with_engine_fields(&source, &engine_fields, has_engine),
                 ));
                 files.push(GeneratedFile::text(format!("Sources/{name}"), source));
             }
             FrontEnds::Ios16 => files.push(GeneratedFile::text(
                 format!("Sources/{name}"),
-                ios16::rewrite(&source),
+                ios16::rewrite_with_engine_fields(&source, &engine_fields, has_engine),
             )),
             FrontEnds::Both => {
                 let source = ios16::without_entry(&source);
                 files.push(GeneratedFile::text(
                     format!("Sources/{name}"),
-                    ios16::rewrite(&source),
+                    ios16::rewrite_with_engine_fields(&source, &engine_fields, has_engine),
                 ));
                 files.push(GeneratedFile::text(format!("Sources17/{name}"), source));
             }
@@ -1156,11 +1161,364 @@ fn swift_sources(
     files
 }
 
-/// The `xcrun` arguments that compile the Swift sources with the `sdk`
-/// for `triple`, linking the engine built in `rust_output`, into
-/// `executable`.
+fn prune_ios_generated_steps(
+    app: &Application,
+    output: &Path,
+    frontends: FrontEnds,
+) -> Vec<BuildStep> {
+    let mut steps = vec![swift_build::prune_generated_step(
+        app,
+        Platform::Ios,
+        &output.join("Sources"),
+    )];
+    match frontends {
+        FrontEnds::Both => steps.push(swift_build::prune_generated_step(
+            app,
+            Platform::Ios,
+            &output.join("Sources17"),
+        )),
+        FrontEnds::Separate => steps.push(swift_build::prune_generated_step(
+            app,
+            Platform::Ios,
+            &output.join("Sources16"),
+        )),
+        FrontEnds::Current | FrontEnds::Ios16 => {}
+    }
+    steps
+}
+
+fn icon_scale_step(
+    app: &Application,
+    context: &BuildContext,
+) -> Result<Option<BuildStep>, Vec<Diagnostic>> {
+    let scale = match icon::source(app, "ios", &context.project_dir) {
+        icon::Source::Native(_) => false,
+        _ => {
+            let images = icon::images(app, "ios", &context.project_dir, icon::Shape::Masked)
+                .map_err(|message| vec![Diagnostic::error(message)])?;
+            icon::largest(&images).size != 1024
+        }
+    };
+    if !scale {
+        return Ok(None);
+    }
+    let icon_set = context
+        .output_dir
+        .join(ASSETS)
+        .join(format!("{ICON_NAME}.appiconset"));
+    Ok(Some(BuildStep::Run {
+        description: "Scale the icon to 1024 pixels".into(),
+        program: "sips".into(),
+        args: vec![
+            "-z".into(),
+            "1024".into(),
+            "1024".into(),
+            icon_set
+                .join(format!("{ICON_NAME}.png"))
+                .display()
+                .to_string(),
+        ],
+        cwd: context.output_dir.clone(),
+        env: Vec::new(),
+    }))
+}
+
+/// Build an installable physical iOS/iPadOS `.app` bundle directly for
+/// `aarch64-apple-ios` under `<output>/device/<Product>.app`, skipping the
+/// simulator build and Mac host CLI.
+fn plan_device(
+    app: &Application,
+    context: &bern_target_api::BuildRequest<'_>,
+    product: &str,
+    frontends: FrontEnds,
+    minimum: &str,
+    profile: &str,
+) -> Result<BuildPlan, Vec<Diagnostic>> {
+    let output = &context.output_dir;
+    let glue_target = context.workspace_dir.join("target/bern-glue");
+    let rust_output = glue_target.join(DEVICE_TARGET).join(profile);
+    let device_dir = output.join("device");
+    let bundle = device_dir.join(format!("{product}.app"));
+    let executable = bundle.join(product);
+    let frameworks = bundle.join("Frameworks");
+    let linked_symbols = bundle.join(format!("{product}.dSYM"));
+    let symbols = device_dir.join(format!("{product}.app.dSYM"));
+    let path = |p: &Path| p.display().to_string();
+    let run = |description: &str, program: &str, args: Vec<String>| BuildStep::Run {
+        description: description.into(),
+        program: program.into(),
+        args,
+        cwd: output.clone(),
+        env: Vec::new(),
+    };
+    let mut cargo = vec![
+        "build".to_string(),
+        "--lib".into(),
+        "--manifest-path".into(),
+        path(&output.join("glue/Cargo.toml")),
+        "--target".into(),
+        DEVICE_TARGET.into(),
+        "--target-dir".into(),
+        path(&glue_target),
+    ];
+    if context.release {
+        cargo.push("--release".into());
+    }
+    let mut steps = prune_ios_generated_steps(app, output, frontends);
+    steps.extend([
+        BuildStep::Run {
+            description: "Build the Rust engine and bridge for iOS devices".into(),
+            program: "cargo".into(),
+            args: crate::listing_native_libs(&cargo, &crate::native_libs_file(&rust_output)),
+            cwd: output.join("glue"),
+            env: vec![(
+                "IPHONEOS_DEPLOYMENT_TARGET".to_string(),
+                frontends.engine_minimum().to_string(),
+            )],
+        },
+        BuildStep::CreateDir {
+            path: device_dir.clone(),
+        },
+        BuildStep::CreateDir {
+            path: bundle.clone(),
+        },
+        swift_build::stage_device_bundle_mirror(
+            app,
+            context,
+            &output.join(format!("{product}.app")),
+            &bundle,
+        ),
+    ]);
+    if let Some(step) = icon_scale_step(app, context)? {
+        steps.push(step);
+    }
+    steps.extend([
+        run(
+            "Compile the icon for devices",
+            "xcrun",
+            actool(app, context, &bundle, "iphoneos")?,
+        ),
+        BuildStep::RemoveIfExists {
+            path: symbols.clone(),
+        },
+    ]);
+    let ui = framework(&frameworks, UI_FRAMEWORK);
+    if frontends == FrontEnds::Both {
+        for name in [ENGINE_FRAMEWORK, UI_FRAMEWORK] {
+            let dir = frameworks.join(format!("{name}.framework"));
+            steps.extend([
+                BuildStep::CreateDir { path: dir.clone() },
+                BuildStep::Copy {
+                    from: output.join(format!("Frameworks/{name}.plist")),
+                    to: dir.join("Info.plist"),
+                },
+            ]);
+        }
+        steps.push(run(
+            "Link the engine into its framework for devices",
+            "xcrun",
+            engine_link(
+                "iphoneos",
+                &format!("arm64-apple-ios{minimum}"),
+                &rust_output,
+                &frameworks,
+            ),
+        ));
+        steps.extend(swift_compile_steps(
+            app,
+            product,
+            context,
+            "iphoneos",
+            &format!("arm64-apple-ios{MINIMUM_IOS}"),
+            &rust_output,
+            &ui,
+            frontends,
+            Part::Ui17,
+            "Compile the front end of iOS 17 and later for devices",
+            &format!("iphoneos-ui17-{profile}"),
+            Vec::new(),
+        ));
+        steps.extend([
+            BuildStep::RemoveIfExists {
+                path: device_dir.join(format!("{UI_FRAMEWORK}.framework.dSYM")),
+            },
+            run(
+                "Move the framework's debug symbols out of the bundle",
+                "mv",
+                vec![
+                    path(&ui.with_extension("dSYM")),
+                    path(&device_dir.join(format!("{UI_FRAMEWORK}.framework.dSYM"))),
+                ],
+            ),
+        ]);
+        if context.release {
+            for binary in [ui.clone(), framework(&frameworks, ENGINE_FRAMEWORK)] {
+                steps.push(run(
+                    "Strip the symbols the dSYM keeps from a framework",
+                    "xcrun",
+                    vec!["strip".into(), "-S".into(), "-x".into(), path(&binary)],
+                ));
+            }
+        }
+    }
+    steps.extend(swift_compile_steps(
+        app,
+        product,
+        context,
+        "iphoneos",
+        &format!("arm64-apple-ios{minimum}"),
+        &rust_output,
+        &executable,
+        frontends,
+        Part::App,
+        "Compile the SwiftUI frontend for devices",
+        &format!("iphoneos-app-{profile}"),
+        Vec::new(),
+    ));
+    steps.push(run(
+        "Move the debug symbols out of the bundle",
+        "mv",
+        vec![path(&linked_symbols), path(&symbols)],
+    ));
+    if context.release {
+        steps.push(run(
+            "Strip the symbols the dSYM keeps from the executable",
+            "xcrun",
+            vec!["strip".into(), "-S".into(), "-x".into(), path(&executable)],
+        ));
+    }
+    let mark = |plist: PathBuf| {
+        run(
+            "Mark the app for devices",
+            "plutil",
+            vec![
+                "-replace".into(),
+                "CFBundleSupportedPlatforms".into(),
+                "-json".into(),
+                r#"["iPhoneOS"]"#.into(),
+                path(&plist),
+            ],
+        )
+    };
+    steps.push(mark(bundle.join("Info.plist")));
+    if frontends == FrontEnds::Both {
+        for name in [ENGINE_FRAMEWORK, UI_FRAMEWORK] {
+            steps.push(mark(
+                frameworks.join(format!("{name}.framework/Info.plist")),
+            ));
+        }
+    }
+
+    let dev_identity = std::env::var("BERN_IOS_SIGNING_IDENTITY")
+        .ok()
+        .filter(|v| !v.trim().is_empty());
+    let dev_profile = std::env::var("BERN_IOS_PROVISIONING_PROFILE")
+        .ok()
+        .filter(|v| !v.trim().is_empty());
+    let dev_bundle_id = std::env::var("BERN_IOS_BUNDLE_ID")
+        .ok()
+        .filter(|v| !v.trim().is_empty());
+
+    let mut notes = Vec::new();
+    let partial_signing_env =
+        dev_identity.is_some() || dev_profile.is_some() || dev_bundle_id.is_some();
+    if let (Some(identity), Some(profile_path)) = (dev_identity, dev_profile) {
+        if let Some(bundle_id) = dev_bundle_id {
+            steps.push(run(
+                "Override the device bundle identifier",
+                "plutil",
+                vec![
+                    "-replace".into(),
+                    "CFBundleIdentifier".into(),
+                    "-string".into(),
+                    bundle_id,
+                    path(&bundle.join("Info.plist")),
+                ],
+            ));
+        }
+        steps.push(BuildStep::Copy {
+            from: PathBuf::from(&profile_path),
+            to: bundle.join("embedded.mobileprovision"),
+        });
+        if frontends == FrontEnds::Both {
+            for name in [ENGINE_FRAMEWORK, UI_FRAMEWORK] {
+                let dir = frameworks.join(format!("{name}.framework"));
+                steps.push(run(
+                    "Sign a framework for devices",
+                    "codesign",
+                    vec![
+                        "--force".into(),
+                        "--sign".into(),
+                        identity.clone(),
+                        "--timestamp=none".into(),
+                        path(&dir),
+                    ],
+                ));
+            }
+        }
+        let entitlements_plist = device_dir.join("entitlements.plist");
+        let decoded_profile = device_dir.join("profile.plist");
+        steps.push(BuildStep::Run {
+            description: "Sign the app with the developer provisioning profile".into(),
+            program: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                "set -eu; security cms -D -i \"$1\" > \"$2\"; /usr/libexec/PlistBuddy -x -c 'Print :Entitlements' \"$2\" > \"$3\"; codesign --force --sign \"$4\" --entitlements \"$3\" --timestamp=none \"$5\"; rm -f \"$2\"".into(),
+                "_".into(),
+                profile_path,
+                path(&decoded_profile),
+                path(&entitlements_plist),
+                identity,
+                path(&bundle),
+            ],
+            cwd: output.clone(),
+            env: Vec::new(),
+        });
+        notes.push(format!(
+            "signed for physical devices; install with `xcrun devicectl device install app --device <UDID> {}`",
+            bundle.display()
+        ));
+    } else {
+        if frontends == FrontEnds::Both {
+            for name in [ENGINE_FRAMEWORK, UI_FRAMEWORK] {
+                let dir = frameworks.join(format!("{name}.framework"));
+                steps.push(run(
+                    "Sign a framework ad hoc",
+                    "codesign",
+                    vec!["--force".into(), "--sign".into(), "-".into(), path(&dir)],
+                ));
+            }
+        }
+        steps.push(run(
+            "Sign the app ad hoc",
+            "codesign",
+            vec!["--force".into(), "--sign".into(), "-".into(), path(&bundle)],
+        ));
+        if partial_signing_env {
+            notes.push(
+                "incomplete iOS device signing configuration: both BERN_IOS_SIGNING_IDENTITY and BERN_IOS_PROVISIONING_PROFILE must be set together; fell back to ad-hoc signing"
+                    .into(),
+            );
+        } else {
+            notes.push(
+                "the device bundle is signed ad hoc; set BERN_IOS_SIGNING_IDENTITY and BERN_IOS_PROVISIONING_PROFILE (and optionally BERN_IOS_BUNDLE_ID) to sign directly for a physical device"
+                    .into(),
+            );
+        }
+    }
+
+    Ok(BuildPlan {
+        steps,
+        notes,
+        run: None,
+        products: vec![bundle, symbols],
+    })
+}
+
+/// Build steps that compile the iOS Swift sources with the `sdk` for `triple`,
+/// linking the engine built in `rust_output`, into `executable`.
 #[allow(clippy::too_many_arguments)]
-fn swiftc(
+fn swift_compile_steps(
     app: &Application,
     product: &str,
     context: &BuildContext,
@@ -1170,7 +1528,10 @@ fn swiftc(
     executable: &Path,
     frontends: FrontEnds,
     part: Part,
-) -> Vec<String> {
+    description: &str,
+    bucket: &str,
+    extra_linker_args: Vec<String>,
+) -> Vec<BuildStep> {
     let path = |path: &Path| path.display().to_string();
     let header = context.output_dir.join("Sources/bern.h");
     let (sources, module) = match part {
@@ -1211,7 +1572,7 @@ fn swiftc(
             "-no_warn_duplicate_libraries".into(),
         ]
     };
-    let mut args = vec![
+    let mut base_args = vec![
         "--sdk".to_string(),
         sdk.into(),
         "swiftc".into(),
@@ -1219,14 +1580,14 @@ fn swiftc(
         "6".into(),
         "-parse-as-library".into(),
         "-module-name".into(),
-        module,
+        module.clone(),
         "-target".into(),
         triple.into(),
         "-import-objc-header".into(),
         path(&header),
     ];
-    args.extend(engine);
-    args.extend([
+    base_args.extend(engine);
+    base_args.extend([
         "-framework".to_string(),
         "SwiftUI".into(),
         "-framework".into(),
@@ -1243,7 +1604,7 @@ fn swiftc(
         path(&context.workspace_dir.join("target/bern-swift-module-cache")),
     ]);
     if part == Part::Ui17 {
-        args.extend([
+        base_args.extend([
             "-emit-library".to_string(),
             "-Xlinker".into(),
             "-install_name".into(),
@@ -1251,43 +1612,48 @@ fn swiftc(
             format!("@rpath/{UI_FRAMEWORK}.framework/{UI_FRAMEWORK}"),
         ]);
     }
-    args.extend(if context.release {
-        vec![
-            "-Osize".to_string(),
-            "-whole-module-optimization".into(),
-            "-g".into(),
-            "-Xlinker".into(),
-            "-dead_strip".into(),
-        ]
-    } else {
-        vec!["-Onone".to_string(), "-g".into()]
-    });
-    for file in SOURCES {
-        args.push(path(&sources.join(file)));
-    }
+    let mut swift_files: Vec<PathBuf> = TEMPLATE_SOURCES
+        .iter()
+        .map(|file| sources.join(file))
+        .collect();
+    swift_files.extend(swift_build::generated_swift_paths(
+        app,
+        Platform::Ios,
+        &sources,
+    ));
     if frontends == FrontEnds::Current {
-        for file in crate::native_swift_paths(app, context) {
-            args.push(path(&file));
-        }
+        swift_files.extend(crate::native_swift_paths(app, context));
     } else {
         for (name, _, _) in crate::native_swift_sources(app) {
-            args.push(path(&sources.join(name)));
+            swift_files.push(sources.join(name));
         }
     }
     match (part, frontends) {
-        (Part::Ui17, _) => args.push(path(&sources.join("BernEntry17.swift"))),
+        (Part::Ui17, _) => swift_files.push(sources.join("BernEntry17.swift")),
         (Part::App, FrontEnds::Current | FrontEnds::Separate) => {}
         (Part::App16, _) | (Part::App, FrontEnds::Ios16) => {
-            args.push(path(&sources.join("BernCompat16.swift")));
+            swift_files.push(sources.join("BernCompat16.swift"));
         }
         (Part::App, FrontEnds::Both) => {
-            args.push(path(&sources.join("BernCompat16.swift")));
-            args.push(path(&sources.join("BernLaunch16.swift")));
+            swift_files.push(sources.join("BernCompat16.swift"));
+            swift_files.push(sources.join("BernLaunch16.swift"));
         }
     }
-    args.push("-o".into());
-    args.push(path(executable));
-    args
+    let build_dir = context.output_dir.join("swift-build").join(bucket);
+    swift_build::compile_steps(swift_build::SwiftCompileSpec {
+        description,
+        program: "xcrun",
+        base_args,
+        extra_linker_args,
+        swift_files,
+        output_path: executable,
+        module_name: &module,
+        emit_library: part == Part::Ui17,
+        release: context.release,
+        build_dir: &build_dir,
+        cwd: &context.output_dir,
+        env: Vec::new(),
+    })
 }
 
 /// The `xcrun` arguments that compile the asset catalog into `bundle` for

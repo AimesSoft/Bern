@@ -18,8 +18,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-#[path = "support/cache.rs"]
-mod cache;
+mod support;
 
 fn workspace() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -468,14 +467,14 @@ fn typecheck(output: &Path, sdk: AppleSdk) {
         .arg("-target")
         .arg(target)
         .arg("-module-cache-path")
-        .arg(cache::module_cache(&workspace()))
+        .arg(support::cache::module_cache(&workspace()))
         .arg("-import-objc-header")
         .arg(sources.join("bern.h"))
         .arg(sources.join("BernRuntime.swift"))
         .arg(sources.join("BernMedia.swift"))
         .arg(sources.join("BernStyle.swift"))
         .arg(sources.join(platform_file))
-        .arg(sources.join("BernGenerated.swift"))
+        .args(support::generated_swift_files(&sources))
         .output()
         .unwrap();
     assert!(
@@ -488,7 +487,7 @@ fn typecheck(output: &Path, sdk: AppleSdk) {
 #[test]
 fn macos_generates_and_typechecks_borderless_attached_and_text_effect() {
     let output = generate_for("macos", &SwiftUiMacos);
-    let swift = std::fs::read_to_string(output.join("Sources/BernGenerated.swift")).unwrap();
+    let swift = support::read_generated_swift(&output.join("Sources"));
 
     for expected in [
         // Borderless window behavior and properties
@@ -1060,7 +1059,7 @@ fn floating_panel_drag_area_hide_on_deactivate_and_multi_key_codegen_and_typeche
     let app = floating_panels_app();
 
     let macos = generate_app_for(&app, "panels", "macos", &SwiftUiMacos);
-    let macos_swift = std::fs::read_to_string(macos.join("Sources/BernGenerated.swift")).unwrap();
+    let macos_swift = support::read_generated_swift(&macos.join("Sources"));
 
     for expected in [
         // WindowDragArea modifier
@@ -1106,7 +1105,7 @@ fn floating_panel_drag_area_hide_on_deactivate_and_multi_key_codegen_and_typeche
 
     // Non-macOS Apple targets: iOS (in-app virtual sheets & floating utility panels), tvOS, watchOS.
     let ios = generate_app_for(&app, "panels", "ios", &SwiftUiIos);
-    let ios_swift = std::fs::read_to_string(ios.join("Sources/BernGenerated.swift")).unwrap();
+    let ios_swift = support::read_generated_swift(&ios.join("Sources"));
     for expected in [
         r#"case "inspector":"#,
         "BernWindow3(key: key)",
@@ -1684,7 +1683,7 @@ enum PanelRuntimeTest {
             &format!("{arch}-apple-macos{MINIMUM_MACOS}"),
             "-module-cache-path",
         ])
-        .arg(cache::module_cache(&workspace()))
+        .arg(support::cache::module_cache(&workspace()))
         .arg("-import-objc-header")
         .arg(&bridging)
         .arg(&runtime_copy)

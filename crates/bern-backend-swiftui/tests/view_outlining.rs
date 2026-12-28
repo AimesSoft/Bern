@@ -7,6 +7,8 @@ use bern_target_api::{BuildContext, Framework, Target};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+mod support;
+
 fn workspace() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
@@ -100,11 +102,7 @@ platform = "ios"
         release: false,
     };
     let generated = SwiftUiIos.generate(&compiled.app, &ctx).expect("generate");
-    let main_swift = generated
-        .iter()
-        .find(|f| f.path == Path::new("Sources/BernGenerated.swift"))
-        .map(|f| String::from_utf8(f.contents.clone()).expect("utf8"))
-        .expect("BernGenerated.swift");
+    let main_swift = support::collect_generated_swift(&generated, "Sources");
     let eject_options = bern_target_api::EjectOptions {
         engine: bern_target_api::EjectEngine::Source,
         with_cli: false,

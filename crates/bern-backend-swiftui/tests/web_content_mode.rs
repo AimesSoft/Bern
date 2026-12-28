@@ -5,6 +5,8 @@ use bern_backend_swiftui::{SwiftUiIos, SwiftUiMacos};
 use bern_target_api::{BuildContext, Framework, Target, feature};
 use std::path::{Path, PathBuf};
 
+mod support;
+
 fn workspace() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
@@ -139,11 +141,7 @@ WebPage(url: app.url, user_agent: app.agent, content_mode: desktop) => app.close
     };
     let files = SwiftUiIos.generate(&app, &context).unwrap();
     for sources in ["Sources", "Sources17"] {
-        let file = files
-            .iter()
-            .find(|file| file.path == Path::new(sources).join("BernGenerated.swift"))
-            .unwrap();
-        let swift = std::str::from_utf8(&file.contents).unwrap();
+        let swift = support::collect_generated_swift(&files, sources);
         assert_eq!(swift.matches("contentMode: .auto").count(), 2, "{swift}");
         for mode in ["mobile", "desktop"] {
             assert_eq!(

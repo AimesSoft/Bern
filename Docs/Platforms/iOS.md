@@ -52,8 +52,18 @@ ui = "swiftui"
 ## Build, run, and debug
 
 ```bash
-# Build for the iOS simulator
+# Build for the iOS simulator (incremental split SwiftUI + debug Rust)
 bern build --target ios
+
+# Build directly for a physical iPhone/iPad under target/bern/ios/device/
+# (skips the simulator build and Mac host CLI; preserves workspace [profile.dev.package.*] optimizations)
+bern build --target ios --device
+
+# Optional: sign the physical device bundle directly with a development certificate & profile
+BERN_IOS_SIGNING_IDENTITY="Apple Development: ..." \
+BERN_IOS_PROVISIONING_PROFILE="/path/to/profile.mobileprovision" \
+BERN_IOS_BUNDLE_ID="com.example.tasks.dev" \
+bern build --target ios --device
 
 # Boot/reuse an iOS simulator, install the app, and launch it with local IPC wired up
 bern run --target ios
@@ -91,6 +101,8 @@ Useful debugging environment variables (pass through `SIMCTL_CHILD_*` when launc
 bern package --target ios
 ```
 
-`bern package --target ios` builds the release arm64 device bundle and writes an ad-hoc `.ipa` under `target/bern/dist/` (or two `.ipa` files when `packages = "separate"`).
+`bern package --target ios` builds the release arm64 device bundle directly (without running a redundant simulator build first) and writes an ad-hoc `.ipa` under `target/bern/dist/` (or two `.ipa` files when `packages = "separate"`).
+
+Generated SwiftUI views and windows are emitted as split per-component Swift files under `Sources/Generated/`: debug builds compile them with `swiftc -incremental` and `-output-file-map` across all CPU cores, while release builds keep `-Osize -whole-module-optimization -dead_strip` with multi-threaded codegen (`-num-threads`) so `.ipa` bundle size stays compact.
 
 Because Apple requires a distribution or development provisioning profile and signing certificate for installation on physical devices or TestFlight/App Store uploads, re-sign the generated `.ipa` with your team certificate and provisioning profile before deploying to devices or submitting via Xcode / `xcrun altool` / Transporter.

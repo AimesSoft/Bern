@@ -199,13 +199,55 @@ pub fn framework_plist(name: &str, identifier: &str, minimum: &str) -> String {
 
 /// The source of the iOS 16 front end from the source of the other.
 pub fn rewrite(source: &str) -> String {
+    let engine_fields = extract_engine_fields(source);
+    let has_engine = !engine_fields.is_empty() || source.contains("final class BernEngine");
+    rewrite_with_engine_fields(source, &engine_fields, has_engine)
+}
+
+/// Extract the `(index, prop_name)` field list and engine presence across a
+/// collection of split Swift source files so every file can be rewritten with
+/// full knowledge of `BernEngine`.
+pub fn engine_fields_from_sources<'a>(
+    sources: impl IntoIterator<Item = &'a str>,
+) -> (Vec<(usize, String)>, bool) {
+    let mut fields = Vec::new();
+    let mut has_engine = false;
+    for source in sources {
+        if source.contains("final class BernEngine") {
+            has_engine = true;
+            let extracted = extract_engine_fields(source);
+            if !extracted.is_empty() {
+                fields = extracted;
+            }
+        }
+    }
+    (fields, has_engine)
+}
+
+/// Rewrite one Swift source file for the iOS 16 front end using `engine_fields`
+/// and `has_engine` previously discovered from the module's `BernEngine` file.
+pub fn rewrite_with_engine_fields(
+    source: &str,
+    engine_fields: &[(usize, String)],
+    has_engine: bool,
+) -> String {
     let mut text = source.to_string();
     for (call, replacement) in CALLS {
         text = text.replace(call, replacement);
     }
     let text = named_spaces(&text);
-    let engine_fields = extract_engine_fields(&text);
-    let has_engine = !engine_fields.is_empty() || text.contains("final class BernEngine");
+    let local_fields = if engine_fields.is_empty() {
+        extract_engine_fields(&text)
+    } else {
+        Vec::new()
+    };
+    let effective_fields = if engine_fields.is_empty() {
+        local_fields.as_slice()
+    } else {
+        engine_fields
+    };
+    let effective_has_engine =
+        has_engine || !effective_fields.is_empty() || text.contains("final class BernEngine");
     let lines: Vec<String> = text
         .lines()
         .filter(|line| {
@@ -213,15 +255,15 @@ pub fn rewrite(source: &str) -> String {
                 .iter()
                 .any(|drop| line.trim_start().starts_with(drop))
         })
-        .map(|line| environment(line, has_engine))
+        .map(|line| environment(line, effective_has_engine))
         .collect();
-    let mut out = views(&classes(scroll_anchors(lines)), &engine_fields).join("\n");
+    let mut out = views(&classes(scroll_anchors(lines)), effective_fields).join("\n");
     out.push('\n');
     out
 }
 
 /// Extract `(index, prop_name)` pairs from `BernEngine.bernApply`.
-fn extract_engine_fields(source: &str) -> Vec<(usize, String)> {
+pub fn extract_engine_fields(source: &str) -> Vec<(usize, String)> {
     let mut in_engine = false;
     let mut depth = 0i32;
     let mut fields = Vec::new();

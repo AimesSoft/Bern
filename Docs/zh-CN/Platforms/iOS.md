@@ -52,8 +52,18 @@ ui = "swiftui"
 ## 构建、运行与调试
 
 ```bash
-# 为 iOS 模拟器构建
+# 为 iOS 模拟器构建（多文件分片增量 SwiftUI + Debug Rust）
 bern build --target ios
+
+# 直接为物理 iPhone / iPad 真机构建到 target/bern/ios/device/
+# （跳过模拟器构建与宿主机 CLI，保留工作区 [profile.dev.package.*] 优化配置）
+bern build --target ios --device
+
+# 可选：传入开发证书与描述文件，直接产出可安装到真机的已签名 .app
+BERN_IOS_SIGNING_IDENTITY="Apple Development: ..." \
+BERN_IOS_PROVISIONING_PROFILE="/path/to/profile.mobileprovision" \
+BERN_IOS_BUNDLE_ID="com.example.tasks.dev" \
+bern build --target ios --device
 
 # 启动/复用 iOS 模拟器、安装应用并自动打通本地 IPC
 bern run --target ios
@@ -91,6 +101,8 @@ target/bern/ios/bin/tasks --engine ios window screenshot --output ios.png
 bern package --target ios
 ```
 
-`bern package --target ios` 会编译 arm64 真机 Release 包，并在 `target/bern/dist/` 下生成 ad-hoc 签名的 `.ipa`（若配置 `packages = "separate"`，则生成两个 `.ipa`）。
+`bern package --target ios` 会直接编译 arm64 真机 Release 包（不再冗余构建模拟器版本），并在 `target/bern/dist/` 下生成 ad-hoc 签名的 `.ipa`（若配置 `packages = "separate"`，则生成两个 `.ipa`）。
+
+生成的 SwiftUI 视图与窗口代码会按组件拆分输出到 `Sources/Generated/`：Debug 构建自动启用 `swiftc -incremental` 与 `-output-file-map` 多核增量编译；Release 构建保持 `-Osize -whole-module-optimization -dead_strip` 并启用多线程优化（`-num-threads`），在提速的同时保持 `.ipa` 包体紧凑。
 
 由于安装到真机或上架 TestFlight / App Store 需要 Apple 开发者证书与描述文件（Provisioning Profile），对外分发或安装到真机前请使用团队证书与描述文件对生成的 `.ipa` 重新签名，再通过 Xcode 或 Transporter 提交。

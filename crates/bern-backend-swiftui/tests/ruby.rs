@@ -151,8 +151,7 @@ platform = "{platform}"
 }
 
 fn assert_generated(output: &Path, sources: &str) {
-    let generated =
-        std::fs::read_to_string(output.join(sources).join("BernGenerated.swift")).unwrap();
+    let generated = support::read_generated_swift(&output.join(sources));
     for expected in [
         "BernRubyText(text:",
         "ruby: \"\"",

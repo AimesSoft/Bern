@@ -254,7 +254,7 @@ fn generate(name: &str, target: &dyn Target, paste: bool) -> String {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, &file.contents).unwrap();
     }
-    std::fs::read_to_string(output.join("Sources/BernGenerated.swift")).unwrap()
+    support::read_generated_swift(&output.join("Sources"))
 }
 
 #[test]
@@ -382,7 +382,7 @@ fn typecheck(name: &str) {
         .arg(sources.join("BernMedia.swift"))
         .arg(sources.join("BernStyle.swift"))
         .arg(sources.join(platform))
-        .arg(sources.join("BernGenerated.swift"))
+        .args(support::generated_swift_files(&sources))
         .output()
         .unwrap();
     assert!(

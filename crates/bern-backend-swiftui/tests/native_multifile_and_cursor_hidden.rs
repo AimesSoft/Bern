@@ -9,6 +9,8 @@ use bern_target_api::eject::{EjectEngine, EjectOptions};
 use bern_target_api::{BuildContext, BuildStep, Framework, Target, TargetConfig};
 use std::path::{Path, PathBuf};
 
+mod support;
+
 fn workspace() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
@@ -244,15 +246,7 @@ fn swiftui_multifile_native_view_plan_and_eject() {
     // macOS plan passes entry + both companion `.swift` files to swiftc.
     let mac_ctx = build_context(&config, out_mac.clone(), mac_target.clone());
     let mac_files = SwiftUiMacos.generate(app, &mac_ctx).unwrap();
-    let generated_swift = String::from_utf8(
-        mac_files
-            .iter()
-            .find(|f| f.path == Path::new("Sources/BernGenerated.swift"))
-            .unwrap()
-            .contents
-            .clone(),
-    )
-    .unwrap();
+    let generated_swift = support::collect_generated_swift(&mac_files, "Sources");
     assert!(
         generated_swift.contains(".bernCursorHidden(bernEngine.hideCursor)"),
         "expected `.bernCursorHidden` in generated Swift:\n{generated_swift}"

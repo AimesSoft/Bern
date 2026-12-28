@@ -169,13 +169,8 @@ fn touch_gestures_compile_for_both_ios_frontends() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, &file.contents).unwrap();
     }
-    let read = |path: &str| std::fs::read_to_string(output.join(path)).unwrap();
-
-    for path in [
-        "Sources/BernGenerated.swift",
-        "Sources17/BernGenerated.swift",
-    ] {
-        let source = read(path);
+    for sources in ["Sources", "Sources17"] {
+        let source = support::read_generated_swift(&output.join(sources));
         assert!(source.contains(".bernDoubleTap(single:"), "{source}");
         assert!(
             source.contains("continuous: true, active: SwiftUI.Binding"),

@@ -245,10 +245,10 @@ fn check_macos_front_end(root: &Path, output: &Path) {
         "BernMedia.swift",
         "BernStyle.swift",
         "BernAppKit.swift",
-        "BernGenerated.swift",
     ] {
         command.arg(sources.join(file));
     }
+    command.args(support::generated_swift_files(&sources));
     let result = command.output().unwrap();
     assert!(
         result.status.success(),
@@ -297,10 +297,10 @@ fn check_watchos_front_end(root: &Path, output: &Path) {
         "BernMedia.swift",
         "BernStyle.swift",
         "BernWatchKit.swift",
-        "BernGenerated.swift",
     ] {
         command.arg(sources.join(file));
     }
+    command.args(support::generated_swift_files(&sources));
     let result = command.output().unwrap();
     assert!(
         result.status.success(),
@@ -326,7 +326,7 @@ fn modal_anchor_codegen_host_isolation_and_four_platform_typecheck() {
     let macos_files = SwiftUiMacos.generate(&macos_app, &macos_ctx).unwrap();
     write_files(&macos_out, &macos_files);
 
-    let generated = std::fs::read_to_string(macos_out.join("Sources/BernGenerated.swift")).unwrap();
+    let generated = support::read_generated_swift(&macos_out.join("Sources"));
     // Toolbar IconButton uses inner-label anchor tracking so native toolbar glass stays intact.
     assert!(
         generated.contains("BernAnchorTrigger(name: \"compose\", trackOuter: false) { bernActivateAnchor, bernAnchorToken in"),

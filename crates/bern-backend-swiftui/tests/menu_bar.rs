@@ -255,7 +255,7 @@ fn generate(name: &str, target: &dyn Target) -> String {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, &file.contents).unwrap();
     }
-    std::fs::read_to_string(output.join("Sources/BernGenerated.swift")).unwrap()
+    support::read_generated_swift(&output.join("Sources"))
 }
 
 #[test]
@@ -412,7 +412,7 @@ fn typecheck(name: &str) {
         .arg(sources.join("BernMedia.swift"))
         .arg(sources.join("BernStyle.swift"))
         .arg(sources.join(platform))
-        .arg(sources.join("BernGenerated.swift"))
+        .args(support::generated_swift_files(&sources))
         .output()
         .unwrap();
     assert!(
@@ -551,7 +551,7 @@ platform = "macos"
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, &file.contents).unwrap();
     }
-    let swift = std::fs::read_to_string(output.join("Sources/BernGenerated.swift")).unwrap();
+    let swift = support::read_generated_swift(&output.join("Sources"));
 
     for expected in [
         "struct BernMenuBar: Commands {",
@@ -631,7 +631,7 @@ platform = "macos"
         .arg(sources.join("BernMedia.swift"))
         .arg(sources.join("BernStyle.swift"))
         .arg(sources.join("BernAppKit.swift"))
-        .arg(sources.join("BernGenerated.swift"))
+        .args(support::generated_swift_files(&sources))
         .output()
         .unwrap();
     assert!(
@@ -736,7 +736,7 @@ fn emit_target(
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, &file.contents).unwrap();
     }
-    std::fs::read_to_string(output.join("Sources/BernGenerated.swift")).unwrap()
+    support::read_generated_swift(&output.join("Sources"))
 }
 
 #[test]

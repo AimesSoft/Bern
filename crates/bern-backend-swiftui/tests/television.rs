@@ -10,8 +10,7 @@ use bern_target_api::{
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-#[path = "support/cache.rs"]
-mod cache;
+mod support;
 
 fn workspace() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -190,7 +189,7 @@ fn showcase_builds_for_the_apple_tv_simulator() {
             if bundle_id == "dev.bern.showcase"
     ));
 
-    let generated = std::fs::read_to_string(output.join("Sources/BernGenerated.swift")).unwrap();
+    let generated = support::read_generated_swift(&output.join("Sources"));
     for expected in ["import UIKit", "BernVirtualHost(initial: [])"] {
         assert!(
             generated.contains(expected),
@@ -439,7 +438,7 @@ fn a_television_keeps_its_layout_and_the_remote_stands_for_keys() {
         &output,
         &SwiftUiTvos.generate(&compiled.app, &context).unwrap(),
     );
-    let generated = std::fs::read_to_string(output.join("Sources/BernGenerated.swift")).unwrap();
+    let generated = support::read_generated_swift(&output.join("Sources"));
     for expected in [
         // The television's text sizes, keys that type, a search that
         // suggests, and tvOS's drawn switch, segments and labelled menu.
@@ -483,7 +482,7 @@ fn a_television_keeps_its_layout_and_the_remote_stands_for_keys() {
         &output,
         &SwiftUiMacos.generate(&compiled.app, &context).unwrap(),
     );
-    let generated = std::fs::read_to_string(output.join("Sources/BernGenerated.swift")).unwrap();
+    let generated = support::read_generated_swift(&output.join("Sources"));
     for forbidden in ["BernSegments", "BernFocusSwitchStyle", "bernSceneBodySize"] {
         assert!(
             !generated.contains(forbidden),
@@ -557,14 +556,14 @@ fn typecheck(root: &Path, output: &Path, system: Apple) {
         .arg("-target")
         .arg(target)
         .arg("-module-cache-path")
-        .arg(cache::module_cache(root))
+        .arg(support::cache::module_cache(root))
         .arg("-import-objc-header")
         .arg(sources.join("bern.h"))
         .arg(sources.join("BernRuntime.swift"))
         .arg(sources.join("BernMedia.swift"))
         .arg(sources.join("BernStyle.swift"))
         .arg(sources.join(platform))
-        .arg(sources.join("BernGenerated.swift"))
+        .args(support::generated_swift_files(&sources))
         .output()
         .unwrap();
     assert!(

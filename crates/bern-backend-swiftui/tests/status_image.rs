@@ -7,8 +7,7 @@ use bern_target_api::{BuildContext, Framework, Target};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-#[path = "support/cache.rs"]
-mod cache;
+mod support;
 
 fn workspace() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -190,14 +189,16 @@ fn the_menu_bar_shows_the_status_items_own_picture_as_a_template() {
         .steps
         .iter()
         .find_map(|step| match step {
-            bern_target_api::BuildStep::Mirror { keep, .. } => Some(keep),
+            bern_target_api::BuildStep::Mirror { dir, keep, .. } if dir.ends_with("Resources") => {
+                Some(keep)
+            }
             _ => None,
         })
         .expect("a step that puts the resources in place");
     for name in ["BernStatusIcon.png", "BernStatusIcon@2x.png"] {
         assert!(keep.contains(&PathBuf::from(name)), "{keep:?}");
     }
-    let swift = std::fs::read_to_string(output.join("Sources/BernGenerated.swift")).unwrap();
+    let swift = support::read_generated_swift(&output.join("Sources"));
     assert!(
         swift.contains("SwiftUI.Image(nsImage: BernStatusArea.picture).accessibilityLabel("),
         "{swift}"
@@ -363,7 +364,7 @@ platform = "macos"
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, &file.contents).unwrap();
     }
-    let swift = std::fs::read_to_string(output.join("Sources/BernGenerated.swift")).unwrap();
+    let swift = support::read_generated_swift(&output.join("Sources"));
     for expected in [
         "enum BernNativeStatusItem {",
         "BernStatusArea.installNative(BernNativeStatusItem.configuration())",
@@ -515,7 +516,7 @@ platform = "macos"
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, &file.contents).unwrap();
     }
-    let swift = std::fs::read_to_string(output.join("Sources/BernGenerated.swift")).unwrap();
+    let swift = support::read_generated_swift(&output.join("Sources"));
     for expected in [
         "enum BernNativeStatusItem {",
         "panelWindowID: nil,",
@@ -582,14 +583,14 @@ fn typecheck_at(output: &Path, name: &str) {
         .arg("-target")
         .arg(target)
         .arg("-module-cache-path")
-        .arg(cache::module_cache(&root))
+        .arg(support::cache::module_cache(&root))
         .arg("-import-objc-header")
         .arg(sources.join("bern.h"))
         .arg(sources.join("BernRuntime.swift"))
         .arg(sources.join("BernMedia.swift"))
         .arg(sources.join("BernStyle.swift"))
         .arg(sources.join(platform))
-        .arg(sources.join("BernGenerated.swift"))
+        .args(support::generated_swift_files(&sources))
         .output()
         .unwrap();
     assert!(
