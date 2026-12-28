@@ -989,15 +989,66 @@ impl bern_ffi::platform::Services for Services {
                         "image data is empty",
                     ));
                 }
-                glib::MainContext::default().invoke(move || {
+                let set_texture = move || -> Result<(), bern_ffi::protocol::CommandError> {
                     let gbytes = glib::Bytes::from_owned(bytes);
-                    if let Ok(texture) = gtk::gdk::Texture::from_bytes(&gbytes)
-                        && let Some(display) = gtk::gdk::Display::default()
-                    {
+                    let texture = gtk::gdk::Texture::from_bytes(&gbytes).map_err(|error| {
+                        bern_ffi::protocol::CommandError::new("invalid_image", error.to_string())
+                    })?;
+                    if let Some(display) = gtk::gdk::Display::default() {
                         display.clipboard().set_texture(&texture);
+                        Ok(())
+                    } else {
+                        Err(bern_ffi::protocol::CommandError::new(
+                            "platform_unavailable",
+                            "no active display for clipboard",
+                        ))
                     }
+                };
+                if glib::MainContext::default().is_owner() {
+                    set_texture()?;
+                    return Ok(String::new());
+                }
+                let (tx, rx) =
+                    std::sync::mpsc::channel::<Result<(), bern_ffi::protocol::CommandError>>();
+                glib::MainContext::default().invoke(move || {
+                    let _ = tx.send(set_texture());
                 });
+                rx.recv_timeout(std::time::Duration::from_secs(5))
+                    .map_err(|_| {
+                        bern_ffi::protocol::CommandError::new(
+                            "platform_failed",
+                            "timed out writing clipboard image",
+                        )
+                    })??;
                 Ok(String::new())
+            }
+            "has_clipboard_image" => {
+                let check = || -> String {
+                    let has = gtk::gdk::Display::default().is_some_and(|display| {
+                        let formats = display.clipboard().formats();
+                        formats.contain_gtype(gtk::gdk::Texture::static_type())
+                            || formats.contain_mime_type("image/png")
+                            || formats.contain_mime_type("image/jpeg")
+                            || formats.contain_mime_type("image/webp")
+                            || formats.contain_mime_type("image/bmp")
+                            || formats.contain_mime_type("image/tiff")
+                    });
+                    if has { "1" } else { "0" }.to_string()
+                };
+                if glib::MainContext::default().is_owner() {
+                    return Ok(check());
+                }
+                let (tx, rx) = std::sync::mpsc::channel::<String>();
+                glib::MainContext::default().invoke(move || {
+                    let _ = tx.send(check());
+                });
+                rx.recv_timeout(std::time::Duration::from_secs(5))
+                    .map_err(|_| {
+                        bern_ffi::protocol::CommandError::new(
+                            "platform_failed",
+                            "timed out checking clipboard image",
+                        )
+                    })
             }
             "read_clipboard_image" => {
                 if glib::MainContext::default().is_owner() {

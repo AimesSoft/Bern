@@ -326,6 +326,40 @@ namespace MenuBarArea {
 void Menu::Item(Ctx const& c, B::MenuItemDef const& def) {
     if (!native) return;
     B::PopulateMenu(native, c, {def}, false);
+    if (!win || (!def.boundShortcut && (!def.shortcut || !*def.shortcut))) return;
+    Ctx const& itemCtx = def.ctx ? *def.ctx : c;
+    auto reg = std::make_shared<Win::ShortcutReg>();
+    reg->id = win->nextShortcutId++;
+    reg->enabled = [itemCtx, en = def.enabled] {
+        return !en || Reactive::Untrack([&] { return Reactive::Truthy(en(itemCtx)); });
+    };
+    reg->trigger = [itemCtx, def] {
+        if (def.paste) {
+            QString clip = QGuiApplication::clipboard() ? QGuiApplication::clipboard()->text() : QString();
+            itemCtx.Write(*def.paste, Value::Text(Utf8(clip)));
+            if (def.action) def.action(itemCtx);
+            return;
+        }
+        if (def.pick || def.save) {
+            B::PickFileForField(itemCtx, def.pick, def.save, def.suggestedName, def.files, def.action);
+            return;
+        }
+        if (def.action) def.action(itemCtx);
+    };
+    if (def.boundShortcut) {
+        Reactive::Run([reg, itemCtx, bound = def.boundShortcut] {
+            reg->seq = B::ParseShortcut(bound(itemCtx));
+        });
+    } else {
+        reg->seq = B::ParseShortcut(Wide(def.shortcut));
+    }
+    win->shortcuts.push_back(reg);
+    Win* w = win;
+    int64_t regId = reg->id;
+    Reactive::OnCleanup([w, regId] {
+        if (!w || w->closed) return;
+        std::erase_if(w->shortcuts, [regId](auto const& r) { return r && r->id == regId; });
+    });
 }
 
 void Menu::Sub(QString const& label, std::function<void(Menu&)> build) {
@@ -1244,9 +1278,11 @@ Window {
             if (w->recordingShortcut) return false;
             Qt::KeyboardModifiers mods = ke->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier | Qt::AltModifier | Qt::MetaModifier);
             bool hasCommandMod = (mods & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier)) != 0;
+            bool standardTextEdit = (mods == Qt::ControlModifier || mods == Qt::MetaModifier) &&
+                (ke->key() == Qt::Key_X || ke->key() == Qt::Key_C || ke->key() == Qt::Key_V || ke->key() == Qt::Key_A);
             QQuickItem* focused = w->window ? w->window->activeFocusItem() : nullptr;
             bool inTextInput = focused && (focused->inherits("QQuickTextInput") || focused->inherits("QQuickTextEdit"));
-            if (inTextInput && !hasCommandMod && ke->key() != Qt::Key_Escape) {
+            if (inTextInput && (!hasCommandMod || standardTextEdit) && ke->key() != Qt::Key_Escape) {
                 if (w->idleRest) w->idleRest();
                 return false;
             }

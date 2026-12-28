@@ -271,6 +271,21 @@ pub fn copy_image(png_bytes: &[u8]) -> Result<(), PlatformError> {
     request("copy_image", &encoded, "").map(|_| ())
 }
 
+/// Return whether the system clipboard currently holds an image, without
+/// decoding the full image payload or triggering intrusive paste prompts on
+/// platforms that expose metadata-only inspection.
+pub fn has_clipboard_image() -> Result<bool, PlatformError> {
+    #[cfg(target_arch = "wasm32")]
+    if SERVICES.read().unwrap_or_else(|e| e.into_inner()).is_none() {
+        return Ok(false);
+    }
+    let raw = request("has_clipboard_image", "", "")?;
+    let trimmed = raw.trim();
+    Ok(trimmed == "1"
+        || trimmed.eq_ignore_ascii_case("true")
+        || trimmed.eq_ignore_ascii_case("yes"))
+}
+
 /// Read an image from the system clipboard as PNG bytes, or `Ok(None)` when
 /// the clipboard does not currently hold an image.
 pub fn read_clipboard_image() -> Result<Option<Vec<u8>>, PlatformError> {
@@ -834,6 +849,10 @@ mod tests {
                         *self.copied.lock().unwrap() = Some(first.to_string());
                         Ok(String::new())
                     }
+                    "has_clipboard_image" => {
+                        let has = !self.clipboard_reply.lock().unwrap().trim().is_empty();
+                        Ok(if has { "1" } else { "0" }.to_string())
+                    }
                     "read_clipboard_image" => Ok(self.clipboard_reply.lock().unwrap().clone()),
                     "system_fonts" => Ok(self.fonts_reply.lock().unwrap().clone()),
                     "reveal_path" => {
@@ -886,8 +905,10 @@ mod tests {
             Some(encode_base64(png).as_str())
         );
 
+        assert!(!has_clipboard_image().unwrap());
         assert_eq!(read_clipboard_image().unwrap(), None);
         *mock.clipboard_reply.lock().unwrap() = encode_base64(png);
+        assert!(has_clipboard_image().unwrap());
         assert_eq!(
             read_clipboard_image().unwrap().as_deref(),
             Some(png.as_slice())

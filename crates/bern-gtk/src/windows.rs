@@ -518,7 +518,12 @@ fn resolve_shortcut(
         .0
         .modifiers
         .intersects(gtk::gdk::ModifierType::CONTROL_MASK | gtk::gdk::ModifierType::ALT_MASK);
-    if plain && editing {
+    let standard_text_edit = found.0.modifiers == gtk::gdk::ModifierType::CONTROL_MASK
+        && matches!(
+            found.0.key.to_lower(),
+            gtk::gdk::Key::x | gtk::gdk::Key::c | gtk::gdk::Key::v | gtk::gdk::Key::a
+        );
+    if (plain || standard_text_edit) && editing {
         return None;
     }
     Some(found.1)

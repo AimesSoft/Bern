@@ -1877,12 +1877,24 @@ static int32_t OnPlatformRequest(
         if (!UnregisterFontFile(path)) return 3;
         return 0;
     }
+    auto isUiThread = []() -> bool {
+        return window && GetWindowThreadProcessId(window, nullptr) == GetCurrentThreadId();
+    };
     if (name == "copy_image") {
+        if (isUiThread()) return 3;
         auto decoded = DecodeBase64(std::string_view(reinterpret_cast<char const*>(first), firstLen));
         if (!decoded || decoded->empty()) return 3;
-        Post([bytes = std::move(*decoded)] {
+        struct SyncReply {
+            std::mutex lock;
+            std::condition_variable cv;
+            bool done = false;
+            int32_t status = 0;
+        };
+        auto sync = std::make_shared<SyncReply>();
+        Post([bytes = std::move(*decoded), sync] {
             using namespace winrt::Windows::ApplicationModel::DataTransfer;
             using namespace winrt::Windows::Storage::Streams;
+            int32_t status = 0;
             try {
                 InMemoryRandomAccessStream pngStream;
                 DataWriter writer(pngStream);
@@ -1907,11 +1919,58 @@ static int32_t OnPlatformRequest(
                 Clipboard::Flush();
             } catch (winrt::hresult_error const& error) {
                 Report("clipboard image: " + Utf8(error.message()));
+                status = 3;
             }
+            {
+                std::lock_guard guard(sync->lock);
+                sync->status = status;
+                sync->done = true;
+            }
+            sync->cv.notify_one();
         });
+        std::unique_lock guard(sync->lock);
+        if (!sync->cv.wait_for(guard, std::chrono::seconds(5), [&] { return sync->done; })) {
+            return 3;
+        }
+        return sync->status;
+    }
+    if (name == "has_clipboard_image") {
+        auto checkSync = []() -> bool {
+            using namespace winrt::Windows::ApplicationModel::DataTransfer;
+            try {
+                auto content = Clipboard::GetContent();
+                return content && (content.Contains(L"PNG") || content.Contains(StandardDataFormats::Bitmap()));
+            } catch (winrt::hresult_error const&) {
+                return false;
+            }
+        };
+        if (isUiThread()) {
+            writeReply(checkSync() ? "1" : "0");
+            return 0;
+        }
+        struct SyncReply {
+            std::mutex lock;
+            std::condition_variable cv;
+            bool done = false;
+            bool has = false;
+        };
+        auto sync = std::make_shared<SyncReply>();
+        Post([sync, checkSync] {
+            bool has = checkSync();
+            {
+                std::lock_guard guard(sync->lock);
+                sync->has = has;
+                sync->done = true;
+            }
+            sync->cv.notify_one();
+        });
+        std::unique_lock guard(sync->lock);
+        bool finished = sync->cv.wait_for(guard, std::chrono::seconds(5), [&] { return sync->done; });
+        writeReply(finished && sync->has ? "1" : "0");
         return 0;
     }
     if (name == "read_clipboard_image") {
+        if (isUiThread()) return 3;
         struct SyncReply {
             std::mutex lock;
             std::condition_variable cv;

@@ -3465,7 +3465,8 @@ enum BernPhotos {
 enum BernClipboard {
     nonisolated static let available = false
     static func copy(_ text: String) {}
-    static func copyImage(_ pngData: Data) {}
+    nonisolated static func copyImage(_ pngData: Data) {}
+    nonisolated static func hasImage() -> Bool { false }
     nonisolated static func readImagePNG() -> Data? { nil }
     static func paste(then give: @escaping @MainActor (String) -> Void) {}
 }
@@ -3479,12 +3480,13 @@ enum BernClipboard {
 
     static func copy(_ text: String) { UIPasteboard.general.string = text }
 
-    static func copyImage(_ pngData: Data) {
-        if let image = UIImage(data: pngData) {
-            UIPasteboard.general.image = image
-        } else {
-            UIPasteboard.general.setData(pngData, forPasteboardType: "public.png")
-        }
+    nonisolated static func copyImage(_ pngData: Data) {
+        UIPasteboard.general.setData(pngData, forPasteboardType: "public.png")
+    }
+
+    /// Metadata-only check that does not trigger the iOS paste permission alert.
+    nonisolated static func hasImage() -> Bool {
+        UIPasteboard.general.hasImages
     }
 
     nonisolated static func readImagePNG() -> Data? {

@@ -192,12 +192,24 @@ pub(crate) fn show(menus: Vec<BarMenu>, cx: &mut App) {
                         && BOUND
                             .with(|bound| bound.borrow_mut().insert((keys.clone(), target.clone())))
                     {
-                        // Keys without a command key leave text fields
-                        // their typing.
-                        let context = (!["cmd-", "ctrl-", "alt-"]
+                        // Keys without a command key — and standard text-edit
+                        // clipboard/selection chords — leave focused text
+                        // fields their own input handling.
+                        let is_plain = !["cmd-", "ctrl-", "alt-"]
                             .iter()
-                            .any(|modifier| keys.contains(modifier)))
-                        .then_some("!Input");
+                            .any(|modifier| keys.contains(modifier));
+                        let is_standard_edit = matches!(
+                            keys.as_str(),
+                            "cmd-x"
+                                | "cmd-c"
+                                | "cmd-v"
+                                | "cmd-a"
+                                | "ctrl-x"
+                                | "ctrl-c"
+                                | "ctrl-v"
+                                | "ctrl-a"
+                        );
+                        let context = (is_plain || is_standard_edit).then_some("!Input");
                         let (target, keys_text) = (
                             SharedString::from(target.clone()),
                             SharedString::from(keys.clone()),

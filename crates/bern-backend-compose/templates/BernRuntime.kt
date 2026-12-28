@@ -1277,6 +1277,24 @@ class BernBridge(context: Context) {
                     ""
                 }
             }
+            "has_clipboard_image" -> onMain {
+                val clipboard = application.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                val desc = if (clipboard.hasPrimaryClip()) clipboard.primaryClipDescription else null
+                var hasImage = false
+                if (desc != null) {
+                    if (desc.hasMimeType("image/*")) {
+                        hasImage = true
+                    } else {
+                        for (i in 0 until desc.mimeTypeCount) {
+                            if (desc.getMimeType(i).startsWith("image/", ignoreCase = true)) {
+                                hasImage = true
+                                break
+                            }
+                        }
+                    }
+                }
+                if (hasImage) "1" else "0"
+            }
             "read_clipboard_image" -> onMain {
                 val clipboard = application.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                 val clip = clipboard.primaryClip

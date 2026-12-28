@@ -84,6 +84,7 @@ impl bern_ffi::platform::Services for Services {
                 }
                 copy_image(&bytes).map(|()| String::new())
             }
+            "has_clipboard_image" => Ok(if has_clipboard_image()? { "1" } else { "0" }.into()),
             "read_clipboard_image" => match read_clipboard_image()? {
                 Some(bytes) => Ok(encode_base64(&bytes)),
                 None => Ok(String::new()),
@@ -246,6 +247,26 @@ mod imp {
         }
     }
 
+    pub(super) fn has_clipboard_image() -> Result<bool, CommandError> {
+        let board = NSPasteboard::generalPasteboard();
+        if let Some(types) = board.types() {
+            for idx in 0..types.count() {
+                let ty = types.objectAtIndex(idx).to_string();
+                if ty == "public.png"
+                    || ty == "public.tiff"
+                    || ty == "public.jpeg"
+                    || ty == "public.heic"
+                    || ty == "public.webp"
+                    || ty == "com.compuserve.gif"
+                    || ty == "com.microsoft.bmp"
+                {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(NSImage::initWithPasteboard(NSImage::alloc(), &board).is_some())
+    }
+
     pub(super) fn read_clipboard_image() -> Result<Option<Vec<u8>>, CommandError> {
         let board = NSPasteboard::generalPasteboard();
         if let Some(png) = unsafe { board.dataForType(NSPasteboardTypePNG) } {
@@ -255,6 +276,20 @@ mod imp {
             }
         }
         if let Some(tiff) = unsafe { board.dataForType(NSPasteboardTypeTIFF) }
+            && let Some(rep) = NSBitmapImageRep::imageRepWithData(&tiff)
+        {
+            let props = NSDictionary::new();
+            if let Some(png) = unsafe {
+                rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &props)
+            } {
+                let bytes = png.to_vec();
+                if !bytes.is_empty() {
+                    return Ok(Some(bytes));
+                }
+            }
+        }
+        if let Some(image) = NSImage::initWithPasteboard(NSImage::alloc(), &board)
+            && let Some(tiff) = image.TIFFRepresentation()
             && let Some(rep) = NSBitmapImageRep::imageRepWithData(&tiff)
         {
             let props = NSDictionary::new();
@@ -410,6 +445,7 @@ mod imp {
         fn CloseClipboard() -> i32;
         fn SetClipboardData(format: u32, mem: *mut c_void) -> *mut c_void;
         fn GetClipboardData(format: u32) -> *mut c_void;
+        fn IsClipboardFormatAvailable(format: u32) -> i32;
         fn RegisterClipboardFormatW(name: *const u16) -> u32;
     }
 
@@ -434,7 +470,9 @@ mod imp {
         ) -> isize;
     }
 
+    const CF_DIB: u32 = 8;
     const CF_UNICODETEXT: u32 = 13;
+    const CF_DIBV5: u32 = 17;
     const GMEM_MOVEABLE: u32 = 0x0002;
     const SW_SHOWNORMAL: i32 = 1;
 
@@ -519,46 +557,245 @@ mod imp {
         set_clipboard_bytes(CF_UNICODETEXT, bytes)
     }
 
+    fn encode_dibv5_from_png(png_bytes: &[u8]) -> Option<Vec<u8>> {
+        let rgba = image::load_from_memory_with_format(png_bytes, image::ImageFormat::Png)
+            .ok()?
+            .to_rgba8();
+        let (w, h) = rgba.dimensions();
+        if w == 0 || h == 0 {
+            return None;
+        }
+        let header_len: usize = 124; // BITMAPV5HEADER
+        let pixel_bytes = (w as usize).checked_mul(h as usize)?.checked_mul(4)?;
+        let mut out = vec![0u8; header_len + pixel_bytes];
+        out[0..4].copy_from_slice(&(header_len as u32).to_le_bytes());
+        out[4..8].copy_from_slice(&(w as i32).to_le_bytes());
+        out[8..12].copy_from_slice(&(h as i32).to_le_bytes()); // bottom-up DIB
+        out[12..14].copy_from_slice(&1u16.to_le_bytes()); // biPlanes
+        out[14..16].copy_from_slice(&32u16.to_le_bytes()); // biBitCount
+        out[16..20].copy_from_slice(&3u32.to_le_bytes()); // BI_BITFIELDS
+        out[20..24].copy_from_slice(&(pixel_bytes as u32).to_le_bytes());
+        out[40..44].copy_from_slice(&0x00FF_0000u32.to_le_bytes()); // bV5RedMask
+        out[44..48].copy_from_slice(&0x0000_FF00u32.to_le_bytes()); // bV5GreenMask
+        out[48..52].copy_from_slice(&0x0000_00FFu32.to_le_bytes()); // bV5BlueMask
+        out[52..56].copy_from_slice(&0xFF00_0000u32.to_le_bytes()); // bV5AlphaMask
+        out[56..60].copy_from_slice(&0x7352_4742u32.to_le_bytes()); // LCS_sRGB ("sRGB")
+        let src = rgba.as_raw();
+        let dst = &mut out[header_len..];
+        let row_bytes = w as usize * 4;
+        for y in 0..(h as usize) {
+            let src_row = &src[y * row_bytes..(y + 1) * row_bytes];
+            let dst_y = (h as usize - 1) - y;
+            let dst_row = &mut dst[dst_y * row_bytes..(dst_y + 1) * row_bytes];
+            for x in 0..(w as usize) {
+                let i = x * 4;
+                dst_row[i] = src_row[i + 2];
+                dst_row[i + 1] = src_row[i + 1];
+                dst_row[i + 2] = src_row[i];
+                dst_row[i + 3] = src_row[i + 3];
+            }
+        }
+        Some(out)
+    }
+
+    fn decode_dib_to_png(dib: &[u8]) -> Option<Vec<u8>> {
+        if dib.len() < 40 {
+            return None;
+        }
+        let header_size = u32::from_le_bytes(dib[0..4].try_into().ok()?) as usize;
+        if header_size < 40 || dib.len() < header_size {
+            return None;
+        }
+        let width_i = i32::from_le_bytes(dib[4..8].try_into().ok()?);
+        let height_i = i32::from_le_bytes(dib[8..12].try_into().ok()?);
+        let bpp = u16::from_le_bytes(dib[14..16].try_into().ok()?);
+        let compression = u32::from_le_bytes(dib[16..20].try_into().ok()?);
+        let clr_used = u32::from_le_bytes(dib[32..36].try_into().ok()?) as usize;
+        if width_i <= 0 || height_i == 0 {
+            return None;
+        }
+        let w = width_i as usize;
+        let top_down = height_i < 0;
+        let h = height_i.unsigned_abs() as usize;
+        if w > 16384 || h > 16384 {
+            return None;
+        }
+        let masks_extra = if header_size == 40 && compression == 3 {
+            12
+        } else {
+            0
+        };
+        let palette_bytes = if bpp <= 8 {
+            let entries = if clr_used > 0 { clr_used } else { 1usize << bpp };
+            entries * 4
+        } else {
+            clr_used * 4
+        };
+        let pixel_offset = header_size.checked_add(masks_extra)?.checked_add(palette_bytes)?;
+        if dib.len() < pixel_offset {
+            return None;
+        }
+        let pixels = &dib[pixel_offset..];
+        let mut rgba = vec![0u8; w.checked_mul(h)?.checked_mul(4)?];
+        match bpp {
+            32 if compression == 0 || compression == 3 => {
+                let stride = w * 4;
+                if pixels.len() < stride * h {
+                    return None;
+                }
+                let mut any_alpha = false;
+                for y in 0..h {
+                    let src_y = if top_down { y } else { h - 1 - y };
+                    let srow = &pixels[src_y * stride..(src_y + 1) * stride];
+                    let drow = &mut rgba[y * stride..(y + 1) * stride];
+                    for x in 0..w {
+                        let i = x * 4;
+                        let a = srow[i + 3];
+                        if a != 0 {
+                            any_alpha = true;
+                        }
+                        drow[i] = srow[i + 2];
+                        drow[i + 1] = srow[i + 1];
+                        drow[i + 2] = srow[i];
+                        drow[i + 3] = a;
+                    }
+                }
+                // Many Win32 apps put opaque 32-bit DIBs with alpha byte = 0.
+                if !any_alpha {
+                    for px in rgba.chunks_exact_mut(4) {
+                        px[3] = 255;
+                    }
+                }
+            }
+            24 if compression == 0 => {
+                let stride = (w * 3).div_ceil(4) * 4;
+                if pixels.len() < stride * h {
+                    return None;
+                }
+                for y in 0..h {
+                    let src_y = if top_down { y } else { h - 1 - y };
+                    let srow = &pixels[src_y * stride..(src_y + 1) * stride];
+                    let drow = &mut rgba[y * w * 4..(y + 1) * w * 4];
+                    for x in 0..w {
+                        let si = x * 3;
+                        let di = x * 4;
+                        drow[di] = srow[si + 2];
+                        drow[di + 1] = srow[si + 1];
+                        drow[di + 2] = srow[si];
+                        drow[di + 3] = 255;
+                    }
+                }
+            }
+            _ => return None,
+        }
+        let img = image::RgbaImage::from_raw(w as u32, h as u32, rgba)?;
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut out, image::ImageFormat::Png)
+            .ok()?;
+        Some(out.into_inner())
+    }
+
+    unsafe fn put_clipboard_format(format: u32, bytes: &[u8]) -> bool {
+        let mem = unsafe { GlobalAlloc(GMEM_MOVEABLE, bytes.len()) };
+        if mem.is_null() {
+            return false;
+        }
+        let ptr = unsafe { GlobalLock(mem) } as *mut u8;
+        if ptr.is_null() {
+            unsafe { GlobalFree(mem) };
+            return false;
+        }
+        unsafe {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len());
+            GlobalUnlock(mem);
+            if SetClipboardData(format, mem).is_null() {
+                GlobalFree(mem);
+                return false;
+            }
+        }
+        true
+    }
+
     pub(super) fn copy_image(png_bytes: &[u8]) -> Result<(), CommandError> {
         let png_name = wide("PNG");
-        let fmt = unsafe { RegisterClipboardFormatW(png_name.as_ptr()) };
-        if fmt == 0 {
-            return Err(CommandError::new(
-                "platform_failed",
-                "RegisterClipboardFormatW(PNG) failed",
-            ));
+        let fmt_png = unsafe { RegisterClipboardFormatW(png_name.as_ptr()) };
+        let dibv5 = encode_dibv5_from_png(png_bytes);
+        unsafe {
+            if OpenClipboard(std::ptr::null_mut()) == 0 {
+                return Err(CommandError::new(
+                    "platform_failed",
+                    "could not open Windows clipboard",
+                ));
+            }
+            EmptyClipboard();
+            let png_ok = fmt_png != 0 && put_clipboard_format(fmt_png, png_bytes);
+            let dib_ok = dibv5
+                .as_deref()
+                .is_some_and(|dib| put_clipboard_format(CF_DIBV5, dib));
+            CloseClipboard();
+            if png_ok || dib_ok {
+                Ok(())
+            } else {
+                Err(CommandError::new(
+                    "platform_failed",
+                    "SetClipboardData failed",
+                ))
+            }
         }
-        set_clipboard_bytes(fmt, png_bytes)
+    }
+
+    pub(super) fn has_clipboard_image() -> Result<bool, CommandError> {
+        let png_name = wide("PNG");
+        unsafe {
+            let fmt_png = RegisterClipboardFormatW(png_name.as_ptr());
+            Ok((fmt_png != 0 && IsClipboardFormatAvailable(fmt_png) != 0)
+                || IsClipboardFormatAvailable(CF_DIBV5) != 0
+                || IsClipboardFormatAvailable(CF_DIB) != 0)
+        }
+    }
+
+    unsafe fn read_clipboard_format(format: u32) -> Option<Vec<u8>> {
+        let handle = unsafe { GetClipboardData(format) };
+        if handle.is_null() {
+            return None;
+        }
+        let size = unsafe { GlobalSize(handle) };
+        let ptr = unsafe { GlobalLock(handle) } as *const u8;
+        let data = if !ptr.is_null() && size > 0 {
+            Some(unsafe { std::slice::from_raw_parts(ptr, size) }.to_vec())
+        } else {
+            None
+        };
+        if !ptr.is_null() {
+            unsafe { GlobalUnlock(handle) };
+        }
+        data
     }
 
     pub(super) fn read_clipboard_image() -> Result<Option<Vec<u8>>, CommandError> {
         let png_name = wide("PNG");
-        let fmt = unsafe { RegisterClipboardFormatW(png_name.as_ptr()) };
-        if fmt == 0 {
-            return Ok(None);
-        }
+        let fmt_png = unsafe { RegisterClipboardFormatW(png_name.as_ptr()) };
         unsafe {
             if OpenClipboard(std::ptr::null_mut()) == 0 {
                 return Ok(None);
             }
-            let handle = GetClipboardData(fmt);
-            let result = if !handle.is_null() {
-                let size = GlobalSize(handle);
-                let ptr = GlobalLock(handle) as *const u8;
-                let data = if !ptr.is_null() && size > 0 {
-                    Some(std::slice::from_raw_parts(ptr, size).to_vec())
-                } else {
-                    None
-                };
-                if !ptr.is_null() {
-                    GlobalUnlock(handle);
-                }
-                data
+            let png_raw = (fmt_png != 0)
+                .then(|| read_clipboard_format(fmt_png))
+                .flatten();
+            let dib_raw = if png_raw.is_none() {
+                read_clipboard_format(CF_DIBV5).or_else(|| read_clipboard_format(CF_DIB))
             } else {
                 None
             };
             CloseClipboard();
-            Ok(result)
+            if let Some(png) = png_raw {
+                return Ok(Some(png));
+            }
+            if let Some(dib) = dib_raw {
+                return Ok(decode_dib_to_png(&dib));
+            }
+            Ok(None)
         }
     }
 
@@ -681,6 +918,26 @@ mod imp {
         }
     }
 
+    pub(super) fn has_clipboard_image() -> Result<bool, CommandError> {
+        for (prog, args) in [
+            ("wl-paste", &["--list-types"][..]),
+            ("xclip", &["-o", "-selection", "clipboard", "-t", "TARGETS"][..]),
+        ] {
+            if let Ok(output) = Command::new(prog).args(args).output()
+                && output.status.success()
+            {
+                let text = String::from_utf8_lossy(&output.stdout);
+                return Ok(text.lines().any(|line| {
+                    matches!(
+                        line.trim(),
+                        "image/png" | "image/jpeg" | "image/webp" | "image/gif"
+                    )
+                }));
+            }
+        }
+        Ok(false)
+    }
+
     pub(super) fn read_clipboard_image() -> Result<Option<Vec<u8>>, CommandError> {
         for (prog, args) in [
             ("wl-paste", &["--no-newline", "--type", "image/png"][..]),
@@ -691,8 +948,29 @@ mod imp {
         ] {
             if let Ok(output) = Command::new(prog).args(args).output()
                 && output.status.success()
+                && !output.stdout.is_empty()
             {
-                return Ok((!output.stdout.is_empty()).then_some(output.stdout));
+                return Ok(Some(output.stdout));
+            }
+        }
+        for mime in ["image/jpeg", "image/webp", "image/gif"] {
+            for (prog, args) in [
+                ("wl-paste", vec!["--no-newline", "--type", mime]),
+                (
+                    "xclip",
+                    vec!["-o", "-selection", "clipboard", "-t", mime],
+                ),
+            ] {
+                if let Ok(output) = Command::new(prog).args(&args).output()
+                    && output.status.success()
+                    && !output.stdout.is_empty()
+                    && let Ok(img) = image::load_from_memory(&output.stdout)
+                {
+                    let mut out = std::io::Cursor::new(Vec::new());
+                    if img.write_to(&mut out, image::ImageFormat::Png).is_ok() {
+                        return Ok(Some(out.into_inner()));
+                    }
+                }
             }
         }
         Ok(None)

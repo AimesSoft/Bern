@@ -1379,7 +1379,10 @@ private func bernPlatformRequest(
         guard let data = Data(base64Encoded: text(first, firstLength), options: .ignoreUnknownCharacters),
               !data.isEmpty
         else { return 3 }
-        DispatchQueue.main.async { BernClipboard.copyImage(data) }
+        BernClipboard.copyImage(data)
+        return 0
+    case "has_clipboard_image" where BernClipboard.available:
+        writeReply(BernClipboard.hasImage() ? "1" : "0")
         return 0
     case "read_clipboard_image" where BernClipboard.available:
         if let png = BernClipboard.readImagePNG(), !png.isEmpty {
@@ -1450,6 +1453,17 @@ enum BernMenuItems {
             guard let entry = shortcutsByTarget[target],
                   entry.enabled,
                   entry.shortcut.modifiers.isDisjoint(with: [.command, .control, .option]),
+                  BernShortcuts.matches(event: event, shortcut: entry.shortcut)
+            else { continue }
+            return entry
+        }
+        return nil
+    }
+
+    static func matchingShortcut(for event: NSEvent) -> MenuShortcut? {
+        for target in shortcutOrder.reversed() {
+            guard let entry = shortcutsByTarget[target],
+                  entry.enabled,
                   BernShortcuts.matches(event: event, shortcut: entry.shortcut)
             else { continue }
             return entry

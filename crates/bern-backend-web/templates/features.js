@@ -4199,7 +4199,8 @@ export function shortcut(spec, run, active, quiet = false, hold = null, holdAfte
     const found = [...shortcuts].reverse().find((one) => one.keys() === keys && (!one.active || one.active()));
     if (!found) return;
     const editing = isTextEditingTarget(event.target);
-    if (editing && !/^(cmd|ctrl|alt)\+/.test(keys)) return;
+    const standardTextEdit = /^(cmd|ctrl)\+[xcva]$/.test(keys);
+    if (editing && (!/^(cmd|ctrl|alt)\+/.test(keys) || standardTextEdit)) return;
     if (found.quiet) quietKeyEvents.add(event);
     else wakeIdleForKey(event);
     event.preventDefault();

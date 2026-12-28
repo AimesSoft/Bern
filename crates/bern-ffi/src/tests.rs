@@ -1310,6 +1310,11 @@ fn platform_request_with_reply_returns_payload_and_errors() {
                 reply(reply_ctx, second.as_ptr(), second.len());
                 0
             }
+            "has_clipboard_image" => {
+                let flag = b"1";
+                reply(reply_ctx, flag.as_ptr(), flag.len());
+                0
+            }
             "read_clipboard_image" => 0,
             "fail_custom" => {
                 let msg = b"custom failure";
@@ -1328,6 +1333,9 @@ fn platform_request_with_reply_returns_payload_and_errors() {
         fonts,
         "[{\"family\":\"Inter\",\"path\":\"/fonts/Inter.ttf\"}]"
     );
+    let has_img =
+        bern_command::platform::Services::request(&host, "has_clipboard_image", "", "").unwrap();
+    assert_eq!(has_img, "1");
     let empty =
         bern_command::platform::Services::request(&host, "read_clipboard_image", "", "").unwrap();
     assert!(empty.is_empty());

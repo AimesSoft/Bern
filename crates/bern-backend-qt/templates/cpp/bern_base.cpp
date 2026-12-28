@@ -1616,7 +1616,7 @@ static int32_t OnPlatformRequest(
     if (name == "copy_image") {
         auto decoded = DecodeBase64(std::string_view(reinterpret_cast<char const*>(first), firstLen));
         if (!decoded || decoded->empty()) return 3;
-        Post([bytes = std::move(*decoded)] {
+        bool ok = RunOnUiThreadSync([bytes = std::move(*decoded)]() -> bool {
             if (auto* clipboard = QGuiApplication::clipboard()) {
                 QByteArray raw(reinterpret_cast<char const*>(bytes.data()), static_cast<qsizetype>(bytes.size()));
                 QImage image;
@@ -1625,8 +1625,25 @@ static int32_t OnPlatformRequest(
                 mime->setData(QStringLiteral("image/png"), raw);
                 if (!image.isNull()) mime->setImageData(image);
                 clipboard->setMimeData(mime);
+                return true;
             }
+            return false;
         });
+        return ok ? 0 : 1;
+    }
+    if (name == "has_clipboard_image") {
+        bool has = RunOnUiThreadSync([]() -> bool {
+            auto* clipboard = QGuiApplication::clipboard();
+            if (!clipboard) return false;
+            QMimeData const* mime = clipboard->mimeData();
+            if (!mime) return false;
+            return mime->hasImage()
+                || mime->hasFormat(QStringLiteral("image/png"))
+                || mime->hasFormat(QStringLiteral("image/jpeg"))
+                || mime->hasFormat(QStringLiteral("image/webp"))
+                || mime->hasFormat(QStringLiteral("image/bmp"));
+        });
+        writeReply(has ? "1" : "0");
         return 0;
     }
     if (name == "read_clipboard_image") {
