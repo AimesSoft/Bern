@@ -1995,7 +1995,9 @@ function stackPush(stack, entry) {
 
 /// A title for the enclosing page; the innermost registered one wins.
 export function pageTitle(ctx, getter) {
-  if (ctx.page) stackPush(ctx.page.titles, getter);
+  if (!ctx.page) return;
+  const active = ctx.navActive;
+  stackPush(ctx.page.titles, active ? () => (active() ? getter() : null) : getter);
 }
 
 /// Toolbar items for the enclosing page header.
@@ -2004,11 +2006,35 @@ export function tools(ctx, build, { placement } = {}) {
   const holder = el("div", { class: "bern-tool-group" });
   (placement === "leading" ? ctx.page.leadingTools : ctx.page.tools).append(holder);
   const count = ctx.page.toolCount;
-  count.set(count.peek() + 1);
-  if (ctx.appearance) stackPush(ctx.page.appearances, ctx.appearance);
+  const active = ctx.navActive;
+  let counted = false;
+  const setShown = (shown) => {
+    holder.hidden = !shown;
+    if (shown && !counted) {
+      counted = true;
+      count.set(count.peek() + 1);
+    } else if (!shown && counted) {
+      counted = false;
+      count.set(count.peek() - 1);
+    }
+  };
+  if (active) {
+    effect(() => setShown(Boolean(active())));
+  } else {
+    setShown(true);
+  }
+  if (ctx.appearance) {
+    stackPush(
+      ctx.page.appearances,
+      active ? () => (active() ? ctx.appearance : null) : ctx.appearance,
+    );
+  }
   onCleanup(() => {
     holder.remove();
-    count.set(count.peek() - 1);
+    if (counted) {
+      counted = false;
+      count.set(count.peek() - 1);
+    }
   });
   build(holder, { ...ctx, inToolbar: true });
 }
@@ -2024,12 +2050,22 @@ export function pageHeader(ctx, fallback, always) {
   const header = el("header", { class: "bern-page-header" }, back, ctx.page.leadingTools, title, ctx.page.tools);
   effect(() => {
     const titles = ctx.page.titles.get();
-    const text = titles.length ? titles[titles.length - 1]() : fallback ? fallback() : "";
+    let text = null;
+    for (let i = titles.length - 1; i >= 0; i--) {
+      const value = titles[i]();
+      if (value !== null && value !== undefined) { text = value; break; }
+    }
+    if (text === null) text = fallback ? fallback() : "";
     title.textContent = text;
     const backs = ctx.page.backs.get();
     back.hidden = backs.length === 0;
     const appearances = ctx.page.appearances.get();
-    const appearance = appearances[appearances.length - 1] ?? null;
+    let appearance = null;
+    for (let i = appearances.length - 1; i >= 0; i--) {
+      const entry = appearances[i];
+      const value = typeof entry === "function" ? entry() : entry;
+      if (value) { appearance = value; break; }
+    }
     header.classList.toggle("bern-appearance-dark", appearance === "dark");
     header.classList.toggle("bern-appearance-light", appearance === "light");
     header.hidden = !always && !text && backs.length === 0 && ctx.page.toolCount.get() === 0;
@@ -3940,7 +3976,7 @@ function propagateLayoutUp(node) {
 /// cannot distinguish a flexible drawing from one behind a fixed frame.
 /// Observes direct children (and untracked wrapper children) without `subtree: true`
 /// to avoid exponential ancestor observer storms on deep DOM updates.
-function trackLayout(node, axis) {
+export function trackLayout(node, axis) {
   node.bernLayoutAxis = axis;
   node.bernLayoutTracked = true;
   const observedWrappers = new WeakSet();
@@ -4121,7 +4157,7 @@ export function Modal(p, ctx, { width, height, cover, onClose }, children) {
     if (height === undefined) dialog.classList.toggle("bern-sized-height", covered);
   });
   const content = el("div", { class: "bern-modal-content" });
-  children(content, { ...ctx, inToolbar: false, inGroup: false });
+  children(content, { ...ctx, inToolbar: false, inGroup: false, nestedTabs: true });
   dialog.append(content);
   dialog.addEventListener("cancel", (event) => { event.preventDefault(); if (onClose) onClose(); });
   dialog.addEventListener("keydown", (event) => {
@@ -4308,9 +4344,12 @@ export function applyScrollClip(node, clip) {
 }
 
 export function ScrollView(p, ctx, { axis, hideIndicators, mouseIndicators, openAt, openCenter, restoreKey, clip }, children) {
-  // A scroll view takes the room it gets, as on the native targets.
+  // A scroll view takes the room it gets, as on the native targets;
+  // horizontal strips keep their intrinsic height unless explicitly sized.
   const horizontal = axis === "horizontal";
-  const node = el("div", { class: `bern-scroll bern-scroll-${axis ?? "vertical"} bern-fill-width bern-fill-height` });
+  const node = el("div", {
+    class: `bern-scroll bern-scroll-${axis ?? "vertical"} bern-fill-width${horizontal ? "" : " bern-fill-height"}`,
+  });
   if (hideIndicators) node.classList.add("bern-scroll-indicators-hidden");
   if (mouseIndicators) followPointer(node);
   applyScrollClip(node, clip);
@@ -4516,7 +4555,7 @@ export function Form(p, ctx, { title, gap, rowHeight, paddingX, paddingY }, chil
   if (rowHeight !== undefined) node.style.setProperty("--bern-row-height", `${rowHeight}px`);
   if (paddingX !== undefined) node.style.setProperty("--bern-row-padding-x", `${paddingX}px`);
   if (paddingY !== undefined) node.style.setProperty("--bern-row-padding-y", `${paddingY}px`);
-  children(node, ctx);
+  children(node, { ...ctx, nestedTabs: true });
   // A form fills its column, as a scroll view does, whatever the column's
   // alignment; the rows stay at the form's width.
   p.append(el("div", { class: "bern-form-scroll bern-fill-width bern-fill-height" }, node));
@@ -4538,7 +4577,7 @@ export function Section(p, ctx, { title, footer, plain, paddingX, paddingY }, ch
     bindText(note, footer);
     node.append(note);
   }
-  children(group, { ...ctx, inGroup: true });
+  children(group, { ...ctx, inGroup: true, nestedTabs: true });
   p.append(node);
 }
 
@@ -5715,6 +5754,11 @@ export function Navigation(p, ctx, { id, path, reset }, content, destination) {
     return true;
   };
   const inner = { ...ctx, path };
+  const parentActive = ctx.navActive;
+  const rootCtx = {
+    ...inner,
+    navActive: () => (parentActive ? parentActive() : true) && path.get().length === 0,
+  };
   // The root page stays mounted under pushed destinations, so its
   // subscriptions, players and scroll position survive going back.
   const root = el("div", { class: "bern-nav-page bern-fill-width bern-fill-height", tabindex: "-1" });
@@ -5726,7 +5770,7 @@ export function Navigation(p, ctx, { id, path, reset }, content, destination) {
     }
   });
   p.append(root, top);
-  content(root, inner);
+  content(root, rootCtx);
   const region = new Region(top);
   let shown = 0;
   let owner = null;
@@ -5824,7 +5868,7 @@ export function Tabs(p, ctx, { id, selection, fallback, accessory }, children) {
   bar.addEventListener("keydown", (event) => {
     const items = ordered();
     const index = items.findIndex((item) => item.button === event.target);
-    const vertical = node.classList.contains("bern-tabs-vertical");
+    const vertical = node.classList.contains("bern-tabs-vertical") || node.classList.contains("bern-tabs-rail");
     const keys = vertical ? { ArrowDown: 1, ArrowUp: -1 } : { ArrowRight: 1, ArrowLeft: -1 };
     const move = { ...keys, Home: -Infinity, End: Infinity }[event.key];
     if (index < 0 || move === undefined) return;
@@ -5868,7 +5912,7 @@ export function Tabs(p, ctx, { id, selection, fallback, accessory }, children) {
     shown = tab;
     untrack(() => {
       keepAlive.show(tab, tab ? (slot, pageActive) => {
-        tab.build(slot, { ...tab.ctx, pageActive });
+        tab.build(slot, { ...tab.ctx, pageActive, nestedTabs: true });
       } : null);
     });
   });
@@ -5890,6 +5934,36 @@ export function Tabs(p, ctx, { id, selection, fallback, accessory }, children) {
     });
   }
   p.append(node);
+  // Top-level shell tabs on phones place the bar along the bottom in portrait
+  // and switch to a compact leading rail in short landscape viewports.
+  if (ctx.win && !ctx.win.dialog && !ctx.win.floating && !ctx.nestedTabs) {
+    const isNested = () => Boolean(node.closest?.(".bern-modal, .bern-bottom-sheet, .bern-popover-panel, .bern-group, .bern-form, .bern-tabpanels"));
+    const applyShellLayout = (compact, short, tv) => {
+      const shell = !tv && !isNested();
+      const rail = shell && short;
+      const bottom = shell && !short && compact;
+      node.classList.toggle("bern-tabs-rail", rail);
+      node.classList.toggle("bern-tabs-bottom", bottom);
+      if (rail) bar.setAttribute("aria-orientation", "vertical");
+      else if (bottom) bar.setAttribute("aria-orientation", "horizontal");
+      else bar.removeAttribute("aria-orientation");
+    };
+    effect(() => {
+      applyShellLayout(
+        Boolean(ctx.win.compact?.get()),
+        Boolean(ctx.win.short?.get()),
+        Boolean(ctx.win.tv?.get()),
+      );
+    });
+    queueMicrotask(() => {
+      if (!live) return;
+      applyShellLayout(
+        Boolean(ctx.win.compact?.peek()),
+        Boolean(ctx.win.short?.peek()),
+        Boolean(ctx.win.tv?.peek()),
+      );
+    });
+  }
 }
 
 /// One tab of the `Tabs` around it: its button where it is written, part
@@ -7349,13 +7423,56 @@ class Win {
     /// `window.hovered`: pointer is currently inside the window.
     this.hovered = cell(false);
     this.fullscreen = cell(false);
-    document.addEventListener("fullscreenchange", () => {
-      const target = document.fullscreenElement;
-      this.fullscreen.set(
-        target?.dataset.bernWindowSlot === this.slot ||
-        (!this.key && target?.dataset.bernWindowKind === this.spec.id),
+    this.pseudoFullscreen = cell(false);
+    const onPseudoEscape = (event) => {
+      if (event.key !== "Escape" || event.isComposing || event.defaultPrevented || !this.pseudoFullscreen.peek()) return;
+      if (document.querySelector?.('[popover="auto"]:popover-open, .bern-menubar-panel, .bern-menu-popover:not([hidden]), .bern-combobox-list:not([hidden]), dialog[open], .bern-window-dialog, .bern-alert')) return;
+      event.preventDefault();
+      this.setPseudoFullscreen(false);
+    };
+    const syncRootPseudoClass = () => {
+      const any = this.manager
+        ? [...this.manager.windows.values()].some((candidate) => candidate.pseudoFullscreen?.peek())
+        : this.pseudoFullscreen.peek();
+      document.documentElement?.classList?.toggle("bern-pseudo-fullscreen", any);
+    };
+    const clearPseudoClasses = () => {
+      this.pseudoFullscreen.set(false);
+      this.element?.classList.toggle("bern-window-fullscreen", false);
+      syncRootPseudoClass();
+      document.removeEventListener("keydown", onPseudoEscape);
+    };
+    const syncFullscreen = () => {
+      const target = document.fullscreenElement || document.webkitFullscreenElement || null;
+      const native = Boolean(
+        target?.dataset?.bernWindowSlot === this.slot ||
+        (!this.key && target?.dataset?.bernWindowKind === this.spec.id),
       );
-    });
+      if (native && this.pseudoFullscreen.peek()) clearPseudoClasses();
+      this.fullscreen.set(native || this.pseudoFullscreen.peek());
+    };
+    this._syncFullscreen = syncFullscreen;
+    this.setPseudoFullscreen = (active) => {
+      const next = Boolean(active);
+      if (this.pseudoFullscreen.peek() === next) return;
+      if (next) {
+        this.pseudoFullscreen.set(true);
+        this.element?.classList.toggle("bern-window-fullscreen", true);
+        syncRootPseudoClass();
+        document.addEventListener("keydown", onPseudoEscape);
+        try { globalThis.scrollTo?.(0, 1); } catch {}
+      } else {
+        clearPseudoClasses();
+      }
+      syncFullscreen();
+    };
+    this.disposeFullscreen = () => {
+      this.setPseudoFullscreen(false);
+      document.removeEventListener("fullscreenchange", syncFullscreen);
+      document.removeEventListener("webkitfullscreenchange", syncFullscreen);
+    };
+    document.addEventListener("fullscreenchange", syncFullscreen);
+    document.addEventListener("webkitfullscreenchange", syncFullscreen);
     /// `window.compact` and its siblings: the size of the window's width.
     this.compact = cell(false);
     this.medium = cell(false);
@@ -8637,6 +8754,7 @@ export class WindowManager {
   }
 
   finishClose(win) {
+    win.disposeFullscreen?.();
     win.scope.dispose();
     win.root.remove();
     this.windows.delete(win.slot);
@@ -8746,14 +8864,38 @@ export async function toggleFullscreen(id, key = "") {
   const win = manager.findSlot(id, key);
   const element = win?.element;
   if (!element) return;
-  try {
-    if (document.fullscreenElement) await document.exitFullscreen();
-    else {
-      element.dataset.bernWindowKind = id;
-      element.dataset.bernWindowSlot = win.slot;
-      await element.requestFullscreen();
+  const activeElement = document.fullscreenElement || document.webkitFullscreenElement || null;
+  if (activeElement) {
+    try {
+      const exit = document.exitFullscreen ?? document.webkitExitFullscreen;
+      if (exit) await exit.call(document);
+    } catch (error) { console.error("Fullscreen exit failed", error); }
+    win.setPseudoFullscreen?.(false);
+    return;
+  }
+  if (win.pseudoFullscreen?.peek()) {
+    win.setPseudoFullscreen(false);
+    return;
+  }
+  element.dataset.bernWindowKind = id;
+  element.dataset.bernWindowSlot = win.slot;
+  const request = element.requestFullscreen ?? element.webkitRequestFullscreen;
+  const enabled = (document.fullscreenEnabled ?? document.webkitFullscreenEnabled ?? true) !== false;
+  if (enabled && typeof request === "function") {
+    try {
+      const pending = Promise.resolve(request.call(element));
+      pending.catch(() => {});
+      await Promise.race([
+        pending,
+        new Promise((resolve) => setTimeout(resolve, 250)),
+      ]);
+      if (document.fullscreenElement || document.webkitFullscreenElement) return;
+    } catch {
+      // Mobile browsers such as iOS Safari refuse non-video Fullscreen API;
+      // fall back to viewport-filling fullscreen so canvas playback keeps overlays.
     }
-  } catch (error) { console.error("Fullscreen failed", error); }
+  }
+  win.setPseudoFullscreen?.(true);
 }
 
 export function closeWindow(id, key = "") {
@@ -10188,7 +10330,7 @@ export function BottomSheet(p, ctx, { detents = "both", dragIndicator = true }, 
     dialog.append(el("div", { class: "bern-bottom-sheet-handle", "aria-hidden": "true" }));
   }
   const content = el("div", { class: "bern-bottom-sheet-content" });
-  children(content, ctx);
+  children(content, { ...ctx, nestedTabs: true });
   dialog.append(content);
   let dismissed = false;
   const dismiss = () => {

@@ -524,6 +524,25 @@ button:disabled {
   inset: 0;
 }
 
+/* Viewport-filling fullscreen fallback when a browser (such as iOS Safari)
+   forbids non-video Fullscreen API calls. */
+.bern-window.bern-window-fullscreen {
+  position: fixed !important;
+  inset: 0 !important;
+  width: 100vw !important;
+  height: 100dvh !important;
+  max-width: none !important;
+  max-height: none !important;
+  margin: 0 !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  z-index: 900 !important;
+}
+
+.bern-pseudo-fullscreen .bern-appbar {
+  display: none !important;
+}
+
 /* Secondary windows are modal dialogs over a scrim. */
 .bern-dialog-layer {
   position: absolute;
@@ -3226,6 +3245,7 @@ button.bern-menu-item:disabled .bern-icon {
   flex: 1;
   display: flex;
   flex-direction: column;
+  min-width: 0;
   min-height: 0;
 }
 
@@ -3245,6 +3265,118 @@ button.bern-menu-item:disabled .bern-icon {
 
 .bern-tab-accessory[hidden] {
   display: none;
+}
+
+/* Portrait compact shell tabs: bottom navigation bar with accessory above it. */
+.bern-tabs-bottom {
+  flex-direction: column;
+}
+
+.bern-tabs-bottom > .bern-tabpanels {
+  order: 1;
+}
+
+.bern-tabs-bottom > .bern-tab-accessory {
+  order: 2;
+}
+
+.bern-tabs-bottom > .bern-tabbar {
+  order: 3;
+  justify-content: space-around;
+  align-items: stretch;
+  gap: 2px;
+  padding: 4px 6px calc(4px + env(safe-area-inset-bottom, 0px));
+  background: var(--bern-surface-panel);
+  box-shadow: inset 0 1px 0 var(--bern-separator);
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.bern-tabs-bottom > .bern-tabbar > .bern-tab {
+  flex: 1 1 0;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  min-width: 52px;
+  height: 50px;
+  padding: 4px 4px;
+  border-radius: 10px;
+  font-size: 11px;
+  line-height: 14px;
+}
+
+.bern-tabs-bottom > .bern-tabbar > .bern-tab .bern-icon {
+  width: 20px;
+  height: 20px;
+}
+
+.bern-tabs-bottom > .bern-tabbar > .bern-tab[aria-selected="true"]::after {
+  content: none;
+}
+
+.bern-tabs-bottom > .bern-tabbar > .bern-tab[aria-selected="true"] {
+  color: var(--bern-accent-text);
+  font-weight: 600;
+}
+
+/* Short landscape shell tabs: compact leading navigation rail beside pages. */
+.bern-tabs-rail {
+  display: grid;
+  grid-template-columns: calc(68px + env(safe-area-inset-left, 0px)) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto;
+}
+
+.bern-tabs-rail > .bern-tabbar {
+  grid-column: 1;
+  grid-row: 1 / -1;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+  gap: 4px;
+  padding: 8px 6px 8px calc(6px + env(safe-area-inset-left, 0px));
+  background: var(--bern-surface-panel);
+  box-shadow: inset -1px 0 0 var(--bern-separator);
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+.bern-tabs-rail > .bern-tabpanels {
+  grid-column: 2;
+  grid-row: 1;
+}
+
+.bern-tabs-rail > .bern-tab-accessory {
+  grid-column: 2;
+  grid-row: 2;
+}
+
+.bern-tabs-rail > .bern-tabbar > .bern-tab {
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  width: 100%;
+  height: auto;
+  min-height: 46px;
+  padding: 6px 2px;
+  border-radius: 12px;
+  font-size: 10.5px;
+  line-height: 13px;
+  text-align: center;
+}
+
+.bern-tabs-rail > .bern-tabbar > .bern-tab .bern-icon {
+  width: 18px;
+  height: 18px;
+}
+
+.bern-tabs-rail > .bern-tabbar > .bern-tab[aria-selected="true"]::after {
+  content: none;
+}
+
+.bern-tabs-rail > .bern-tabbar > .bern-tab[aria-selected="true"] {
+  background: var(--bern-accent-soft);
+  color: var(--bern-accent-text);
+  font-weight: 600;
 }
 
 /* Tabs at a wide dialog's root are a vertical navigation. */

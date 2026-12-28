@@ -5106,16 +5106,20 @@ test("SplitPane -> Row -> Stack -> Column -> ScrollView/NativeView layout chain,
     "SplitPane panes must flex-bound height-filling children with flex: 1 1 0 and min-height: 0"
   );
   assert.ok(
-    featuresCss.includes(".bern-vstack > :is(.bern-scroll, .bern-split-pane):not(.bern-sized-height) {\n  flex: 1 1 0;\n  min-height: 0;\n}"),
-    "ScrollView and SplitPane inside Column must use flex: 1 1 0; min-height: 0"
+    featuresCss.includes(".bern-vstack > :is(.bern-scroll:not(.bern-scroll-horizontal), .bern-split-pane):not(.bern-sized-height) {\n  flex: 1 1 0;\n  min-height: 0;\n}"),
+    "Vertical ScrollView and SplitPane inside Column must use flex: 1 1 0; min-height: 0"
   );
   assert.ok(
-    featuresCss.includes(":is(.bern-modal, .bern-window-dialog):not(.bern-sized-height) .bern-vstack > .bern-scroll:not(.bern-sized-height) {\n  flex: 1 1 auto;\n}"),
-    "Unsized modals and dialogs must keep flex: 1 1 auto for ScrollView inside Column"
+    featuresCss.includes(".bern-vstack > .bern-scroll-horizontal:not(.bern-sized-height) {\n  flex: 0 0 auto;\n}"),
+    "Horizontal ScrollView inside Column must keep intrinsic height without collapsing or stealing space"
   );
   assert.ok(
-    featuresCss.includes(".bern-popover-panel:not(.bern-sized-height) .bern-vstack:not(.bern-sized-height) > .bern-scroll:not(.bern-sized-height) {\n  flex: 1 1 auto;\n}"),
-    "Unsized popovers must keep flex: 1 1 auto for ScrollView inside unsized Column"
+    featuresCss.includes(":is(.bern-modal, .bern-window-dialog):not(.bern-sized-height) .bern-vstack > .bern-scroll:not(.bern-scroll-horizontal, .bern-sized-height) {\n  flex: 1 1 auto;\n}"),
+    "Unsized modals and dialogs must keep flex: 1 1 auto for vertical ScrollView inside Column"
+  );
+  assert.ok(
+    featuresCss.includes(".bern-popover-panel:not(.bern-sized-height) .bern-vstack:not(.bern-sized-height) > .bern-scroll:not(.bern-scroll-horizontal, .bern-sized-height) {\n  flex: 1 1 auto;\n}"),
+    "Unsized popovers must keep flex: 1 1 auto for vertical ScrollView inside unsized Column"
   );
   assert.ok(
     featuresCss.includes(".bern-hstack > :is(.bern-fill-height, .bern-layout-height):not(.bern-sized-height) {\n  align-self: stretch;\n  min-height: 0;\n}"),
@@ -6037,4 +6041,197 @@ test("Menu dynamic item shortcuts respect keep-alive pageActive scope guard", ()
   assert.deepEqual(hits, ["ping", "ping"]);
 
   scope.dispose();
+});
+
+test("horizontal ScrollView omits bern-fill-height while vertical keeps it", () => {
+  const { B, F, Element } = runtime();
+  const root = new Element("root");
+  B.ScrollView(root, {}, { axis: "horizontal" }, () => {});
+  B.ScrollView(root, {}, { axis: "vertical" }, () => {});
+  F.ScrollView(root, {}, { axis: "horizontal" }, () => {});
+  F.ScrollView(root, {}, { axis: "vertical" }, () => {});
+  assert.equal(root.children[0].classList.contains("bern-fill-height"), false);
+  assert.equal(root.children[0].classList.contains("bern-fill-width"), true);
+  assert.equal(root.children[1].classList.contains("bern-fill-height"), true);
+  assert.equal(root.children[2].classList.contains("bern-fill-height"), false);
+  assert.equal(root.children[3].classList.contains("bern-fill-height"), true);
+});
+
+test("Navigation hides root toolbar and title when a destination is pushed", () => {
+  const { B, Element } = runtime();
+  const scope = new B.Scope();
+  const page = B.page();
+  const root = new Element("root");
+  const path = B.cell([]);
+  let header;
+
+  B.within(scope, () => {
+    header = B.pageHeader({ page }, null, false);
+    B.Navigation(root, { comp: "settings", page }, { id: "stack", path }, (p, ctx) => {
+      B.pageTitle(ctx, () => "Settings");
+      B.tools(ctx, (holder) => holder.append(new Element("button")), { placement: "leading" });
+      p.append(new Element("div"));
+    }, (p, ctx, route) => {
+      B.pageTitle(ctx, () => `Sub ${route()}`);
+      p.append(new Element("div"));
+    });
+  });
+
+  const backBtn = header.children[0];
+  const leadingGroup = page.leadingTools.children[0];
+  const titleEl = header.children[2];
+
+  assert.equal(backBtn.hidden, true);
+  assert.equal(leadingGroup.hidden, false);
+  assert.equal(titleEl.textContent, "Settings");
+  assert.equal(page.toolCount.peek(), 1);
+
+  path.set(["general"]);
+  assert.equal(backBtn.hidden, false);
+  assert.equal(leadingGroup.hidden, true);
+  assert.equal(titleEl.textContent, "Sub general");
+  assert.equal(page.toolCount.peek(), 0);
+
+  path.set([]);
+  assert.equal(backBtn.hidden, true);
+  assert.equal(leadingGroup.hidden, false);
+  assert.equal(titleEl.textContent, "Settings");
+  assert.equal(page.toolCount.peek(), 1);
+
+  scope.dispose();
+});
+
+test("shell Tabs switch between bottom bar (portrait compact), rail (short landscape), and default top bar", () => {
+  const { B, Element } = runtime();
+  const scope = new B.Scope();
+  const win = {
+    dialog: false,
+    compact: B.cell(true),
+    short: B.cell(false),
+    tv: B.cell(false),
+  };
+  const selection = B.cell("a");
+  const root = new Element("root");
+  const modalHost = new Element("root");
+  const sheetHost = new Element("root");
+  const formHost = new Element("root");
+  const nestedShellHost = new Element("root");
+  let modalTabs = null;
+  let sheetTabs = null;
+  let formTabs = null;
+  let innerPanelTabs = null;
+  const floatingWin = { dialog: false, floating: true, compact: B.cell(true), short: B.cell(false), tv: B.cell(false) };
+  const floatingRoot = new Element("root");
+
+  B.within(scope, () => {
+    B.Tabs(root, { comp: "shell", win }, { id: "tabs", selection }, (bar, ctx) => {
+      B.Tab(bar, ctx, { value: "a", name: "a", label: () => "Home", build: () => {} });
+      B.Tab(bar, ctx, { value: "b", name: "b", label: () => "Library", build: () => {} });
+    });
+    // Real container wrappers build children before appending to the host dialog/form/panel.
+    B.Modal(modalHost, { comp: "modal", win }, { width: 400 }, (p, ctx) => {
+      B.Stack(p, ctx, { axis: "column" }, (sp, sctx) => {
+        B.Tabs(sp, sctx, { id: "modal_tabs", selection }, (bar, tctx) => {
+          B.Tab(bar, tctx, { value: "a", name: "a", label: () => "A", build: () => {} });
+        });
+        modalTabs = sp.children[0];
+      });
+    });
+    B.BottomSheet(sheetHost, { comp: "sheet", win }, {}, (p, ctx) => {
+      B.Tabs(p, ctx, { id: "sheet_tabs", selection }, (bar, tctx) => {
+        B.Tab(bar, tctx, { value: "a", name: "a", label: () => "A", build: () => {} });
+      });
+      sheetTabs = p.children[0];
+    });
+    B.Form(formHost, { comp: "form", win }, {}, (p, ctx) => {
+      B.Tabs(p, ctx, { id: "form_tabs", selection }, (bar, tctx) => {
+        B.Tab(bar, tctx, { value: "a", name: "a", label: () => "A", build: () => {} });
+      });
+      formTabs = p.children[0];
+    });
+    B.Tabs(nestedShellHost, { comp: "outer", win }, { id: "outer_tabs", selection }, (bar, ctx) => {
+      B.Tab(bar, ctx, {
+        value: "a",
+        name: "a",
+        label: () => "Outer",
+        build: (slot, pctx) => {
+          B.Stack(slot, pctx, { axis: "column" }, (sp, sctx) => {
+            B.Tabs(sp, sctx, { id: "inner_tabs", selection }, (ib, itctx) => {
+              B.Tab(ib, itctx, { value: "a", name: "a", label: () => "Inner", build: () => {} });
+            });
+            innerPanelTabs = sp.children[0];
+          });
+        },
+      });
+    });
+    B.Tabs(floatingRoot, { comp: "float", win: floatingWin }, { id: "float_tabs", selection }, (bar, ctx) => {
+      B.Tab(bar, ctx, { value: "a", name: "a", label: () => "A", build: () => {} });
+    });
+  });
+
+  const shellTabs = root.children[0];
+  assert.equal(shellTabs.classList.contains("bern-tabs-bottom"), true);
+  assert.equal(shellTabs.classList.contains("bern-tabs-rail"), false);
+  assert.equal(modalTabs.classList.contains("bern-tabs-bottom"), false);
+  assert.equal(sheetTabs.classList.contains("bern-tabs-bottom"), false);
+  assert.equal(formTabs.classList.contains("bern-tabs-bottom"), false);
+  assert.equal(innerPanelTabs.classList.contains("bern-tabs-bottom"), false);
+  assert.equal(floatingRoot.children[0].classList.contains("bern-tabs-bottom"), false);
+
+  win.compact.set(false);
+  win.short.set(true);
+  assert.equal(shellTabs.classList.contains("bern-tabs-rail"), true);
+  assert.equal(shellTabs.classList.contains("bern-tabs-bottom"), false);
+
+  win.short.set(false);
+  assert.equal(shellTabs.classList.contains("bern-tabs-rail"), false);
+  assert.equal(shellTabs.classList.contains("bern-tabs-bottom"), false);
+
+  modalHost.children[0].close = () => {};
+  scope.dispose();
+});
+
+test("Pinch tracks layout intent so width propagates to enclosing Stack", () => {
+  const { B, F, Element } = runtime();
+  const scope = new B.Scope();
+  const root = new Element("root");
+  const field = B.cell(100);
+
+  B.within(scope, () => {
+    F.Pinch(root, { comp: "lib" }, { id: "zoom", label: () => "Zoom", field, min: 64, max: 150 }, () => {}, (p) => {
+      const child = new Element("div");
+      child.classList.add("bern-fill-width", "bern-fill-height");
+      p.append(child);
+    });
+  });
+
+  const gesture = root.children[0];
+  assert.equal(gesture.classList.contains("bern-layout-width"), true);
+  assert.equal(gesture.classList.contains("bern-layout-height"), true);
+  scope.dispose();
+});
+
+test("fixed-width Canvas without height never grows horizontally inside Row", () => {
+  const featuresCss = readFileSync(new URL("../templates/features.css", import.meta.url), "utf8");
+  assert.ok(
+    featuresCss.includes(".bern-canvas.bern-fill-height {\n  align-self: stretch;\n}"),
+    "bern-canvas.bern-fill-height must not apply generic flex: 1 1 auto that expands horizontally in rows",
+  );
+  assert.ok(
+    featuresCss.includes(".bern-hstack > .bern-sized-width,\n.bern-vstack > .bern-sized-height,\n.bern-hstack > .bern-fixed-width,\n.bern-vstack > .bern-fixed-height {\n  flex-grow: 0;\n  flex-shrink: 0;\n}"),
+    "Sized and fixed items must neither grow nor shrink along their sized axis",
+  );
+});
+
+test("pseudo-fullscreen stays below dialog/menubar layers and guards Escape against composing and popups", () => {
+  const bernCss = readFileSync(new URL("../templates/bern.css", import.meta.url), "utf8");
+  const bernJs = readFileSync(new URL("../templates/bern.js", import.meta.url), "utf8");
+  assert.ok(
+    bernCss.includes(".bern-window.bern-window-fullscreen {") && bernCss.includes("z-index: 900 !important;"),
+    "Pseudo-fullscreen window must stay below dialog layers (1000+) and menubar portal (2100)",
+  );
+  assert.ok(
+    bernJs.includes("event.isComposing") && bernJs.includes(".bern-combobox-list:not([hidden])"),
+    "onPseudoEscape must respect IME composition and open combobox/popover overlays",
+  );
 });

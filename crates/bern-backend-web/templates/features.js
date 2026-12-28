@@ -2673,7 +2673,7 @@ export function SplitButton(p, ctx, { id, label, icon: glyph, field, more, shape
   panel.append(body);
   B.bindAttr(panel, "aria-label", label);
   B.dismissPopoverOnOutsidePress(panel, chevron);
-  content(body, ctx);
+  content(body, { ...ctx, nestedTabs: true });
   panel.addEventListener("beforetoggle", (event) => {
     const open = event.newState === "open";
     chevron.setAttribute("aria-expanded", open ? "true" : "false");
@@ -2865,6 +2865,7 @@ export function Drop(p, ctx, { id, label, field, kinds, over, opens }, action, c
     onCleanup(() => openers.splice(openers.indexOf(entry), 1));
     listenForLaunches();
   }
+  B.trackLayout(node, "column");
   B.mark(node, ctx, id);
   B.control(ctx, {
     target: () => B.target(ctx, id), role: "drop", label,
@@ -2919,6 +2920,7 @@ export function Pinch(p, ctx, { id, label, field, min, max }, commit, content) {
     }
   };
   for (const name of ["pointerup", "pointercancel"]) node.addEventListener(name, end);
+  B.trackLayout(node, "column");
   B.mark(node, ctx, id);
   B.control(ctx, {
     target: () => B.target(ctx, id), role: "pinch", label,
@@ -3061,6 +3063,7 @@ export function Swipe(p, ctx, { id, label, field, min = 0, max = 1, axis, distan
     globalThis.removeEventListener("blur", reset);
     document.removeEventListener("visibilitychange", hidden);
   });
+  B.trackLayout(node, "column");
   B.mark(node, ctx, id);
   B.control(ctx, {
     target: () => B.target(ctx, id), role: "swipe", label,
@@ -3097,7 +3100,9 @@ export function ScreenBrightness(p, ctx, { available }) {
 export function ScrollView(p, ctx, { axis, snap, position, arrival, nudgeMotion, hideIndicators, mouseIndicators, openAt, openCenter, anchor: share, browsing, page, crossWheel, dragScroll, restoreKey, scrollTo: readScrollTo, scrollKey: readScrollKey, clip }, children) {
   const horizontal = axis === "horizontal";
   const hasScrollTo = typeof readScrollTo === "function" && typeof readScrollKey === "function";
-  const node = el("div", { class: `bern-scroll bern-scroll-${axis ?? "vertical"} bern-fill-width bern-fill-height` });
+  const node = el("div", {
+    class: `bern-scroll bern-scroll-${axis ?? "vertical"} bern-fill-width${horizontal ? "" : " bern-fill-height"}`,
+  });
   if (hideIndicators) node.classList.add("bern-scroll-indicators-hidden");
   if (mouseIndicators) B.followPointer(node);
   B.applyScrollClip(node, clip);
@@ -4484,7 +4489,7 @@ export function PopoverButton(p, ctx, { id, label, icon: glyph, prominence, font
         // Mount once and release synchronously, not in the deferred toggle.
         if (!owner) {
           owner = new B.Scope(null);
-          untrack(() => B.within(owner, () => content(body, ctx)));
+          untrack(() => B.within(owner, () => content(body, { ...ctx, nestedTabs: true })));
         }
         B.placePopover(panel, trigger, placement);
         panel.style.minWidth = `${Math.max(240, trigger.getBoundingClientRect().width)}px`;
