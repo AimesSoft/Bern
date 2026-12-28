@@ -1207,9 +1207,15 @@ pub struct SplitSpec {
 /// fallback or the first item left.
 #[allow(non_snake_case)]
 pub fn SplitView(p: &Parent, ctx: &Ctx, spec: SplitSpec, sidebar: Build, detail: Build) {
-    if let Some(page) = ctx.page() {
-        page.hide_header(ctx.shown_cells());
-    }
+    let unified_menu_slot = ctx.page().and_then(|outer| {
+        outer.hide_header(ctx.shown_cells());
+        outer.accepts_menu_slot().then(|| {
+            let slot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+            slot.set_visible(false);
+            outer.push_menu_slot(ctx.shown_cells(), slot.clone());
+            slot
+        })
+    });
     let host_split = match spec.collapsed {
         Some(_) => {
             let overlay = adw::OverlaySplitView::new();
@@ -1425,7 +1431,11 @@ pub fn SplitView(p: &Parent, ctx: &Ctx, spec: SplitSpec, sidebar: Build, detail:
         let titled = Rc::clone(&titled);
         Rc::new(move || if titled() { label() } else { String::new() })
     };
-    let header = windows::header(&page, Some(header_label));
+    let header = windows::header_with_leading(
+        &page,
+        Some(header_label),
+        unified_menu_slot.as_ref(),
+    );
     let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
     content.set_vexpand(true);
     let detail_view = adw::ToolbarView::new();

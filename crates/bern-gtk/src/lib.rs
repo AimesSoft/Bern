@@ -364,4 +364,6 @@ fn on_a_display() {
     lazy::tests::a_long_grid_builds_only_the_rows_near_the_view();
     lazy::tests::a_long_row_builds_only_the_items_near_the_view();
     menu_bar::tests::popover_open_detection_and_deferred_model_swap();
+    windows::tests::window_body_stays_below_menu_bar_after_render();
+    windows::tests::unified_menu_bar_routes_into_split_header_and_restores();
 }
