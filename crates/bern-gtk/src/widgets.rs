@@ -6865,7 +6865,9 @@ pub fn menu_dynamic(
                         .unwrap_or_else(|| Rc::new(String::new));
                     let _ = (item.icon, item.role);
                     let action = match &checked {
-                        Some(_) => gio::SimpleAction::new_stateful(&name, None, &false.to_variant()),
+                        Some(_) => {
+                            gio::SimpleAction::new_stateful(&name, None, &false.to_variant())
+                        }
                         None => gio::SimpleAction::new(&name, None),
                     };
                     if let Some(checked) = checked.clone() {
