@@ -3634,17 +3634,20 @@ mod overlay_placement_tests {
     fn places_right_then_left_then_above_within_display_bounds() {
         let screen = (0.0, 0.0, 1440.0, 900.0);
         // Plenty of room to the right of overlay.
-        let (x, y) = compute_beside_overlay_origin((400.0, 760.0, 400.0, 80.0), (280.0, 320.0), screen);
+        let (x, y) =
+            compute_beside_overlay_origin((400.0, 760.0, 400.0, 80.0), (280.0, 320.0), screen);
         assert_eq!(x, 808.0);
         assert_eq!(y, 580.0);
 
         // Too close to the right edge -> flips to the left.
-        let (x, y) = compute_beside_overlay_origin((1100.0, 760.0, 300.0, 80.0), (280.0, 320.0), screen);
+        let (x, y) =
+            compute_beside_overlay_origin((1100.0, 760.0, 300.0, 80.0), (280.0, 320.0), screen);
         assert_eq!(x, 812.0);
         assert_eq!(y, 580.0);
 
         // Wide overlay near bottom -> places centered above.
-        let (x, y) = compute_beside_overlay_origin((100.0, 760.0, 1240.0, 80.0), (280.0, 320.0), screen);
+        let (x, y) =
+            compute_beside_overlay_origin((100.0, 760.0, 1240.0, 80.0), (280.0, 320.0), screen);
         assert_eq!(x, 580.0);
         assert_eq!(y, 432.0);
     }

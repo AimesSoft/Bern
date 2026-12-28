@@ -198,10 +198,7 @@ fn sync_native(
 }
 
 #[cfg(target_os = "linux")]
-fn wayland_frame_for(
-    key: &str,
-    window: &mut Window,
-) -> Option<std::sync::Arc<gpui::RenderImage>> {
+fn wayland_frame_for(key: &str, window: &mut Window) -> Option<std::sync::Arc<gpui::RenderImage>> {
     let (current, evicted) = PAGES.with(|pages| {
         let mut pages = pages.borrow_mut();
         let Some(page) = pages.get_mut(key) else {
@@ -304,20 +301,27 @@ impl gpui::RenderOnce for WaylandWebPageElement {
             },
             move |bounds, _, window, _| {
                 if let Some(frame) = wayland_frame_for(&key_paint, window) {
-                    let _ =
-                        window.paint_image(bounds, bounds, gpui::Corners::default(), frame, 0, false);
+                    let _ = window.paint_image(
+                        bounds,
+                        bounds,
+                        gpui::Corners::default(),
+                        frame,
+                        0,
+                        false,
+                    );
                 }
             },
         )
         .size_full();
 
-        let local_coords = |bounds: &Cell<Bounds<Pixels>>, pos: gpui::Point<Pixels>| -> (f64, f64) {
-            let b = bounds.get();
-            (
-                f64::from(f32::from(pos.x - b.origin.x)).max(0.0),
-                f64::from(f32::from(pos.y - b.origin.y)).max(0.0),
-            )
-        };
+        let local_coords =
+            |bounds: &Cell<Bounds<Pixels>>, pos: gpui::Point<Pixels>| -> (f64, f64) {
+                let b = bounds.get();
+                (
+                    f64::from(f32::from(pos.x - b.origin.x)).max(0.0),
+                    f64::from(f32::from(pos.y - b.origin.y)).max(0.0),
+                )
+            };
 
         let key_hover = key.clone();
         let key_move = key.clone();
@@ -359,13 +363,16 @@ impl gpui::RenderOnce for WaylandWebPageElement {
                     bridge.pointer_motion(&key_move, lx, ly);
                 }
             })
-            .on_mouse_down(MouseButton::Left, move |event: &MouseDownEvent, window, cx| {
-                window.focus(&focus_down_l, cx);
-                if let Some(bridge) = crate::webpage_wayland::WaylandBridge::shared() {
-                    let (lx, ly) = local_coords(&bounds_down_l, event.position);
-                    bridge.pointer_button(&key_down_l, MouseButton::Left, true, lx, ly);
-                }
-            })
+            .on_mouse_down(
+                MouseButton::Left,
+                move |event: &MouseDownEvent, window, cx| {
+                    window.focus(&focus_down_l, cx);
+                    if let Some(bridge) = crate::webpage_wayland::WaylandBridge::shared() {
+                        let (lx, ly) = local_coords(&bounds_down_l, event.position);
+                        bridge.pointer_button(&key_down_l, MouseButton::Left, true, lx, ly);
+                    }
+                },
+            )
             .on_mouse_down(MouseButton::Right, move |event: &MouseDownEvent, _, _| {
                 if let Some(bridge) = crate::webpage_wayland::WaylandBridge::shared() {
                     let (lx, ly) = local_coords(&bounds_down_r, event.position);
@@ -400,10 +407,9 @@ impl gpui::RenderOnce for WaylandWebPageElement {
                 cx.stop_propagation();
                 if let Some(bridge) = crate::webpage_wayland::WaylandBridge::shared() {
                     let (dx, dy) = match event.delta {
-                        ScrollDelta::Pixels(p) => (
-                            -f64::from(f32::from(p.x)),
-                            -f64::from(f32::from(p.y)),
-                        ),
+                        ScrollDelta::Pixels(p) => {
+                            (-f64::from(f32::from(p.x)), -f64::from(f32::from(p.y)))
+                        }
                         ScrollDelta::Lines(l) => (-f64::from(l.x) * 24.0, -f64::from(l.y) * 24.0),
                     };
                     bridge.pointer_axis(&key_scroll, dx, dy);
@@ -1857,7 +1863,8 @@ mod platform {
                     Cmd::Navigate { key, props } => {
                         LIVE.with(|live| {
                             if let Some(p) = live.borrow().get(&key) {
-                                if let Some(get_ucm) = api.webkit_web_view_get_user_content_manager {
+                                if let Some(get_ucm) = api.webkit_web_view_get_user_content_manager
+                                {
                                     let ucm = get_ucm(p.view);
                                     if !ucm.is_null() {
                                         if let Some(clear) =
@@ -1866,7 +1873,8 @@ mod platform {
                                             clear(ucm);
                                         }
                                         if !props.close_on.is_empty()
-                                            && let Ok(js) = CString::new(close_script(&props.close_on))
+                                            && let Ok(js) =
+                                                CString::new(close_script(&props.close_on))
                                         {
                                             let script = (api.webkit_user_script_new)(
                                                 js.as_ptr(),
@@ -2109,7 +2117,9 @@ mod platform {
             scale: f32,
             props: &WebPageProps,
         ) -> Option<Self> {
-            let raw_handle = HasWindowHandle::window_handle(window).ok().map(|h| h.as_raw());
+            let raw_handle = HasWindowHandle::window_handle(window)
+                .ok()
+                .map(|h| h.as_raw());
             let parent_xid = match raw_handle {
                 Some(RawWindowHandle::Xcb(x)) => Some(x.window.get() as c_ulong),
                 Some(RawWindowHandle::Xlib(x)) => Some(x.window as c_ulong),
@@ -2211,8 +2221,7 @@ mod platform {
             if rect != self.last_rect {
                 self.last_rect = rect;
                 #[cfg(target_os = "linux")]
-                if is_wayland
-                    && let Some(bridge) = crate::webpage_wayland::WaylandBridge::shared()
+                if is_wayland && let Some(bridge) = crate::webpage_wayland::WaylandBridge::shared()
                 {
                     bridge.resize(&self.key, rect.2, rect.3);
                 }

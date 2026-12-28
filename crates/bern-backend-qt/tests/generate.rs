@@ -1402,7 +1402,10 @@ fn overlay_host_and_place_beside_overlay_are_generated_for_qt() {
         "bern_overlay_save_place(",
         "bern_overlay_set_rect(",
     ] {
-        assert!(base_h.contains(expected), "bern_base.h missing `{expected}`");
+        assert!(
+            base_h.contains(expected),
+            "bern_base.h missing `{expected}`"
+        );
     }
 
     let overlay_cpp = find_text(&files, "app/runtime/bern_qt_overlay.cpp");

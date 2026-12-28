@@ -219,7 +219,9 @@ impl WireEncoder {
     }
 
     pub(crate) fn fixed(&mut self, v: f64) {
-        let raw = (v * 256.0).round().clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32;
+        let raw = (v * 256.0)
+            .round()
+            .clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32;
         self.i32(raw);
     }
 
@@ -534,16 +536,15 @@ impl WaylandBridge {
         let seq = SEQ.fetch_add(1, Ordering::Relaxed);
         let pid = std::process::id();
         let sock_name = format!("bern-web-{pid}-{seq}.sock");
-        let (socket_path, display_arg) = match std::env::var_os("XDG_RUNTIME_DIR")
-            .filter(|v| !v.is_empty())
-        {
-            Some(runtime_dir) => (PathBuf::from(runtime_dir).join(&sock_name), sock_name),
-            None => {
-                let path = PathBuf::from("/tmp").join(&sock_name);
-                let arg = path.to_string_lossy().into_owned();
-                (path, arg)
-            }
-        };
+        let (socket_path, display_arg) =
+            match std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
+                Some(runtime_dir) => (PathBuf::from(runtime_dir).join(&sock_name), sock_name),
+                None => {
+                    let path = PathBuf::from("/tmp").join(&sock_name);
+                    let arg = path.to_string_lossy().into_owned();
+                    (path, arg)
+                }
+            };
 
         let _ = std::fs::remove_file(&socket_path);
         let listen_fd = create_unix_listener(&socket_path)?;
@@ -742,7 +743,12 @@ pub(crate) fn keystroke_to_evdev(keystroke: &Keystroke) -> Option<(u32, bool)> {
     let raw = keystroke
         .key_char
         .as_deref()
-        .filter(|s| s.chars().count() == 1 && !keystroke.modifiers.control && !keystroke.modifiers.alt && !keystroke.modifiers.platform)
+        .filter(|s| {
+            s.chars().count() == 1
+                && !keystroke.modifiers.control
+                && !keystroke.modifiers.alt
+                && !keystroke.modifiers.platform
+        })
         .unwrap_or(keystroke.key.as_str());
 
     if let Some(ch) = raw.chars().next().filter(|_| raw.chars().count() == 1) {
@@ -976,7 +982,11 @@ fn create_keymap_fd(keymap: &str) -> Option<(RawFd, u32)> {
     Some((fd, total_len as u32))
 }
 
-fn recv_with_fds(fd: RawFd, out_buf: &mut Vec<u8>, out_fds: &mut VecDeque<RawFd>) -> Result<usize, ()> {
+fn recv_with_fds(
+    fd: RawFd,
+    out_buf: &mut Vec<u8>,
+    out_fds: &mut VecDeque<RawFd>,
+) -> Result<usize, ()> {
     let mut data = [0u8; 4096];
     let mut iov = libc::iovec {
         iov_base: data.as_mut_ptr().cast(),
@@ -1461,14 +1471,22 @@ impl ClientConn {
             }
             // wl_shm_pool.create_buffer
             (ObjKind::ShmPool, 0) => {
-                let (Some(buf_id), Some(offset), Some(width), Some(height), Some(stride), Some(format)) = (
+                let (
+                    Some(buf_id),
+                    Some(offset),
+                    Some(width),
+                    Some(height),
+                    Some(stride),
+                    Some(format),
+                ) = (
                     dec.u32(),
                     dec.i32(),
                     dec.i32(),
                     dec.i32(),
                     dec.i32(),
                     dec.u32(),
-                ) else {
+                )
+                else {
                     return;
                 };
                 self.objects.insert(buf_id, ObjKind::Buffer);
@@ -1572,10 +1590,10 @@ impl ClientConn {
                         && let Some(image) =
                             crate::bgra_render_image(buf.width as u32, buf.height as u32, bgra)
                     {
-                        let target_slot = page_key
-                            .as_deref()
-                            .and_then(|k| pages.get(k))
-                            .or_else(|| (pages.len() == 1).then(|| pages.values().next()).flatten());
+                        let target_slot =
+                            page_key.as_deref().and_then(|k| pages.get(k)).or_else(|| {
+                                (pages.len() == 1).then(|| pages.values().next()).flatten()
+                            });
                         if let Some(slot) = target_slot {
                             if let Ok(mut guard) = slot.frame.lock() {
                                 *guard = Some(image);
@@ -1722,7 +1740,11 @@ impl ClientConn {
                 let matched_key = pending_keys
                     .pop_front()
                     .filter(|k| pages.contains_key(k))
-                    .or_else(|| (pages.len() == 1).then(|| pages.keys().next().cloned()).flatten());
+                    .or_else(|| {
+                        (pages.len() == 1)
+                            .then(|| pages.keys().next().cloned())
+                            .flatten()
+                    });
                 let (w, h) = matched_key
                     .as_deref()
                     .and_then(|k| pages.get(k))
@@ -2073,7 +2095,8 @@ fn run_server(
         // Accept new client connections.
         if (pollfds[0].revents & libc::POLLIN) != 0 {
             loop {
-                let cfd = unsafe { libc::accept(listen_fd, std::ptr::null_mut(), std::ptr::null_mut()) };
+                let cfd =
+                    unsafe { libc::accept(listen_fd, std::ptr::null_mut(), std::ptr::null_mut()) };
                 if cfd < 0 {
                     break;
                 }
@@ -2263,8 +2286,8 @@ mod tests {
         // Row 1 pixels
         raw[16..24].copy_from_slice(&[70, 80, 90, 64, 100, 110, 120, 255]);
 
-        let argb = convert_shm_to_bgra(&raw, 4, 2, 2, 12, WL_SHM_FORMAT_ARGB8888)
-            .expect("valid argb8888");
+        let argb =
+            convert_shm_to_bgra(&raw, 4, 2, 2, 12, WL_SHM_FORMAT_ARGB8888).expect("valid argb8888");
         assert_eq!(
             argb,
             vec![
@@ -2272,8 +2295,8 @@ mod tests {
             ]
         );
 
-        let xrgb = convert_shm_to_bgra(&raw, 4, 2, 2, 12, WL_SHM_FORMAT_XRGB8888)
-            .expect("valid xrgb8888");
+        let xrgb =
+            convert_shm_to_bgra(&raw, 4, 2, 2, 12, WL_SHM_FORMAT_XRGB8888).expect("valid xrgb8888");
         assert_eq!(
             xrgb,
             vec![

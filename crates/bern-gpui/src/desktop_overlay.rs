@@ -162,13 +162,7 @@ fn line_body_height(line: &Line) -> f32 {
 
 fn visual_char_units(text: &str) -> f32 {
     text.chars()
-        .map(|ch| {
-            if ch.is_ascii() {
-                0.62
-            } else {
-                1.08
-            }
-        })
+        .map(|ch| if ch.is_ascii() { 0.62 } else { 1.08 })
         .sum()
 }
 
@@ -456,7 +450,8 @@ async fn open_overlay_window(id: String, overlay: Overlay, style: TextStyle, cx:
     if let Some(handle) = opened {
         let window_id = handle.window_id();
         OVERLAYS.with(|map| {
-            map.borrow_mut().insert(id, OverlayEntry { handle, window_id });
+            map.borrow_mut()
+                .insert(id, OverlayEntry { handle, window_id });
         });
     }
 }
@@ -537,7 +532,10 @@ impl OverlayView {
     }
 
     fn report_screen_rect(&self, window: &Window) {
-        if self.overlay.locked || self.overlay.place != Place::Free || !has_visible_lines(&self.overlay) {
+        if self.overlay.locked
+            || self.overlay.place != Place::Free
+            || !has_visible_lines(&self.overlay)
+        {
             bern_ffi::overlay::update_rect(&self.id, None);
             return;
         }
@@ -583,12 +581,7 @@ impl OverlayView {
                 self.layer_anchored_left = true;
                 window.set_layer_anchor(Anchor::BOTTOM | Anchor::LEFT);
             }
-            window.set_layer_margin((
-                px(0.0),
-                px(0.0),
-                px(self.layer_bottom),
-                px(self.layer_left),
-            ));
+            window.set_layer_margin((px(0.0), px(0.0), px(self.layer_bottom), px(self.layer_left)));
         }
         #[cfg(not(feature = "linux"))]
         let _ = window;
