@@ -4829,3 +4829,179 @@ pub fn app(app: stepper::Client, windows: AppWindows, #[session] draft: RepeatDr
     assert!(wear_panels.contains("enableLongPress: Boolean = true"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn menu_dynamic_items_generate_for_compose_and_wear() {
+    let protocol = r#"
+#[bern::protocol(namespace = "dynmenu", version = 1)]
+pub mod dynmenu {
+    use bern::prelude::*;
+
+    #[value]
+    pub struct Track {
+        pub id: String,
+        #[content]
+        pub title: String,
+        pub selected: bool,
+        pub available: bool,
+    }
+
+    #[value]
+    pub enum Mode {
+        Auto,
+        Custom {
+            #[content]
+            title: String,
+        },
+        Empty,
+    }
+
+    #[state]
+    pub struct State {
+        pub show_extra: bool,
+        pub current: Option<Track>,
+        pub mode: Mode,
+        pub tracks: Vec<Track>,
+    }
+
+    #[commands]
+    pub trait Commands {
+        fn reset(&mut self) -> Result<(), CommandError>;
+        fn clear(&mut self) -> Result<(), CommandError>;
+        fn select(&mut self, id: String) -> Result<(), CommandError>;
+        fn pick_mode(&mut self, name: String) -> Result<(), CommandError>;
+    }
+}
+"#;
+    let ui = r#"
+use bern::prelude::*;
+use dynmenu_protocol::dynmenu::{self, Mode};
+
+#[component]
+pub fn app(app: dynmenu::Client, windows: AppWindows) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Dynamic Menu" }, initial: open) {
+                Column(gap: 8) {
+                    Menu(id: tracks_menu, label: tr! { "en" => "Tracks" }, hide_disabled: true) {
+                        MenuItem(id: reset, label: tr! { "en" => "Reset" }, shortcut: "ctrl+r") => app.reset()
+                        if app.show_extra {
+                            Divider
+                            MenuItem(
+                                id: clear,
+                                label: tr! { "en" => "Clear" },
+                                icon: "trash",
+                                role: destructive
+                            ) => app.clear()
+                        } else {
+                            Divider
+                        }
+                        if let Some(current) = app.current {
+                            MenuItem(
+                                id: current_item,
+                                label: current.title,
+                                checked: current.selected,
+                                enabled: current.available
+                            ) => app.select(current.id)
+                        }
+                        match app.mode {
+                            Mode::Auto => {
+                                MenuItem(id: auto_item, label: tr! { "en" => "Auto" }) => app.reset()
+                            }
+                            Mode::Custom { title } => {
+                                MenuItem(id: custom_item, label: title) => app.pick_mode(title)
+                            }
+                            Mode::Empty => {}
+                        }
+                        ForEach(items: app.tracks, key: id) |track| {
+                            MenuItem(
+                                id: track_item,
+                                label: track.title,
+                                checked: track.selected,
+                                enabled: track.available
+                            ) => app.select(track.id)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+"#;
+    let dir =
+        std::env::temp_dir().join(format!("bern-compose-dynamic-menu-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for (package, source) in [
+        ("dynmenu-protocol", protocol),
+        ("dynmenu-ui", ui),
+        ("dynmenu-core", ""),
+    ] {
+        std::fs::create_dir_all(dir.join(package).join("src")).unwrap();
+        std::fs::write(
+            dir.join(package).join("Cargo.toml"),
+            format!("[package]\nname = \"{package}\"\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join(package).join("src/lib.rs"), source).unwrap();
+    }
+    std::fs::write(
+        dir.join("Bern.toml"),
+        "[app]\nid = \"dynmenu\"\nbundle_id = \"dev.bern.dynmenu\"\nversion = \"0.1.0\"\nname = { \"en\" = \"Dynamic Menu\" }\n[languages]\nsupported = [\"en\"]\ndefault = \"en\"\n[protocol]\npackage = \"dynmenu-protocol\"\nsource = \"dynmenu-protocol/src/lib.rs\"\n[engine]\npackage = \"dynmenu-core\"\ntype = \"dynmenu_core::Engine\"\n[ui]\npackage = \"dynmenu-ui\"\nsources = [\"dynmenu-ui/src/lib.rs\"]\nroot = \"app\"\n[targets.android]\nplatform = \"android\"\n",
+    )
+    .unwrap();
+    let config = bern_compiler::config::load(&dir.join("Bern.toml")).unwrap();
+    let compiled = bern_compiler::compile(&config).unwrap();
+    let problems = ComposeAndroid.check(&compiled.app, &android(&config));
+    assert!(problems.is_empty(), "{problems:?}");
+    let kotlin =
+        bern_backend_compose::Generator::new(&compiled.app).generate("dev.bern.dynmenu", 0);
+    let wear_kotlin = bern_backend_compose::Generator::new(&compiled.app)
+        .with_watch(true)
+        .generate("dev.bern.dynmenu", 0);
+
+    for generated in [&kotlin, &wear_kotlin] {
+        for expected in [
+            "BernControl(\"main.tracks_menu\", \"menu\"",
+            "BernControl(\"main.reset\", \"button\"",
+            "BernShortcut(\"ctrl+r\") {",
+            "if (BernEngine.showExtra) {",
+            "BernControl(\"main.clear\", \"button\"",
+            "(BernEngine.current).let { current ->",
+            "if (current != null) {",
+            "BernControl(\"main.current_item\", \"button\"",
+            "when (val bernValue = BernEngine.mode) {",
+            "App_Mode.Auto -> {",
+            "is App_Mode.Custom -> {",
+            "val title = bernValue.title",
+            "BernControl(\"main.custom_item\", \"button\"",
+            "for (track in BernEngine.tracks) {",
+            "key(BernKey.of(track.id)) {",
+            "CompositionLocalProvider(LocalBernItemKeys provides LocalBernItemKeys.current + \"[${track.id}]\") {",
+            "BernControl(\"main.track_item\", \"button\"",
+            "BernMenu(",
+            "HorizontalDivider()",
+            "destructive = true) { dismiss(); BernEngine.clear(bernWindow) }",
+            "if (track.available) {",
+            "checked = track.selected) { dismiss(); BernEngine.select(track.id, bernWindow) }",
+        ] {
+            assert!(
+                generated.contains(expected),
+                "Compose dynamic menu lacks `{expected}`:\n{generated}"
+            );
+        }
+        // `if (BernEngine.showExtra)` appears in both control registration and BernMenu body.
+        assert!(
+            generated.matches("if (BernEngine.showExtra) {").count() >= 2,
+            "expected conditional block in both control registration and menu body:\n{generated}"
+        );
+        // `for (track in BernEngine.tracks)` appears in both control registration and menu body.
+        assert!(
+            generated
+                .matches("for (track in BernEngine.tracks) {")
+                .count()
+                >= 2,
+            "expected ForEach loop in both control registration and menu body:\n{generated}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

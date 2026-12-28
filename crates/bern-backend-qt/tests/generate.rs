@@ -1175,3 +1175,206 @@ pub fn app(app: stepper::Client, windows: AppWindows) -> impl View {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn dynamic_menu_items_generate_for_qt() {
+    let root = workspace();
+    let dir = root.join("target/bern-test/qt-dynamic-menu-src");
+    let _ = std::fs::remove_dir_all(&dir);
+    for (package, source) in [
+        (
+            "qtdynmenu-protocol",
+            r#"
+#[bern::protocol(namespace = "qtdynmenu", version = 1)]
+pub mod qtdynmenu {
+    use bern::prelude::*;
+
+    #[value]
+    pub struct Entry {
+        pub id: i64,
+        #[content]
+        pub name: String,
+        pub active: bool,
+    }
+
+    #[value]
+    pub enum Mode {
+        #[label(tr! { "en" => "Basic" })]
+        Basic,
+        #[label(tr! { "en" => "Tagged {tag}" })]
+        Tagged {
+            #[content]
+            tag: String,
+        },
+    }
+
+    #[state]
+    pub struct State {
+        pub show_extra: bool,
+        pub entries: Vec<Entry>,
+        pub current: Option<Entry>,
+        pub mode: Mode,
+    }
+
+    #[commands]
+    pub trait Commands {
+        fn ping(&mut self) -> Result<(), CommandError>;
+        fn select(&mut self, id: i64) -> Result<(), CommandError>;
+    }
+}
+"#,
+        ),
+        (
+            "qtdynmenu-ui",
+            r#"
+use bern::prelude::*;
+
+#[component]
+pub fn app(app: qtdynmenu::Client, windows: AppWindows) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Qt Dynamic Menu" }, initial: open) {
+                Row {
+                    Menu(id: static_menu, label: tr! { "en" => "Static" }) {
+                        MenuItem(id: static_ping, label: tr! { "en" => "Ping" }) => app.ping()
+                    }
+                    Menu(id: dynamic_menu, label: tr! { "en" => "Actions" }, hide_disabled: true) {
+                        MenuItem(id: always_ping, label: tr! { "en" => "Ping" }, shortcut: "cmd+r") => app.ping()
+                        if app.show_extra {
+                            Divider
+                            MenuItem(id: extra_ping, label: tr! { "en" => "Extra" }) => app.ping()
+                        } else {
+                            MenuItem(id: fallback_ping, label: tr! { "en" => "Fallback" }, enabled: false) => app.ping()
+                        }
+                        ForEach(items: app.entries, key: id) |entry| {
+                            MenuItem(id: pick_entry, label: entry.name, checked: entry.active) => app.select(entry.id)
+                        }
+                        if let Some(cur) = app.current {
+                            MenuItem(id: current_entry, label: cur.name) => app.select(cur.id)
+                        }
+                        match app.mode {
+                            Mode::Tagged { tag } => {
+                                MenuItem(id: tagged_mode, label: tag) => app.ping()
+                            }
+                            _ => {
+                                Divider
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+"#,
+        ),
+        ("qtdynmenu-core", ""),
+    ] {
+        std::fs::create_dir_all(dir.join(package).join("src")).unwrap();
+        std::fs::write(
+            dir.join(package).join("Cargo.toml"),
+            format!("[package]\nname = \"{package}\"\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join(package).join("src/lib.rs"), source).unwrap();
+    }
+    std::fs::write(
+        dir.join("Bern.toml"),
+        r#"
+[app]
+id = "qtdynmenu"
+bundle_id = "dev.bern.qtdynmenu"
+version = "0.1.0"
+name = { "en" = "Qt Dynamic Menu" }
+
+[languages]
+supported = ["en"]
+default = "en"
+
+[protocol]
+package = "qtdynmenu-protocol"
+source = "qtdynmenu-protocol/src/lib.rs"
+
+[engine]
+package = "qtdynmenu-core"
+type = "qtdynmenu_core::Engine"
+
+[ui]
+package = "qtdynmenu-ui"
+sources = ["qtdynmenu-ui/src/lib.rs"]
+root = "app"
+
+[targets.linux]
+platform = "linux"
+ui = "qt"
+"#,
+    )
+    .unwrap();
+    let config = bern_compiler::config::load(&dir.join("Bern.toml")).unwrap();
+    let compiled = bern_compiler::compile(&config).unwrap_or_else(|errors| {
+        panic!(
+            "{}",
+            errors
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
+        )
+    });
+    let target = qt_target(vec![]);
+    let problems = QtLinux.check(&compiled.app, &target);
+    assert!(problems.is_empty(), "{problems:?}");
+    let context = build_context(
+        &config,
+        &compiled,
+        target,
+        root.join("target/bern-test/qt-dynamic-menu"),
+    );
+    let files = QtLinux.generate(&compiled.app, &context).unwrap();
+    let ui = find_text(&files, "app/app_ui.inl");
+    assert!(!ui.contains("unsupported"), "{ui}");
+    assert!(
+        ui.contains("\"static_menu\",")
+            && ui.contains("std::vector<std::optional<B::MenuItemDef>>{"),
+        "{ui}"
+    );
+    for expected in [
+        "\"dynamic_menu\",",
+        "B::MenuLook{.hideDisabled = true}, [](Ctx const& c) {",
+        "std::vector<std::optional<B::MenuItemDef>> items;",
+        ".shortcut = \"cmd+r\"",
+        "items.emplace_back(std::nullopt);",
+        "items.back()->ctx = c;",
+        "for (auto const& row : R::AsList(",
+        "c.WithLocal(\"entry\", [row] { return row; }).WithKey([k = R::KeyText(R::At(row, {0}))] { return k; })",
+        "value.IsSome()",
+        "c.WithLocal(\"cur\", [value] { return R::Some(value).value_or(Value::Unit()); })",
+        "auto tag = R::Tag(value);",
+        "R::Payload(value, 0)",
+        "return items;",
+    ] {
+        assert!(ui.contains(expected), "missing `{expected}`:\n{ui}");
+    }
+    let qt_h = include_str!("../templates/cpp/bern_qt.h");
+    assert!(qt_h.contains("std::optional<Ctx> ctx;"), "{qt_h}");
+    assert!(
+        qt_h.contains(
+            "std::function<std::vector<std::optional<MenuItemDef>>(Ctx const&)> buildItems"
+        ),
+        "{qt_h}"
+    );
+    let controls_cpp = include_str!("../templates/cpp/bern_qt_controls.cpp");
+    for expected in [
+        "Ctx const& itemCtx = def.ctx ? *def.ctx : ctx;",
+        "Reactive::Run([c, latestItems, buildItems = std::move(buildItems)] {",
+        "Controls::Register(itemCtx, def.id, \"menu_item\",",
+        "Shortcut(itemCtx, def.boundShortcut, def.id, \"activate\");",
+        "Shortcut(itemCtx, def.shortcut, def.id, \"activate\");",
+    ] {
+        assert!(
+            controls_cpp.contains(expected),
+            "bern_qt_controls.cpp missing `{expected}`"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

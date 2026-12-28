@@ -1,8 +1,8 @@
 //! Toolbars, side panels, menus and search.
 
 use super::{Ctx, Generator, Out, Platform, case_pattern};
-use crate::names::{double, member, string};
-use bern_ir::{Element, Node};
+use crate::names::{case, double, member, string};
+use bern_ir::{Element, IfNode, Node, Prop};
 
 impl Generator<'_> {
     /// A toolbar remains a container attachment across component aliases. Do
@@ -585,82 +585,13 @@ impl Generator<'_> {
     pub(super) fn menu(&self, out: &mut Out, element: &Element, ctx: &Ctx) {
         let label = self.text_prop(element, "label").unwrap_or_default();
         let hide_disabled = element.keyword("hide_disabled") == Some("true");
-        let items: Vec<&Element> = element
-            .children
-            .iter()
-            .filter_map(|node| match node {
-                Node::Element(item) => Some(item),
-                _ => None,
-            })
-            .collect();
         if self.platform == Platform::Watchos {
-            return self.watch_menu(out, element, &items, hide_disabled, &label, ctx);
+            return self.watch_menu(out, element, hide_disabled, &label, ctx);
         }
         out.open("SwiftUI.Menu {");
-        for item in &items {
-            if item.kind == "Divider" {
-                out.line("SwiftUI.Divider()");
-                continue;
-            }
-            let visible = item.expr("enabled").filter(|_| hide_disabled);
-            if let Some(visible) = visible {
-                out.open(format!("if {} {{", self.expr(visible)));
-            }
-            let item_label = self.text_prop(item, "label").unwrap_or_default();
-            let (action, _) = self.pressed(item);
-            match item.expr("checked") {
-                Some(checked) => {
-                    out.open(format!(
-                        "SwiftUI.Toggle(isOn: SwiftUI.Binding(get: {{ {} }}, set: {{ _ in {action} }})) {{",
-                        self.expr(checked)
-                    ));
-                    match item.icon("icon") {
-                        Some(icon) if Self::uses_custom_icon(icon) => out.line(format!(
-                            "BernIconLabel(title: {item_label}, icon: {})",
-                            string(icon)
-                        )),
-                        Some(icon) => out.line(format!(
-                            "SwiftUI.Label({item_label}, systemImage: {})",
-                            string(icon)
-                        )),
-                        None => out.line(format!("SwiftUI.Text(verbatim: {item_label})")),
-                    }
-                    out.close("}");
-                }
-                None => {
-                    let role = if item.keyword("role") == Some("destructive") {
-                        "role: .destructive, "
-                    } else {
-                        ""
-                    };
-                    out.open(format!("SwiftUI.Button({role}action: {{"));
-                    out.line(&action);
-                    out.close("}) {");
-                    out.indent += 1;
-                    match item.icon("icon") {
-                        Some(icon) if Self::uses_custom_icon(icon) => out.line(format!(
-                            "BernIconLabel(title: {item_label}, icon: {})",
-                            string(icon)
-                        )),
-                        Some(icon) => out.line(format!(
-                            "SwiftUI.Label({item_label}, systemImage: {})",
-                            string(icon)
-                        )),
-                        None => out.line(format!("SwiftUI.Text(verbatim: {item_label})")),
-                    }
-                    out.close("}");
-                }
-            }
-            if let Some(line) = self.shortcut_line(item, Some(&action)) {
-                out.line(line);
-            }
-            if let Some(enabled) = item.expr("enabled") {
-                out.line(format!(".disabled(!({}))", self.expr(enabled)));
-            }
-            if visible.is_some() {
-                out.close("}");
-            }
-        }
+        self.menu_walk(out, &element.children, &|out, item| {
+            self.menu_leaf(out, item, hide_disabled);
+        });
         out.close("} label: {");
         out.indent += 1;
         let icon_only = element.keyword("style") == Some("icon");
@@ -788,26 +719,305 @@ impl Generator<'_> {
             ".bernControl({}, role: \"menu\", label: {label}, actions: BernControlActions())",
             self.target(element, ctx)
         ));
-        for item in items.iter().filter(|item| item.kind == "MenuItem") {
-            let item_label = self.text_prop(item, "label").unwrap_or_default();
-            let (action, file) = self.pressed(item);
-            let enabled = item
-                .expr("enabled")
-                .map(|expr| self.expr(expr))
-                .unwrap_or_else(|| "true".into());
-            let checked = item
-                .expr("checked")
-                .map(|expr| {
-                    format!(
-                        ", value: {{ ({}) ? \"checked\" : \"unchecked\" }}",
-                        self.expr(expr)
-                    )
-                })
-                .unwrap_or_default();
-            out.line(format!(
-                ".bernControl({}, role: \"button\", label: {item_label}, enabled: {enabled}, actions: BernControlActions(activate: {{ {action} }}{file}{checked}))",
-                self.target(item, ctx)
-            ));
+        self.emit_menu_controls(out, &element.children, ctx);
+    }
+
+    /// Walks the children of a `Menu` through `if`, `if let`, `match` and
+    /// `ForEach`, calling `leaf` for each `MenuItem` or `Divider`.
+    fn menu_walk(&self, out: &mut Out, nodes: &[Node], leaf: &dyn Fn(&mut Out, &Element)) {
+        if nodes.is_empty() {
+            out.line("SwiftUI.EmptyView()");
+            return;
+        }
+        for node in nodes {
+            match node {
+                Node::Element(element) if element.kind == "ForEach" => {
+                    let (Some(items), Some(template), Some(Prop::Key { name, .. })) = (
+                        element.expr("items"),
+                        &element.template,
+                        element.prop("key"),
+                    ) else {
+                        continue;
+                    };
+                    let var = member(&template.var);
+                    out.open(format!(
+                        "SwiftUI.ForEach({}, id: \\.{}) {{ {var} in",
+                        self.expr(items),
+                        member(name)
+                    ));
+                    self.menu_walk(out, &element.children, leaf);
+                    out.close("}");
+                }
+                Node::Element(element) => leaf(out, element),
+                Node::If(node) => {
+                    for (index, (condition, body)) in node.branches.iter().enumerate() {
+                        if index > 0 {
+                            out.indent -= 1;
+                        }
+                        let keyword = if index == 0 { "if" } else { "} else if" };
+                        out.open(format!("{keyword} {} {{", self.expr(condition)));
+                        self.menu_walk(out, body, leaf);
+                    }
+                    if !node.otherwise.is_empty() {
+                        out.indent -= 1;
+                        out.open("} else {");
+                        self.menu_walk(out, &node.otherwise, leaf);
+                    }
+                    out.close("}");
+                }
+                Node::IfLet(node) => {
+                    out.open(format!(
+                        "if let {} = {} {{",
+                        member(&node.var),
+                        self.expr(&node.value)
+                    ));
+                    self.menu_walk(out, &node.then, leaf);
+                    if !node.otherwise.is_empty() {
+                        out.indent -= 1;
+                        out.open("} else {");
+                        self.menu_walk(out, &node.otherwise, leaf);
+                    }
+                    out.close("}");
+                }
+                Node::Match(node) => {
+                    let def = self.types().enum_def(&node.enum_name).expect("enum");
+                    out.open(format!("switch {} {{", self.expr(&node.value)));
+                    for arm in &node.arms {
+                        out.open(format!("{}:", case_pattern(def, arm)));
+                        self.menu_walk(out, &arm.body, leaf);
+                        out.indent -= 1;
+                    }
+                    out.close("}");
+                }
+                Node::Component(_) => {}
+            }
+        }
+    }
+
+    /// One leaf child (`Divider` or `MenuItem`) inside a `SwiftUI.Menu`.
+    fn menu_leaf(&self, out: &mut Out, item: &Element, hide_disabled: bool) {
+        if item.kind == "Divider" {
+            out.line("SwiftUI.Divider()");
+            return;
+        }
+        if item.kind != "MenuItem" {
+            return;
+        }
+        let visible = item.expr("enabled").filter(|_| hide_disabled);
+        if let Some(visible) = visible {
+            out.open(format!("if {} {{", self.expr(visible)));
+        }
+        let item_label = self.text_prop(item, "label").unwrap_or_default();
+        let (action, _) = self.pressed(item);
+        match item.expr("checked") {
+            Some(checked) => {
+                out.open(format!(
+                    "SwiftUI.Toggle(isOn: SwiftUI.Binding(get: {{ {} }}, set: {{ _ in {action} }})) {{",
+                    self.expr(checked)
+                ));
+                match item.icon("icon") {
+                    Some(icon) if Self::uses_custom_icon(icon) => out.line(format!(
+                        "BernIconLabel(title: {item_label}, icon: {})",
+                        string(icon)
+                    )),
+                    Some(icon) => out.line(format!(
+                        "SwiftUI.Label({item_label}, systemImage: {})",
+                        string(icon)
+                    )),
+                    None => out.line(format!("SwiftUI.Text(verbatim: {item_label})")),
+                }
+                out.close("}");
+            }
+            None => {
+                let role = if item.keyword("role") == Some("destructive") {
+                    "role: .destructive, "
+                } else {
+                    ""
+                };
+                out.open(format!("SwiftUI.Button({role}action: {{"));
+                out.line(&action);
+                out.close("}) {");
+                out.indent += 1;
+                match item.icon("icon") {
+                    Some(icon) if Self::uses_custom_icon(icon) => out.line(format!(
+                        "BernIconLabel(title: {item_label}, icon: {})",
+                        string(icon)
+                    )),
+                    Some(icon) => out.line(format!(
+                        "SwiftUI.Label({item_label}, systemImage: {})",
+                        string(icon)
+                    )),
+                    None => out.line(format!("SwiftUI.Text(verbatim: {item_label})")),
+                }
+                out.close("}");
+            }
+        }
+        if let Some(line) = self.shortcut_line(item, Some(&action)) {
+            out.line(line);
+        }
+        if let Some(enabled) = item.expr("enabled") {
+            out.line(format!(".disabled(!({}))", self.expr(enabled)));
+        }
+        if visible.is_some() {
+            out.close("}");
+        }
+    }
+
+    /// Formats the `.bernControl(...)` call for a single `MenuItem`.
+    fn menu_item_control_modifier(&self, item: &Element, ctx: &Ctx) -> String {
+        let item_label = self.text_prop(item, "label").unwrap_or_default();
+        let (action, file) = self.pressed(item);
+        let enabled = item
+            .expr("enabled")
+            .map(|expr| self.expr(expr))
+            .unwrap_or_else(|| "true".into());
+        let checked = item
+            .expr("checked")
+            .map(|expr| {
+                format!(
+                    ", value: {{ ({}) ? \"checked\" : \"unchecked\" }}",
+                    self.expr(expr)
+                )
+            })
+            .unwrap_or_default();
+        format!(
+            ".bernControl({}, role: \"button\", label: {item_label}, enabled: {enabled}, actions: BernControlActions(activate: {{ {action} }}{file}{checked}))",
+            self.target(item, ctx)
+        )
+    }
+
+    /// Registers a `Menu`'s `MenuItem`s on the menu button so external entries
+    /// reach them while closed. Purely static menus chain `.bernControl(...)`
+    /// directly; dynamic menus register through a non-interactive `.background`
+    /// view tree so control-flow scopes and `.bernItemKey` stay intact.
+    fn emit_menu_controls(&self, out: &mut Out, children: &[Node], ctx: &Ctx) {
+        if !has_dynamic_menu_items(children) {
+            for node in children {
+                if let Node::Element(item) = node
+                    && item.kind == "MenuItem"
+                {
+                    out.line(self.menu_item_control_modifier(item, ctx));
+                }
+            }
+            return;
+        }
+        if !has_menu_item(children) {
+            return;
+        }
+        out.open(".background {");
+        out.open("SwiftUI.ZStack {");
+        self.menu_control_nodes(out, children, ctx);
+        out.close("}");
+        out.line(".allowsHitTesting(false)");
+        out.close("}");
+    }
+
+    fn menu_control_nodes(&self, out: &mut Out, nodes: &[Node], ctx: &Ctx) {
+        for node in nodes {
+            match node {
+                Node::Element(item) if item.kind == "MenuItem" => {
+                    out.line(format!(
+                        "SwiftUI.Color.clear{}",
+                        self.menu_item_control_modifier(item, ctx)
+                    ));
+                }
+                Node::Element(element) if element.kind == "ForEach" => {
+                    if !has_menu_item(&element.children) {
+                        continue;
+                    }
+                    let (Some(items), Some(template), Some(Prop::Key { name, .. })) = (
+                        element.expr("items"),
+                        &element.template,
+                        element.prop("key"),
+                    ) else {
+                        continue;
+                    };
+                    let var = member(&template.var);
+                    let key_member = member(name);
+                    out.open(format!(
+                        "SwiftUI.ForEach({}, id: \\.{key_member}) {{ {var} in",
+                        self.expr(items)
+                    ));
+                    out.open("SwiftUI.Group {");
+                    self.menu_control_nodes(out, &element.children, ctx);
+                    out.close("}");
+                    out.line(format!(".bernItemKey({var}.{key_member})"));
+                    out.close("}");
+                }
+                Node::Element(_) | Node::Component(_) => {}
+                Node::If(node) => {
+                    if !has_menu_item_in_if(node) {
+                        continue;
+                    }
+                    for (index, (condition, body)) in node.branches.iter().enumerate() {
+                        if index > 0 {
+                            out.indent -= 1;
+                        }
+                        let keyword = if index == 0 { "if" } else { "} else if" };
+                        out.open(format!("{keyword} {} {{", self.expr(condition)));
+                        if has_menu_item(body) {
+                            self.menu_control_nodes(out, body, ctx);
+                        } else {
+                            out.line("SwiftUI.EmptyView()");
+                        }
+                    }
+                    if has_menu_item(&node.otherwise) {
+                        out.indent -= 1;
+                        out.open("} else {");
+                        self.menu_control_nodes(out, &node.otherwise, ctx);
+                    }
+                    out.close("}");
+                }
+                Node::IfLet(node) => {
+                    let has_then = has_menu_item(&node.then);
+                    let has_else = has_menu_item(&node.otherwise);
+                    if !has_then && !has_else {
+                        continue;
+                    }
+                    if has_then {
+                        out.open(format!(
+                            "if let {} = {} {{",
+                            member(&node.var),
+                            self.expr(&node.value)
+                        ));
+                        self.menu_control_nodes(out, &node.then, ctx);
+                    } else {
+                        out.open(format!("if ({}) != nil {{", self.expr(&node.value)));
+                        out.line("SwiftUI.EmptyView()");
+                    }
+                    if has_else {
+                        out.indent -= 1;
+                        out.open("} else {");
+                        self.menu_control_nodes(out, &node.otherwise, ctx);
+                    }
+                    out.close("}");
+                }
+                Node::Match(node) => {
+                    if !node.arms.iter().any(|arm| has_menu_item(&arm.body)) {
+                        continue;
+                    }
+                    let def = self.types().enum_def(&node.enum_name).expect("enum");
+                    out.open(format!("switch {} {{", self.expr(&node.value)));
+                    for arm in &node.arms {
+                        let arm_has_items = has_menu_item(&arm.body);
+                        let pattern = if arm_has_items {
+                            case_pattern(def, arm)
+                        } else if let Some(index) = arm.variant {
+                            format!("case .{}", case(&def.variants[index as usize].name))
+                        } else {
+                            "default".into()
+                        };
+                        out.open(format!("{pattern}:"));
+                        if arm_has_items {
+                            self.menu_control_nodes(out, &arm.body, ctx);
+                        } else {
+                            out.line("SwiftUI.EmptyView()");
+                        }
+                        out.indent -= 1;
+                    }
+                    out.close("}");
+                }
+            }
         }
     }
 
@@ -817,7 +1027,6 @@ impl Generator<'_> {
         &self,
         out: &mut Out,
         element: &Element,
-        items: &[&Element],
         hide_disabled: bool,
         label: &str,
         ctx: &Ctx,
@@ -856,66 +1065,9 @@ impl Generator<'_> {
         }
         out.close("} items: { bernDismissMenu in");
         out.indent += 1;
-        for item in items {
-            if item.kind == "Divider" {
-                out.line("SwiftUI.Divider()");
-                continue;
-            }
-            let visible = item.expr("enabled").filter(|_| hide_disabled);
-            if let Some(visible) = visible {
-                out.open(format!("if {} {{", self.expr(visible)));
-            }
-            let item_label = self.text_prop(item, "label").unwrap_or_default();
-            let (action, _) = self.pressed(item);
-            let role = if item.keyword("role") == Some("destructive") {
-                "role: .destructive, "
-            } else {
-                ""
-            };
-            out.open(format!("SwiftUI.Button({role}action: {{"));
-            out.line("bernDismissMenu()");
-            out.line(&action);
-            out.close("}) {");
-            out.indent += 1;
-            if let Some(checked) = item.expr("checked") {
-                out.open("SwiftUI.HStack {");
-                match item.icon("icon") {
-                    Some(icon) if Self::uses_custom_icon(icon) => out.line(format!(
-                        "BernIconLabel(title: {item_label}, icon: {})",
-                        string(icon)
-                    )),
-                    Some(icon) => out.line(format!(
-                        "SwiftUI.Label({item_label}, systemImage: {})",
-                        string(icon)
-                    )),
-                    None => out.line(format!("SwiftUI.Text(verbatim: {item_label})")),
-                }
-                out.open(format!("if {} {{", self.expr(checked)));
-                out.line("SwiftUI.Spacer()");
-                out.line("SwiftUI.Image(systemName: \"checkmark\")");
-                out.close("}");
-                out.close("}");
-            } else {
-                match item.icon("icon") {
-                    Some(icon) if Self::uses_custom_icon(icon) => out.line(format!(
-                        "BernIconLabel(title: {item_label}, icon: {})",
-                        string(icon)
-                    )),
-                    Some(icon) => out.line(format!(
-                        "SwiftUI.Label({item_label}, systemImage: {})",
-                        string(icon)
-                    )),
-                    None => out.line(format!("SwiftUI.Text(verbatim: {item_label})")),
-                }
-            }
-            out.close("}");
-            if let Some(enabled) = item.expr("enabled") {
-                out.line(format!(".disabled(!({}))", self.expr(enabled)));
-            }
-            if visible.is_some() {
-                out.close("}");
-            }
-        }
+        self.menu_walk(out, &element.children, &|out, item| {
+            self.watch_menu_leaf(out, item, hide_disabled);
+        });
         out.close("}");
         if !ctx.toolbar {
             if element.keyword("shape") == Some("capsule") {
@@ -938,26 +1090,71 @@ impl Generator<'_> {
             ".bernControl({}, role: \"menu\", label: {label}, actions: BernControlActions())",
             self.target(element, ctx)
         ));
-        for item in items.iter().filter(|item| item.kind == "MenuItem") {
-            let item_label = self.text_prop(item, "label").unwrap_or_default();
-            let (action, file) = self.pressed(item);
-            let enabled = item
-                .expr("enabled")
-                .map(|expr| self.expr(expr))
-                .unwrap_or_else(|| "true".into());
-            let checked = item
-                .expr("checked")
-                .map(|expr| {
-                    format!(
-                        ", value: {{ ({}) ? \"checked\" : \"unchecked\" }}",
-                        self.expr(expr)
-                    )
-                })
-                .unwrap_or_default();
-            out.line(format!(
-                ".bernControl({}, role: \"button\", label: {item_label}, enabled: {enabled}, actions: BernControlActions(activate: {{ {action} }}{file}{checked}))",
-                self.target(item, ctx)
-            ));
+        self.emit_menu_controls(out, &element.children, ctx);
+    }
+
+    /// One leaf child (`Divider` or `MenuItem`) inside a watchOS `BernWatchMenu`.
+    fn watch_menu_leaf(&self, out: &mut Out, item: &Element, hide_disabled: bool) {
+        if item.kind == "Divider" {
+            out.line("SwiftUI.Divider()");
+            return;
+        }
+        if item.kind != "MenuItem" {
+            return;
+        }
+        let visible = item.expr("enabled").filter(|_| hide_disabled);
+        if let Some(visible) = visible {
+            out.open(format!("if {} {{", self.expr(visible)));
+        }
+        let item_label = self.text_prop(item, "label").unwrap_or_default();
+        let (action, _) = self.pressed(item);
+        let role = if item.keyword("role") == Some("destructive") {
+            "role: .destructive, "
+        } else {
+            ""
+        };
+        out.open(format!("SwiftUI.Button({role}action: {{"));
+        out.line("bernDismissMenu()");
+        out.line(&action);
+        out.close("}) {");
+        out.indent += 1;
+        if let Some(checked) = item.expr("checked") {
+            out.open("SwiftUI.HStack {");
+            match item.icon("icon") {
+                Some(icon) if Self::uses_custom_icon(icon) => out.line(format!(
+                    "BernIconLabel(title: {item_label}, icon: {})",
+                    string(icon)
+                )),
+                Some(icon) => out.line(format!(
+                    "SwiftUI.Label({item_label}, systemImage: {})",
+                    string(icon)
+                )),
+                None => out.line(format!("SwiftUI.Text(verbatim: {item_label})")),
+            }
+            out.open(format!("if {} {{", self.expr(checked)));
+            out.line("SwiftUI.Spacer()");
+            out.line("SwiftUI.Image(systemName: \"checkmark\")");
+            out.close("}");
+            out.close("}");
+        } else {
+            match item.icon("icon") {
+                Some(icon) if Self::uses_custom_icon(icon) => out.line(format!(
+                    "BernIconLabel(title: {item_label}, icon: {})",
+                    string(icon)
+                )),
+                Some(icon) => out.line(format!(
+                    "SwiftUI.Label({item_label}, systemImage: {})",
+                    string(icon)
+                )),
+                None => out.line(format!("SwiftUI.Text(verbatim: {item_label})")),
+            }
+        }
+        out.close("}");
+        if let Some(enabled) = item.expr("enabled") {
+            out.line(format!(".disabled(!({}))", self.expr(enabled)));
+        }
+        if visible.is_some() {
+            out.close("}");
         }
     }
 
@@ -1065,6 +1262,29 @@ impl Generator<'_> {
         }
         out.close("}");
     }
+}
+
+fn has_dynamic_menu_items(nodes: &[Node]) -> bool {
+    nodes.iter().any(|node| match node {
+        Node::Element(element) => element.kind == "ForEach",
+        Node::If(_) | Node::IfLet(_) | Node::Match(_) => true,
+        Node::Component(_) => false,
+    })
+}
+
+fn has_menu_item(nodes: &[Node]) -> bool {
+    nodes.iter().any(|node| match node {
+        Node::Element(element) if element.kind == "MenuItem" => true,
+        Node::Element(element) if element.kind == "ForEach" => has_menu_item(&element.children),
+        Node::Element(_) | Node::Component(_) => false,
+        Node::If(node) => has_menu_item_in_if(node),
+        Node::IfLet(node) => has_menu_item(&node.then) || has_menu_item(&node.otherwise),
+        Node::Match(node) => node.arms.iter().any(|arm| has_menu_item(&arm.body)),
+    })
+}
+
+fn has_menu_item_in_if(node: &IfNode) -> bool {
+    node.branches.iter().any(|(_, body)| has_menu_item(body)) || has_menu_item(&node.otherwise)
 }
 
 fn contains_toolbar_control_group(nodes: &[Node]) -> bool {

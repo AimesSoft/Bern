@@ -1779,6 +1779,8 @@ struct MenuItemDef {
     char const* shortcut = nullptr;
     /// The text the shortcut follows instead of `shortcut`.
     Str boundShortcut;
+    /// Optional per-item context for entries created inside dynamic `Menu` control flow.
+    std::optional<Ctx> ctx;
 };
 
 /// Sets a context menu of `items` on `element`, defined after the menus.
@@ -10334,15 +10336,16 @@ inline std::vector<std::optional<MenuEntry>> MenuPlan(Ctx const& ctx, std::vecto
             plan.emplace_back(std::nullopt);
             continue;
         }
-        auto label = item->label ? Bound(ctx, item->label) : TextFn([] { return winrt::hstring(); });
-        auto enabled = Enabled(ctx, item->enabled);
+        auto const& itemCtx = item->ctx ? *item->ctx : ctx;
+        auto label = item->label ? Bound(itemCtx, item->label) : TextFn([] { return winrt::hstring(); });
+        auto enabled = Enabled(itemCtx, item->enabled);
         std::function<bool()> checked;
-        if (item->checked) checked = [ctx, get = item->checked] { return R::Truthy(get(ctx)); };
-        auto run = RunOf(ctx, item->pick, item->files, item->action, item->paste, item->save, item->suggestedName);
+        if (item->checked) checked = [itemCtx, get = item->checked] { return R::Truthy(get(itemCtx)); };
+        auto run = RunOf(itemCtx, item->pick, item->files, item->action, item->paste, item->save, item->suggestedName);
         Actions actions{.activate = run.activate, .setFile = run.give, .files = item->files};
         if (checked) actions.value = [checked] { return std::optional<std::string>(checked() ? "checked" : "unchecked"); };
-        Controls::Register(ctx, item->id, "button", label, enabled, std::move(actions));
-        plan.emplace_back(MenuEntry{*item, ctx, std::move(label), std::move(enabled), std::move(checked), std::move(run)});
+        Controls::Register(itemCtx, item->id, "button", label, enabled, std::move(actions));
+        plan.emplace_back(MenuEntry{*item, itemCtx, std::move(label), std::move(enabled), std::move(checked), std::move(run)});
     }
     return plan;
 }
@@ -10554,10 +10557,8 @@ inline void WindowButtons(Parent const& p, Ctx const& ctx) {
     p.Add(room);
 }
 
-/// A menu button. Each item is registered on its own, so external entries
-/// reach the items while the menu is closed. With `iconOnly` it is an icon
-/// button without a background until pointed at, as an app bar button.
-inline void Menu(Parent const& p, Ctx const& ctx, char const* id, Str const& label, char const* icon, MenuLook look, std::vector<std::optional<MenuItemDef>> items) {
+/// Shared realization of a menu button backed by a prepared `LazyMenuState`.
+inline void MenuWithState(Parent const& p, Ctx const& ctx, char const* id, Str const& label, char const* icon, MenuLook look, std::shared_ptr<LazyMenuState> state) {
     controls::Button button{nullptr};
     auto text = Bound(ctx, label);
     if (look.iconOnly) {
@@ -10608,10 +10609,6 @@ inline void Menu(Parent const& p, Ctx const& ctx, char const* id, Str const& lab
         button = drop;
     }
     BindName(button, text);
-    auto state = std::make_shared<LazyMenuState>();
-    state->plan = MenuPlan(ctx, items);
-    state->hideDisabled = look.hideDisabled;
-    state->appearance = ctx.appearance;
     controls::MenuFlyout flyout;
     PlaceFlyout(flyout, look.placement);
     ThemeMenu(flyout, ctx.appearance, false);
@@ -10625,6 +10622,7 @@ inline void Menu(Parent const& p, Ctx const& ctx, char const* id, Str const& lab
     });
     Reactive::OnCleanup([state, flyout] {
         state->Clear(flyout);
+        state->plan.clear();
     });
     Controls::Register(ctx, id, "menu", text, nullptr,
         Actions{.activate = [weak = winrt::make_weak(button)] {
@@ -10634,6 +10632,17 @@ inline void Menu(Parent const& p, Ctx const& ctx, char const* id, Str const& lab
     KeepWidth(button);
     if (p.isList && !ctx.toolbar) p.Add(Card(button));
     else p.Add(button);
+}
+
+/// A menu button. Each item is registered on its own, so external entries
+/// reach the items while the menu is closed. With `iconOnly` it is an icon
+/// button without a background until pointed at, as an app bar button.
+inline void Menu(Parent const& p, Ctx const& ctx, char const* id, Str const& label, char const* icon, MenuLook look, std::vector<std::optional<MenuItemDef>> items) {
+    auto state = std::make_shared<LazyMenuState>();
+    state->plan = MenuPlan(ctx, items);
+    state->hideDisabled = look.hideDisabled;
+    state->appearance = ctx.appearance;
+    MenuWithState(p, ctx, id, label, icon, look, std::move(state));
 }
 
 // ---------------------------------------------------------------------------

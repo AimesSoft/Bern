@@ -3694,3 +3694,173 @@ fn button_and_icon_button_repeat_generate_in_gpui() {
         "{code}"
     );
 }
+
+#[test]
+fn dynamic_menu_items_generate_with_control_flow() {
+    let protocol = r#"
+#[bern::protocol(namespace = "dynmenu", version = 1)]
+pub mod dynmenu {
+    use bern::prelude::*;
+
+    #[value]
+    pub struct Entry {
+        pub id: i64,
+        #[content]
+        pub name: String,
+    }
+
+    #[value]
+    pub enum Mood {
+        Calm,
+        Busy {
+            #[content]
+            task: String,
+        },
+    }
+
+    #[state]
+    pub struct State {
+        pub count: i64,
+        pub entries: Vec<Entry>,
+        pub pinned: Option<Entry>,
+        pub mood: Mood,
+    }
+
+    #[commands]
+    pub trait Commands {
+        fn add(&mut self) -> Result<(), CommandError>;
+    }
+}
+"#;
+    let ui = r#"
+use bern::prelude::*;
+
+#[component]
+pub fn app(app: dynmenu::Client, windows: AppWindows) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Dynamic Menu" }, initial: open) {
+                Column {
+                    Menu(id: show_all, label: tr! { "en" => "All" }, hide_disabled: false) {
+                        MenuItem(id: one, label: tr! { "en" => "One" }) => app.add()
+                    }
+                    Menu(id: dyn_menu, label: tr! { "en" => "Actions" }, hide_disabled: true) {
+                        if app.count > 0 {
+                            MenuItem(id: reset_item, label: tr! { "en" => "Reset" }) => app.add()
+                        } else {
+                            Divider
+                        }
+                        if let Some(pin) = app.pinned {
+                            MenuItem(id: pinned_item, label: pin.name) => app.add()
+                        }
+                        match app.mood {
+                            Mood::Calm => {
+                                MenuItem(id: calm_item, label: tr! { "en" => "Calm" }) => app.add()
+                            }
+                            Mood::Busy { task } => {
+                                MenuItem(id: busy_item, label: task) => app.add()
+                            }
+                        }
+                        ForEach(items: app.entries, key: id) |entry| {
+                            MenuItem(id: row_item, label: entry.name) => app.add()
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+"#;
+    let root = workspace();
+    let dir = std::env::temp_dir().join(format!("bern-gpui-dynamic-menu-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for (package, source) in [
+        ("dynmenu-proto", protocol),
+        ("dynmenu-ui", ui),
+        ("dynmenu-core", ""),
+    ] {
+        std::fs::create_dir_all(dir.join(package).join("src")).unwrap();
+        std::fs::write(
+            dir.join(package).join("Cargo.toml"),
+            format!("[package]\nname = \"{package}\"\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join(package).join("src/lib.rs"), source).unwrap();
+    }
+    std::fs::write(
+        dir.join("Bern.toml"),
+        r#"
+[app]
+id = "dynmenu"
+bundle_id = "dev.bern.dynmenu"
+version = "0.1.0"
+name = { "en" = "Dynamic Menu" }
+
+[languages]
+supported = ["en"]
+default = "en"
+
+[protocol]
+package = "dynmenu-proto"
+source = "dynmenu-proto/src/lib.rs"
+
+[engine]
+package = "dynmenu-core"
+type = "dynmenu_core::Engine"
+
+[ui]
+package = "dynmenu-ui"
+sources = ["dynmenu-ui/src/lib.rs"]
+root = "app"
+
+[targets.macos]
+platform = "macos"
+ui = "gpui"
+"#,
+    )
+    .unwrap();
+    let config = bern_compiler::config::load(&dir.join("Bern.toml")).unwrap();
+    let compiled = bern_compiler::compile(&config).unwrap();
+    let problems = Gpui::MACOS.check(&compiled.app, &gpui_macos());
+    assert!(problems.is_empty(), "{problems:?}");
+    let context = BuildContext {
+        project_dir: config.dir.clone(),
+        workspace_dir: root.clone(),
+        output_dir: dir.join("out"),
+        target: gpui_macos(),
+        protocol_package: config.protocol_package.name.clone(),
+        protocol_path: config.protocol_package.dir.clone(),
+        protocol_module: compiled.protocol_module.clone(),
+        engine_package: config.engine_package.name.clone(),
+        engine_path: config.engine_package.dir.clone(),
+        engine_type: config.engine_type.clone(),
+        modules: Vec::new(),
+        framework: Framework::Path(root.join("crates")),
+        release: false,
+    };
+    let files = Gpui::MACOS.generate(&compiled.app, &context).unwrap();
+    let generated = files
+        .iter()
+        .find(|file| file.path == Path::new("app/src/ui.rs"))
+        .map(|file| String::from_utf8_lossy(&file.contents).into_owned())
+        .unwrap();
+    for expected in [
+        "b::menu(c, \"show_all\",",
+        "hide_disabled: false,",
+        "b::menu(c, \"dyn_menu\",",
+        "hide_disabled: true,",
+        "let mut v: Vec<b::MenuEntry> = Vec::new();",
+        "v.push(b::MenuEntry::Divider);",
+        "if let Some(x) = rt::some(",
+        "match rt::tag(&m)",
+        "for item in rt::as_list(",
+        "let key = rt::key_text(&rt::at(item.clone(), &[0])); let c = &c.with_local(\"entry\", item).with_key(key);",
+        "v.push(b::menu_item(c, \"row_item\",",
+    ] {
+        assert!(
+            generated.contains(expected),
+            "GPUI dynamic Menu generation lacks `{expected}`:\n{generated}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

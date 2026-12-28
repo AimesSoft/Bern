@@ -5905,3 +5905,136 @@ test("Repeat timers stop immediately on drag, leaving bounds, cancel, contextmen
   assert.equal(fOff.node.dispatch("contextmenu"), false);
   fOff.scope.dispose();
 });
+
+test("Menu evaluates dynamic item factories on open and keeps controls and shortcuts reactive", () => {
+  const { B, Element, document } = runtime();
+  const scope = new B.Scope();
+  const root = new Element("root");
+  const showExtra = B.cell(false);
+  const rows = B.cell([{ id: "a", title: "Alpha" }]);
+  const hits = [];
+  const baseCtx = { comp: "panel" };
+
+  B.within(scope, () => {
+    B.Menu(root, baseCtx, { id: "actions", label: () => "Actions", hideDisabled: true }, () => {
+      const out = [];
+      if (showExtra.get()) {
+        out.push({
+          id: "extra",
+          label: () => "Extra",
+          shortcut: "cmd+e",
+          action: () => hits.push("extra"),
+          ctx: baseCtx,
+        });
+        out.push(null);
+      }
+      for (const row of rows.get()) {
+        const key = () => String(row.id);
+        const rowCtx = { ...baseCtx, key, keys: [...(baseCtx.keys ?? []), key] };
+        out.push({
+          id: "pick",
+          label: () => row.title,
+          action: () => hits.push(row.id),
+          ctx: rowCtx,
+        });
+      }
+      return out;
+    });
+  });
+
+  const menu = root.children[0].children[1];
+  menu.hidePopover = () => menu.dispatch("beforetoggle", { newState: "closed" });
+  assert.equal(menu.children.length, 0, "dynamic menu items stay lazy until opened");
+  assert.deepEqual(
+    Array.from(B.controlEntries(), (e) => e.target()),
+    ["panel.pick[a]", "panel.actions"],
+  );
+
+  // First open shows initial row with keyed target.
+  menu.dispatch("beforetoggle", { newState: "open" });
+  assert.equal(menu.children.length, 1);
+  assert.equal(menu.children[0].getAttribute("data-bern-target"), "panel.pick[a]");
+  menu.dispatch("beforetoggle", { newState: "closed" });
+  assert.equal(menu.children.length, 0);
+
+  // Mutating state updates control registrations while closed and rebuilds DOM on next open.
+  showExtra.set(true);
+  rows.set([
+    { id: "b", title: "Beta" },
+    { id: "c", title: "Gamma" },
+  ]);
+  assert.deepEqual(
+    Array.from(B.controlEntries(), (e) => e.target()),
+    ["panel.actions", "panel.extra", "panel.pick[b]", "panel.pick[c]"],
+  );
+
+  // Shortcut on dynamically mounted item fires while menu is closed.
+  for (const fn of [...(document.listeners.keydown ?? [])]) {
+    fn({ target: root, key: "e", code: "KeyE", metaKey: true, ctrlKey: false, altKey: false, shiftKey: false, repeat: false, preventDefault() {} });
+  }
+  assert.deepEqual(hits, ["extra"]);
+
+  // Reopen renders latest items: Extra, separator, Beta, Gamma.
+  menu.dispatch("beforetoggle", { newState: "open" });
+  assert.equal(menu.children.length, 4);
+  assert.equal(menu.children[0].getAttribute("data-bern-target"), "panel.extra");
+  assert.equal(menu.children[1].getAttribute("role"), "separator");
+  assert.equal(menu.children[2].getAttribute("data-bern-target"), "panel.pick[b]");
+  assert.equal(menu.children[3].getAttribute("data-bern-target"), "panel.pick[c]");
+
+  menu.children[2].dispatch("click");
+  assert.deepEqual(hits, ["extra", "b"]);
+
+  menu.dispatch("beforetoggle", { newState: "closed" });
+  scope.dispose();
+  assert.equal(B.controlEntries().length, 0);
+});
+
+test("Menu dynamic item shortcuts respect keep-alive pageActive scope guard", () => {
+  const { B, Element, document } = runtime();
+  const pageActive = B.cell(true);
+  const scope = new B.Scope();
+  scope.pageActive = pageActive;
+  const root = new Element("root");
+  const showItem = B.cell(true);
+  const hits = [];
+  const baseCtx = { comp: "kept", pageActive };
+
+  B.within(scope, () => {
+    B.Menu(root, baseCtx, { id: "actions", label: () => "Actions" }, () => {
+      if (!showItem.get()) return [];
+      return [
+        {
+          id: "ping",
+          label: () => "Ping",
+          shortcut: "cmd+e",
+          action: () => hits.push("ping"),
+          ctx: baseCtx,
+        },
+      ];
+    });
+  });
+
+  const fireShortcut = () => {
+    for (const fn of [...(document.listeners.keydown ?? [])]) {
+      fn({ target: root, key: "e", code: "KeyE", metaKey: true, ctrlKey: false, altKey: false, shiftKey: false, repeat: false, preventDefault() {} });
+    }
+  };
+
+  fireShortcut();
+  assert.deepEqual(hits, ["ping"]);
+
+  // Backgrounded keep-alive page must suppress dynamic menu shortcuts even after reactive rebuild.
+  pageActive.set(false);
+  showItem.set(false);
+  showItem.set(true);
+  fireShortcut();
+  assert.deepEqual(hits, ["ping"]);
+
+  // Returning to the page restores the shortcut.
+  pageActive.set(true);
+  fireShortcut();
+  assert.deepEqual(hits, ["ping", "ping"]);
+
+  scope.dispose();
+});

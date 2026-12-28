@@ -6042,17 +6042,46 @@ export function Menu(p, ctx, { id, label, icon: name, style, shape, height, bold
   bindAttr(list, "aria-label", label);
   // Keep lightweight control registrations active so CLI and shortcuts can
   // activate menu items without building menu DOM until the popover opens.
-  for (const item of items) {
-    if (!item) continue;
-    const isEnabled = enabledOf(item.enabled);
-    control(ctx, {
-      target: () => target(ctx, item.id), role: "button", label: item.label, enabled: isEnabled,
-      actions: {
-        activate: item.action,
-        ...(item.checked ? { value: () => (item.checked() ? "checked" : "unchecked") } : {}),
-        ...(item.setFile ? { setFile: item.setFile, fileKinds: item.fileKinds } : {}),
-      },
+  // `items` may be a static array or a factory `() => [...]` for dynamic menus.
+  const dynamic = typeof items === "function";
+  const resolveItems = dynamic ? () => (items(ctx) ?? []) : () => (items ?? []);
+  const registerItems = (listItems) => {
+    for (const item of listItems) {
+      if (!item) continue;
+      const itemCtx = item.ctx ?? ctx;
+      const isEnabled = enabledOf(item.enabled);
+      control(itemCtx, {
+        target: () => target(itemCtx, item.id), role: "button", label: item.label, enabled: isEnabled,
+        actions: {
+          activate: item.action,
+          ...(item.checked ? { value: () => (item.checked() ? "checked" : "unchecked") } : {}),
+          ...(item.setFile ? { setFile: item.setFile, fileKinds: item.fileKinds } : {}),
+        },
+      });
+      if (item.shortcut && item.action) {
+        hooks.shortcut?.(
+          item.shortcut,
+          () => {
+            if (list.matches(":popover-open")) list.hidePopover();
+            untrack(() => item.action());
+          },
+          () => Boolean(untrack(isEnabled)),
+        );
+      }
+    }
+  };
+  const pageActive = scope?.pageActive ?? ctx?.pageActive ?? null;
+  let regOwner = null;
+  if (dynamic) {
+    effect(() => {
+      const current = resolveItems();
+      regOwner?.dispose();
+      regOwner = new Scope(null);
+      regOwner.pageActive = pageActive;
+      untrack(() => within(regOwner, () => registerItems(current)));
     });
+  } else {
+    registerItems(items ?? []);
   }
   let menuOwner = null;
   let buttons = [];
@@ -6062,11 +6091,12 @@ export function Menu(p, ctx, { id, label, icon: name, style, shape, height, bold
     buttons = [];
     untrack(() => within(menuOwner, () => {
       const fragment = document.createDocumentFragment();
-      for (const item of items) {
+      for (const item of resolveItems()) {
         if (!item) {
           fragment.append(el("div", { class: "bern-menu-separator", role: "separator" }));
           continue;
         }
+        const itemCtx = item.ctx ?? ctx;
         const itemText = el("span", { class: "bern-menu-text" });
         bindText(itemText, item.label);
         const check = item.checked ? icon("checkmark", 16) : null;
@@ -6081,7 +6111,7 @@ export function Menu(p, ctx, { id, label, icon: name, style, shape, height, bold
           if (hideDisabled) button.style.display = button.disabled ? "none" : "";
           if (item.checked) button.setAttribute("aria-checked", item.checked() ? "true" : "false");
         });
-        mark(button, ctx, item.id);
+        mark(button, itemCtx, item.id);
         button.addEventListener("click", () => {
           list.hidePopover();
           trigger.focus();
@@ -6159,6 +6189,8 @@ export function Menu(p, ctx, { id, label, icon: name, style, shape, height, bold
   onCleanup(() => {
     if (list.matches(":popover-open")) list.hidePopover();
     unmountItems();
+    regOwner?.dispose();
+    regOwner = null;
   });
   mark(trigger, ctx, id);
   control(ctx, {

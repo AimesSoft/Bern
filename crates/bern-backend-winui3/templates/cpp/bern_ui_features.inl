@@ -3140,6 +3140,30 @@ inline void Shortcut(Ctx const& ctx, Str keys, char const* id, char const* actio
     BoundAccelerator(ctx, std::move(keys), ControlShortcut(ctx, id, action));
 }
 
+/// A menu button whose items follow dynamic control flow (`if`, `if let`,
+/// `match`, `ForEach`). Keeps `state->plan`, closed-state `Controls::Register`,
+/// and item `Shortcut` listeners synchronized reactively while still building
+/// XAML flyout entries lazily on `Opening`.
+inline void Menu(Parent const& p, Ctx const& ctx, char const* id, Str const& label, char const* icon, MenuLook look,
+    std::function<std::vector<std::optional<MenuItemDef>>(Ctx const&)> buildItems) {
+    auto state = std::make_shared<LazyMenuState>();
+    state->hideDisabled = look.hideDisabled;
+    state->appearance = ctx.appearance;
+    Reactive::Run([state, ctx, buildItems = std::move(buildItems)] {
+        auto items = buildItems ? buildItems(ctx) : std::vector<std::optional<MenuItemDef>>{};
+        Reactive::Untrack([&] {
+            state->plan = MenuPlan(ctx, items);
+            for (auto const& item : items) {
+                if (!item || !item->id || !*item->id) continue;
+                auto const& itemCtx = item->ctx ? *item->ctx : ctx;
+                if (item->boundShortcut) Shortcut(itemCtx, item->boundShortcut, item->id, "activate");
+                else if (item->shortcut && *item->shortcut) Shortcut(itemCtx, item->shortcut, item->id, "activate");
+            }
+        });
+    });
+    MenuWithState(p, ctx, id, label, icon, look, std::move(state));
+}
+
 struct KeyShortcutProps {
     char const* keys = nullptr;
     /// The text the keys follow instead of `keys`.

@@ -10858,3 +10858,189 @@ fn set_tooltip_is_defined_before_all_call_sites_in_pch_include_order() {
         }
     }
 }
+
+#[test]
+fn dynamic_menu_items_generate_for_winui3() {
+    let protocol = r#"
+#[bern::protocol(namespace = "dynmenu", version = 1)]
+pub mod dynmenu {
+    use bern::prelude::*;
+
+    #[value]
+    pub struct Entry {
+        pub id: i64,
+        #[content]
+        pub name: String,
+        pub active: bool,
+    }
+
+    #[value]
+    pub enum Mode {
+        #[label(tr! { "en" => "Basic" })]
+        Basic,
+        #[label(tr! { "en" => "Tagged {tag}" })]
+        Tagged {
+            #[content]
+            tag: String,
+        },
+    }
+
+    #[state]
+    pub struct State {
+        pub show_extra: bool,
+        pub entries: Vec<Entry>,
+        pub current: Option<Entry>,
+        pub mode: Mode,
+    }
+
+    #[commands]
+    pub trait Commands {
+        fn ping(&mut self) -> Result<(), CommandError>;
+        fn select(&mut self, id: i64) -> Result<(), CommandError>;
+    }
+}
+"#;
+    let ui = r#"
+use bern::prelude::*;
+
+#[component]
+pub fn app(app: dynmenu::Client, windows: AppWindows) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Dynamic Menu" }, initial: open) {
+                Row {
+                    Menu(id: static_menu, label: tr! { "en" => "Static" }) {
+                        MenuItem(id: static_ping, label: tr! { "en" => "Ping" }) => app.ping()
+                    }
+                    Menu(id: dynamic_menu, label: tr! { "en" => "Actions" }, hide_disabled: true) {
+                        MenuItem(id: always_ping, label: tr! { "en" => "Ping" }, shortcut: "cmd+r") => app.ping()
+                        if app.show_extra {
+                            Divider
+                            MenuItem(id: extra_ping, label: tr! { "en" => "Extra" }) => app.ping()
+                        } else {
+                            MenuItem(id: fallback_ping, label: tr! { "en" => "Fallback" }, enabled: false) => app.ping()
+                        }
+                        ForEach(items: app.entries, key: id) |entry| {
+                            MenuItem(id: pick_entry, label: entry.name, checked: entry.active) => app.select(entry.id)
+                        }
+                        if let Some(cur) = app.current {
+                            MenuItem(id: current_entry, label: cur.name) => app.select(cur.id)
+                        }
+                        match app.mode {
+                            Mode::Tagged { tag } => {
+                                MenuItem(id: tagged_mode, label: tag) => app.ping()
+                            }
+                            _ => {
+                                Divider
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+"#;
+    let root = workspace();
+    let dir = root.join("target/bern-test/winui3-dynamic-menu-src");
+    let out_dir = root.join("target/bern-test/winui3-dynamic-menu");
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&out_dir);
+    for (package, source) in [
+        ("dynmenu-protocol", protocol),
+        ("dynmenu-ui", ui),
+        ("dynmenu-core", ""),
+    ] {
+        std::fs::create_dir_all(dir.join(package).join("src")).unwrap();
+        std::fs::write(
+            dir.join(package).join("Cargo.toml"),
+            format!("[package]\nname = \"{package}\"\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join(package).join("src/lib.rs"), source).unwrap();
+    }
+    std::fs::write(
+        dir.join("Bern.toml"),
+        "[app]\nid = \"dynmenu\"\nbundle_id = \"dev.bern.dynmenu\"\nversion = \"0.1.0\"\nname = { \"en\" = \"Dynamic Menu\" }\n[languages]\nsupported = [\"en\"]\ndefault = \"en\"\n[protocol]\npackage = \"dynmenu-protocol\"\nsource = \"dynmenu-protocol/src/lib.rs\"\n[engine]\npackage = \"dynmenu-core\"\ntype = \"dynmenu_core::Engine\"\n[ui]\npackage = \"dynmenu-ui\"\nsources = [\"dynmenu-ui/src/lib.rs\"]\nroot = \"app\"\n[targets.windows]\nplatform = \"windows\"\n",
+    )
+    .unwrap();
+    let config = bern_compiler::config::load(&dir.join("Bern.toml")).unwrap();
+    let compiled = bern_compiler::compile(&config).unwrap_or_else(|errors| {
+        panic!(
+            "{}",
+            errors
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
+        )
+    });
+    let target = windows_target(&config);
+    let problems = WinUi3Windows.check(&compiled.app, &target);
+    assert!(problems.is_empty(), "{problems:?}");
+    let context = BuildContext {
+        project_dir: config.dir.clone(),
+        workspace_dir: root.clone(),
+        output_dir: out_dir.clone(),
+        target,
+        protocol_package: config.protocol_package.name.clone(),
+        protocol_path: config.protocol_package.dir.clone(),
+        protocol_module: compiled.protocol_module.clone(),
+        engine_package: config.engine_package.name.clone(),
+        engine_path: config.engine_package.dir.clone(),
+        engine_type: config.engine_type.clone(),
+        modules: Vec::new(),
+        framework: Framework::Path(root.join("crates")),
+        release: false,
+    };
+    let files = WinUi3Windows.generate(&compiled.app, &context).unwrap();
+    let app_ui = files
+        .iter()
+        .find(|f| f.path == Path::new("app/app_ui.inl"))
+        .map(|f| std::str::from_utf8(&f.contents).unwrap())
+        .unwrap();
+    // Static menus keep the vector overload unchanged.
+    assert!(
+        app_ui.contains("\"static_menu\",")
+            && app_ui.contains("std::vector<std::optional<B::MenuItemDef>>{"),
+        "{app_ui}"
+    );
+    // Dynamic menus emit an on-demand builder callback with control flow and per-item context.
+    for expected in [
+        "\"dynamic_menu\",",
+        "B::MenuLook{.hideDisabled = true}, [](Ctx const& c) {",
+        "std::vector<std::optional<B::MenuItemDef>> items;",
+        ".shortcut = \"cmd+r\"",
+        "items.emplace_back(std::nullopt);",
+        "items.back()->ctx = c;",
+        "for (auto const& row : R::AsList(",
+        "c.WithLocal(\"entry\", [row] { return row; }).WithKey([k = R::KeyText(R::At(row, {0}))] { return k; })",
+        "value.IsSome()",
+        "c.WithLocal(\"cur\", [value] { return R::Some(value).value_or(Value::Unit()); })",
+        "auto tag = R::Tag(value);",
+        "R::Payload(value, 0)",
+        "return items;",
+    ] {
+        assert!(app_ui.contains(expected), "missing `{expected}`:\n{app_ui}");
+    }
+    let widgets = include_str!("../templates/cpp/bern_ui_widgets.inl");
+    assert!(
+        widgets.contains("std::optional<Ctx> ctx;"),
+        "bern_ui_widgets.inl missing `std::optional<Ctx> ctx;`"
+    );
+    let features = include_str!("../templates/cpp/bern_ui_features.inl");
+    for expected in [
+        "inline void Menu(Parent const& p, Ctx const& ctx, char const* id, Str const& label, char const* icon, MenuLook look,",
+        "std::function<std::vector<std::optional<MenuItemDef>>(Ctx const&)> buildItems)",
+        "state->plan = MenuPlan(ctx, items);",
+        "Shortcut(itemCtx, item->boundShortcut, item->id, \"activate\");",
+        "Shortcut(itemCtx, item->shortcut, item->id, \"activate\");",
+    ] {
+        assert!(
+            features.contains(expected),
+            "bern_ui_features.inl missing `{expected}`"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&out_dir);
+}

@@ -406,7 +406,7 @@ impl Ctx {
         })
     }
 
-    pub(crate) fn with_key(&self, key: Rc<dyn Fn() -> String>) -> Self {
+    pub fn with_key(&self, key: Rc<dyn Fn() -> String>) -> Self {
         self.with(|inner| inner.keys.push(key))
     }
 

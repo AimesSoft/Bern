@@ -7895,3 +7895,147 @@ fn floating_tool_window_drag_area_hide_on_deactivate_and_multi_instance() {
         "{msg}"
     );
 }
+
+#[test]
+fn menu_allows_dynamic_control_flow_and_rejects_invalid_children() {
+    let protocol = r#"
+#[bern::protocol(namespace = "demo", version = 1)]
+pub mod demo {
+    use bern::prelude::*;
+
+    #[value]
+    pub struct Entry {
+        pub id: i64,
+        #[content]
+        pub name: String,
+    }
+
+    #[value]
+    pub enum Mood {
+        Calm,
+        Busy {
+            #[content]
+            task: String,
+        },
+    }
+
+    #[state]
+    pub struct State {
+        pub count: i64,
+        pub entries: Vec<Entry>,
+        pub pinned: Option<Entry>,
+        pub mood: Mood,
+    }
+
+    #[commands]
+    pub trait Commands {
+        fn add(&mut self, amount: i64) -> Result<(), CommandError>;
+    }
+}
+"#;
+    let wrap_menu = |body: &str| {
+        format!(
+            r#"
+use bern::prelude::*;
+
+#[component]
+pub fn app(app: demo::Client, windows: AppWindows) -> impl View {{
+    ui! {{
+        WindowSet(handle: AppWindows, primary: main) {{
+            Window(id: main, title: tr! {{ "en" => "Main", "ja" => "メイン" }}, initial: open) {{
+                Menu(id: actions, label: tr! {{ "en" => "Actions", "ja" => "操作" }}) {{
+                    {body}
+                }}
+            }}
+        }}
+    }}
+}}
+"#
+        )
+    };
+
+    let valid = wrap_menu(
+        r#"
+        if app.count > 0 {
+            MenuItem(id: reset, label: tr! { "en" => "Reset", "ja" => "リセット" }) => app.add(0)
+            Divider
+        } else {
+            MenuItem(id: start, label: tr! { "en" => "Start", "ja" => "開始" }) => app.add(1)
+        }
+        if let Some(pin) = app.pinned {
+            MenuItem(id: pin_item, label: pin.name) => app.add(pin.id)
+        }
+        match app.mood {
+            Mood::Calm => {
+                MenuItem(id: calm_item, label: tr! { "en" => "Calm", "ja" => "静か" }) => app.add(1)
+            }
+            Mood::Busy { task } => {
+                MenuItem(id: busy_item, label: task) => app.add(2)
+            }
+        }
+        ForEach(items: app.entries, key: id) |entry| {
+            MenuItem(id: row_item, label: entry.name) => app.add(entry.id)
+            Divider
+        }
+        "#,
+    );
+    let compiled = compile_project(protocol, &valid).unwrap_or_else(|e| panic!("{e:?}"));
+    let ir::Node::Element(menu) = &compiled.app.windows.windows[0].content else {
+        panic!("expected Menu as window content");
+    };
+    assert_eq!(menu.kind, "Menu");
+    assert!(menu.children.iter().any(|n| matches!(n, ir::Node::If(_))));
+    assert!(
+        menu.children
+            .iter()
+            .any(|n| matches!(n, ir::Node::IfLet(_)))
+    );
+    assert!(
+        menu.children
+            .iter()
+            .any(|n| matches!(n, ir::Node::Match(_)))
+    );
+    assert!(
+        menu.children
+            .iter()
+            .any(|n| matches!(n, ir::Node::Element(el) if el.kind == "ForEach"))
+    );
+
+    let invalid_foreach = wrap_menu(
+        r#"
+        ForEach(items: app.entries, key: id) |entry| {
+            Button(id: bad_btn, label: entry.name) => app.add(entry.id)
+        }
+        "#,
+    );
+    let errs = compile_project(protocol, &invalid_foreach)
+        .err()
+        .expect("Menu -> ForEach -> Button must be rejected")
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        errs.contains("Menu") && errs.contains("Button"),
+        "expected Menu child error for Button:\n{errs}"
+    );
+
+    let invalid_if = wrap_menu(
+        r#"
+        if app.count > 0 {
+            Text(content: tr! { "en" => "Nope", "ja" => "不可" })
+        }
+        "#,
+    );
+    let errs = compile_project(protocol, &invalid_if)
+        .err()
+        .expect("Menu -> if -> Text must be rejected")
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        errs.contains("Menu") && errs.contains("Text"),
+        "expected Menu child error for Text:\n{errs}"
+    );
+}

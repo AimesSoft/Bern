@@ -4786,7 +4786,7 @@ pub fn app() -> b::AppDef {{
                 element.keyword("style") == Some("icon"),
                 shape(),
                 self.optional_length(element, "height"),
-                element.prop("hide_disabled").is_some(),
+                element.keyword("hide_disabled") == Some("true"),
                 element.keyword("bold") == Some("true"),
                 match element.keyword("placement") {
                     Some(side) => format!("Some({})", string(side)),

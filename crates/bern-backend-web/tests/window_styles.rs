@@ -815,3 +815,179 @@ pub fn app(
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn dynamic_menu_items_generate_for_web() {
+    let dir = std::env::temp_dir().join(format!("bern-web-dynamic-menu-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let protocol = r#"
+#[bern::protocol(namespace = "dynmenu", version = 1)]
+pub mod dynmenu {
+    use bern::prelude::*;
+
+    #[value]
+    pub struct Entry {
+        pub id: i64,
+        #[content]
+        pub name: String,
+    }
+
+    #[value]
+    pub enum Mood {
+        Calm,
+        Busy {
+            #[content]
+            task: String,
+        },
+    }
+
+    #[state]
+    pub struct State {
+        pub count: i64,
+        pub entries: Vec<Entry>,
+        pub pinned: Option<Entry>,
+        pub mood: Mood,
+    }
+
+    #[commands]
+    pub trait Commands {
+        fn add(&mut self) -> Result<(), CommandError>;
+    }
+}
+"#;
+    let ui = r#"
+use bern::prelude::*;
+
+#[component]
+pub fn app(app: dynmenu::Client, windows: AppWindows) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Dynamic Menu" }, initial: open) {
+                Column {
+                    Menu(id: plain_menu, label: tr! { "en" => "Static" }) {
+                        MenuItem(id: static_one, label: tr! { "en" => "One" }) => app.add()
+                    }
+                    Menu(id: dyn_menu, label: tr! { "en" => "Actions" }, hide_disabled: true) {
+                        if app.count > 0 {
+                            MenuItem(id: reset_item, label: tr! { "en" => "Reset" }, shortcut: "cmd+r") => app.add()
+                        } else {
+                            Divider
+                        }
+                        if let Some(pin) = app.pinned {
+                            MenuItem(id: pinned_item, label: pin.name) => app.add()
+                        }
+                        match app.mood {
+                            Mood::Calm => {
+                                MenuItem(id: calm_item, label: tr! { "en" => "Calm" }) => app.add()
+                            }
+                            Mood::Busy { task } => {
+                                MenuItem(id: busy_item, label: task) => app.add()
+                            }
+                        }
+                        ForEach(items: app.entries, key: id) |entry| {
+                            MenuItem(id: row_item, label: entry.name) => app.add()
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+"#;
+    for (package, source) in [
+        ("dynmenu-proto", protocol),
+        ("dynmenu-ui", ui),
+        ("dynmenu-core", ""),
+    ] {
+        std::fs::create_dir_all(dir.join(package).join("src")).unwrap();
+        std::fs::write(
+            dir.join(package).join("Cargo.toml"),
+            format!("[package]\nname = \"{package}\"\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join(package).join("src/lib.rs"), source).unwrap();
+    }
+    std::fs::write(
+        dir.join("Bern.toml"),
+        r#"
+[app]
+id = "dynmenu"
+bundle_id = "dev.bern.dynmenu"
+version = "0.1.0"
+name = { "en" = "Dynamic Menu" }
+
+[languages]
+supported = ["en"]
+default = "en"
+
+[protocol]
+package = "dynmenu-proto"
+source = "dynmenu-proto/src/lib.rs"
+
+[engine]
+package = "dynmenu-core"
+type = "dynmenu_core::Engine"
+
+[ui]
+package = "dynmenu-ui"
+sources = ["dynmenu-ui/src/lib.rs"]
+root = "app"
+
+[targets.web]
+platform = "browser"
+web_mode = "app"
+"#,
+    )
+    .unwrap();
+    let config = bern_compiler::config::load(&dir.join("Bern.toml")).unwrap();
+    let compiled = bern_compiler::compile(&config).unwrap();
+    let root = workspace();
+    let target = config.targets[0].clone();
+    let problems = WebBrowser.check(&compiled.app, &target);
+    assert!(problems.is_empty(), "{problems:?}");
+    let context = BuildContext {
+        project_dir: config.dir.clone(),
+        workspace_dir: root.clone(),
+        output_dir: dir.join("out"),
+        target,
+        protocol_package: config.protocol_package.name.clone(),
+        protocol_path: config.protocol_package.dir.clone(),
+        protocol_module: compiled.protocol_module.clone(),
+        engine_package: config.engine_package.name.clone(),
+        engine_path: config.engine_package.dir.clone(),
+        engine_type: config.engine_type.clone(),
+        modules: Vec::new(),
+        framework: Framework::Path(root.join("crates")),
+        release: false,
+    };
+    let files = WebBrowser.generate(&compiled.app, &context).unwrap();
+    let app_js = std::str::from_utf8(
+        &files
+            .iter()
+            .find(|file| file.path.to_string_lossy().ends_with("app.js"))
+            .unwrap()
+            .contents,
+    )
+    .unwrap();
+    for expected in [
+        "B.Menu(p, ctx, { id: \"plain_menu\",",
+        "B.Menu(p, ctx, { id: \"dyn_menu\",",
+        "hideDisabled: true }, () => {",
+        "const out = [];",
+        "shortcut: \"cmd+r\"",
+        "out.push(null);",
+        "if (_v !== null) {",
+        "const _tag = _m.tag;",
+        "for (const _row of (",
+        "const l_entry = () => _row;",
+        "const _key = () => String(_row.id);",
+        "const _ctx = { ...ctx, key: _key, keys: [...(ctx.keys ?? []), _key] };",
+        "return out;",
+    ] {
+        assert!(
+            app_js.contains(expected),
+            "Web dynamic Menu app.js missing `{expected}`:\n{app_js}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

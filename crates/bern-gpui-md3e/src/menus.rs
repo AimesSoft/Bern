@@ -301,6 +301,7 @@ pub(crate) fn entry_list(
     let disabled_fg = mat_color(ColorRole::ON_SURFACE).opacity(0.38);
 
     let mut div_idx = 0usize;
+    let mut item_idx = 0usize;
     div()
         .id(ElementId::Name(format!("{target}.entries").into()))
         .flex()
@@ -338,6 +339,7 @@ pub(crate) fn entry_list(
                         enabled,
                         press,
                     } => {
+                        item_idx += 1;
                         let is_checked = checked == Some(true);
                         let fg = match (enabled, destructive, is_checked) {
                             (false, _, _) => disabled_fg,
@@ -347,7 +349,9 @@ pub(crate) fn entry_list(
                         };
                         let close = target.to_string();
                         let mut row = div()
-                            .id(c.element_id(id))
+                            .id(ElementId::Name(
+                                format!("{target}.item.{item_idx}.{id}").into(),
+                            ))
                             .flex()
                             .flex_row()
                             .items_center()
