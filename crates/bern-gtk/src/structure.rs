@@ -1431,11 +1431,8 @@ pub fn SplitView(p: &Parent, ctx: &Ctx, spec: SplitSpec, sidebar: Build, detail:
         let titled = Rc::clone(&titled);
         Rc::new(move || if titled() { label() } else { String::new() })
     };
-    let header = windows::header_with_leading(
-        &page,
-        Some(header_label),
-        unified_menu_slot.as_ref(),
-    );
+    let header =
+        windows::header_with_leading(&page, Some(header_label), unified_menu_slot.as_ref());
     let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
     content.set_vexpand(true);
     let detail_view = adw::ToolbarView::new();
