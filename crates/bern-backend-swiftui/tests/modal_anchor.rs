@@ -10,7 +10,6 @@ use std::path::{Path, PathBuf};
 #[cfg(target_os = "macos")]
 use std::process::Command;
 
-#[cfg(target_os = "macos")]
 mod support;
 
 fn workspace() -> PathBuf {

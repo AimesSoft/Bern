@@ -283,7 +283,7 @@ pub(crate) fn context_menu(
 /// rows, `SECONDARY_CONTAINER` selected highlight, `ON_SURFACE` 8%/12% state
 /// layers, `ERROR` destructive tone, and `MaterialDivider` separators.
 pub(crate) fn entry_list(
-    c: &Ctx,
+    _c: &Ctx,
     target: &str,
     entries: Vec<MenuEntry>,
     hide_disabled: bool,
