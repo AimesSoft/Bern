@@ -593,6 +593,8 @@ pub struct Page {
     backs: RefCell<Vec<PageEntry<crate::Thunk>>>,
     title_widgets: RefCell<Vec<PageEntry<gtk::Widget>>>,
     hidden: RefCell<Vec<(u64, ShownGuard)>>,
+    accepts_menu_slot: StdCell<bool>,
+    menu_slots: RefCell<Vec<PageEntry<gtk::Box>>>,
     pub(crate) tools: gtk::Box,
     /// Toolbar items at the leading end, after the way back.
     pub(crate) leading_tools: gtk::Box,
@@ -610,6 +612,8 @@ impl Page {
             backs: RefCell::new(Vec::new()),
             title_widgets: RefCell::new(Vec::new()),
             hidden: RefCell::new(Vec::new()),
+            accepts_menu_slot: StdCell::new(false),
+            menu_slots: RefCell::new(Vec::new()),
             tools,
             leading_tools,
             tool_count: StdCell::new(0),
@@ -678,6 +682,26 @@ impl Page {
         });
     }
 
+    /// Allow nested containers that hide this page's header to host the
+    /// window's unified menu bar inside their own native header bar.
+    pub(crate) fn enable_menu_slot(&self) {
+        self.accepts_menu_slot.set(true);
+    }
+
+    pub(crate) fn accepts_menu_slot(&self) -> bool {
+        self.accepts_menu_slot.get()
+    }
+
+    /// Register a leading slot in an inner native header bar to host the
+    /// window's unified menu bar while this scope is shown.
+    pub(crate) fn push_menu_slot(
+        self: &Rc<Self>,
+        shown: Vec<crate::reactive::Cell<bool>>,
+        slot: gtk::Box,
+    ) {
+        self.register(|page| &page.menu_slots, shown, slot);
+    }
+
     /// A holder for toolbar items, removed when the current scope ends;
     /// `leading` ones stand after the way back.
     pub(crate) fn add_tools(self: &Rc<Self>, leading: bool) -> gtk::Box {
@@ -742,6 +766,17 @@ impl Page {
             }
         }
         hidden
+    }
+
+    pub(crate) fn menu_slot(&self) -> Option<gtk::Box> {
+        let slots = self.menu_slots.borrow();
+        let mut active: Option<gtk::Box> = None;
+        for (_, shown, slot) in slots.iter() {
+            if all_shown(shown) {
+                active = Some(slot.clone());
+            }
+        }
+        active
     }
 }
 

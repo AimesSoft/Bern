@@ -1346,13 +1346,10 @@ fn find_by_kind_and_key(kind_id: &str, key: &str) -> Option<Rc<Win>> {
         .cloned()
 }
 
-/// A page header: the innermost title or title widget, a back button
-/// while something can go back, and the page's tools.
-pub(crate) fn header(page: &Rc<Page>, fallback: Option<Rc<dyn Fn() -> String>>) -> adw::HeaderBar {
-    header_with_leading(page, fallback, None)
-}
-
-fn header_with_leading(
+/// A page header: an optional leading menu bar slot, a back button while
+/// something can go back, leading/trailing page tools, and the innermost
+/// title or title widget.
+pub(crate) fn header_with_leading(
     page: &Rc<Page>,
     fallback: Option<Rc<dyn Fn() -> String>>,
     leading_menu: Option<&gtk::Box>,
@@ -1494,6 +1491,60 @@ fn window_has_menu_bar(app: &crate::AppDef, def: &crate::WindowDef) -> bool {
         && !def.settings
         && !def.borderless
         && def.attach_to.is_none()
+}
+
+/// Builds the window's vertical content stack: a zero-height width probe, an
+/// optional top menu-bar/fallback slot, and a dedicated `body` box for
+/// `Parent::of_window`. Isolating `body` keeps `Parent::add`'s prepend at
+/// index 0 from pushing the probe or menu bar to the bottom of the window.
+fn build_window_content(
+    probe: &gtk::DrawingArea,
+    top_slot: Option<&gtk::Widget>,
+) -> (gtk::Box, gtk::Box) {
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    content.set_vexpand(true);
+    content.append(probe);
+    if let Some(slot) = top_slot {
+        content.append(slot);
+    }
+    let body = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    body.set_vexpand(true);
+    content.append(&body);
+    (content, body)
+}
+
+/// Routes a unified window's `PopoverMenuBar` between the outer header bar,
+/// an inner container's native header bar slot (such as `SplitView`), and the
+/// top fallback slot, hiding every inactive slot cleanly.
+fn sync_unified_menu_bar(
+    menu_bar: &gtk::PopoverMenuBar,
+    header_slot: &gtk::Box,
+    fallback_slot: &gtk::Box,
+    split_slot: Option<&gtk::Box>,
+    header_hidden: bool,
+    hidden_by_immersive: bool,
+) {
+    let target: &gtk::Box = if !header_hidden {
+        header_slot
+    } else if let Some(slot) = split_slot {
+        slot
+    } else {
+        fallback_slot
+    };
+    if menu_bar.parent().as_ref() != Some(target.upcast_ref()) {
+        if let Some(parent) = menu_bar.parent().and_downcast::<gtk::Box>() {
+            parent.remove(menu_bar);
+            parent.set_visible(false);
+        }
+        target.append(menu_bar);
+    }
+    let visible = !hidden_by_immersive;
+    header_slot.set_visible(visible && target == header_slot);
+    fallback_slot.set_visible(visible && target == fallback_slot);
+    if let Some(slot) = split_slot {
+        slot.set_visible(visible && target == slot);
+    }
+    menu_bar.set_visible(visible);
 }
 
 fn clamp_dimension(value: f64, min: Option<f64>, max: Option<f64>) -> f64 {
@@ -2510,8 +2561,6 @@ pub(crate) fn open_keyed(kind_id: &str, key: &str) -> Result<String, Failure> {
         .any(|candidate| candidate.attach_to == Some(def.id));
     let page = Page::new();
     let title_key = def.title;
-    let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    content.set_vexpand(true);
     // A probe with no height measures the window's width for its size.
     let probe = gtk::DrawingArea::new();
     probe.set_content_height(0);
@@ -2525,7 +2574,6 @@ pub(crate) fn open_keyed(kind_id: &str, key: &str) -> Result<String, Failure> {
             win.size.set(crate::structure::size_of(f64::from(width)));
         }
     });
-    content.append(&probe);
     let measured = Rc::downgrade(&win);
     tall.connect_resize(move |_, _, height| {
         let compact = crate::host::host().def.compact_below.unwrap_or(0.0);
@@ -2543,8 +2591,11 @@ pub(crate) fn open_keyed(kind_id: &str, key: &str) -> Result<String, Failure> {
     let bottom_attached_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
     let backdrop_target: gtk::Widget;
     let dynamic_height_target: Option<gtk::Box>;
+    let content: gtk::Box;
+    let body: gtk::Box;
 
     if def.borderless {
+        (content, body) = build_window_content(&probe, None);
         let root_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
         root_box.add_css_class("bern-borderless-root");
         let body_shell = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -2578,22 +2629,28 @@ pub(crate) fn open_keyed(kind_id: &str, key: &str) -> Result<String, Failure> {
         let view = adw::ToolbarView::new();
         let has_menu_bar = window_has_menu_bar(host.def, def);
         unified_menu_bar = def.unified && has_menu_bar;
+        if unified_menu_bar {
+            page.enable_menu_slot();
+        }
         header_menu_slot = unified_menu_bar.then(|| gtk::Box::new(gtk::Orientation::Horizontal, 0));
         fallback_menu_slot = unified_menu_bar.then(|| {
             let slot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
             slot.set_visible(false);
-            content.append(&slot);
             slot
         });
+        let mut top_menu_widget: Option<gtk::Widget> = fallback_menu_slot
+            .as_ref()
+            .map(|slot| slot.clone().upcast());
         popover_bar = has_menu_bar.then(|| {
             let bar = gtk::PopoverMenuBar::from_model(None::<&gio::MenuModel>);
             if let Some(slot) = &header_menu_slot {
                 slot.append(&bar);
             } else {
-                content.append(&bar);
+                top_menu_widget = Some(bar.clone().upcast());
             }
             bar
         });
+        (content, body) = build_window_content(&probe, top_menu_widget.as_ref());
         if has_attached {
             let wrapper = gtk::Box::new(gtk::Orientation::Vertical, 0);
             wrapper.append(&top_attached_box);
@@ -2642,20 +2699,21 @@ pub(crate) fn open_keyed(kind_id: &str, key: &str) -> Result<String, Failure> {
                 shown.version.track();
                 let hidden_by_immersive = immersed.immersive.get();
                 let header_hidden = shown.header_hidden();
+                let split_slot = shown.menu_slot();
                 revealed.set_reveal_top_bars(!header_hidden && !hidden_by_immersive);
                 if let Some(menu_bar) = &menu_bar_shown {
                     if let (Some(in_header), Some(in_content)) = (&header_slot, &fallback_slot) {
-                        let target = if header_hidden { in_content } else { in_header };
-                        if menu_bar.parent().as_ref() != Some(target.upcast_ref()) {
-                            if let Some(parent) = menu_bar.parent().and_downcast::<gtk::Box>() {
-                                parent.remove(menu_bar);
-                            }
-                            target.append(menu_bar);
-                        }
-                        in_header.set_visible(!header_hidden && !hidden_by_immersive);
-                        in_content.set_visible(header_hidden && !hidden_by_immersive);
+                        sync_unified_menu_bar(
+                            menu_bar,
+                            in_header,
+                            in_content,
+                            split_slot.as_ref(),
+                            header_hidden,
+                            hidden_by_immersive,
+                        );
+                    } else {
+                        menu_bar.set_visible(!hidden_by_immersive);
                     }
-                    menu_bar.set_visible(!hidden_by_immersive);
                 }
             });
             if let Some(menu_bar) = &popover_bar {
@@ -2755,7 +2813,7 @@ pub(crate) fn open_keyed(kind_id: &str, key: &str) -> Result<String, Failure> {
         if has_attached {
             mount_attached_windows(&win, crate::AttachEdge::Top, &top_attached_box);
         }
-        render(&Parent::of_window(&content), &ctx);
+        render(&Parent::of_window(&body), &ctx);
         if has_attached {
             mount_attached_windows(&win, crate::AttachEdge::Bottom, &bottom_attached_box);
         }
@@ -3935,7 +3993,7 @@ pub(crate) fn show_startup_error(application: &adw::Application, message: &str) 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::host::tests::{app, start};
     use crate::protocol::{Type, session_catalog};
@@ -4485,5 +4543,156 @@ mod tests {
         child_of_aux.id = "aux_bar";
         child_of_aux.attach_to = Some("tool");
         assert!(!can_hot_reuse(&aux, "main", &[child_of_aux]));
+    }
+
+    pub(crate) fn window_body_stays_below_menu_bar_after_render() {
+        let probe = gtk::DrawingArea::new();
+        let menu_bar = gtk::PopoverMenuBar::from_model(None::<&gio::MenuModel>);
+        let (content, body) = build_window_content(&probe, Some(menu_bar.upcast_ref()));
+
+        // `Parent::of_window(&body)` inserts index 0 via `insert_child_after(w, None)`,
+        // which prepends inside `body` without disturbing `probe` or `menu_bar` above it.
+        let root = Parent::of_window(&body);
+        let first = gtk::Label::new(Some("first"));
+        let second = gtk::Label::new(Some("second"));
+        root.add(&first);
+        root.add(&second);
+
+        let child0 = content.first_child().expect("probe");
+        let child1 = child0.next_sibling().expect("menu bar");
+        let child2 = child1.next_sibling().expect("body");
+        assert_eq!(&child0, probe.upcast_ref::<gtk::Widget>());
+        assert_eq!(&child1, menu_bar.upcast_ref::<gtk::Widget>());
+        assert_eq!(&child2, body.upcast_ref::<gtk::Widget>());
+        assert!(child2.next_sibling().is_none());
+
+        let body0 = body.first_child().expect("first rendered child");
+        let body1 = body0.next_sibling().expect("second rendered child");
+        assert_eq!(&body0, first.upcast_ref::<gtk::Widget>());
+        assert_eq!(&body1, second.upcast_ref::<gtk::Widget>());
+    }
+
+    pub(crate) fn unified_menu_bar_routes_into_split_header_and_restores() {
+        let page = Page::new();
+        assert!(!page.accepts_menu_slot());
+        page.enable_menu_slot();
+        assert!(page.accepts_menu_slot());
+
+        let header_slot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        let fallback_slot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        fallback_slot.set_visible(false);
+        let menu_bar = gtk::PopoverMenuBar::from_model(None::<&gio::MenuModel>);
+        header_slot.append(&menu_bar);
+
+        // Initial state: outer header visible -> stays in outer header slot.
+        sync_unified_menu_bar(
+            &menu_bar,
+            &header_slot,
+            &fallback_slot,
+            page.menu_slot().as_ref(),
+            page.header_hidden(),
+            false,
+        );
+        assert_eq!(menu_bar.parent().as_ref(), Some(header_slot.upcast_ref()));
+        assert!(header_slot.is_visible());
+        assert!(!fallback_slot.is_visible());
+        assert!(menu_bar.is_visible());
+
+        // Mounting a SplitView hides the outer header and provides a detail header slot.
+        let shown = crate::reactive::Cell::new(true);
+        let split_slot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        split_slot.set_visible(false);
+        let split_scope = crate::reactive::Scope::detached();
+        split_scope.run(|| {
+            page.hide_header(vec![shown.clone()]);
+            page.push_menu_slot(vec![shown.clone()], split_slot.clone());
+        });
+
+        sync_unified_menu_bar(
+            &menu_bar,
+            &header_slot,
+            &fallback_slot,
+            page.menu_slot().as_ref(),
+            page.header_hidden(),
+            false,
+        );
+        assert_eq!(menu_bar.parent().as_ref(), Some(split_slot.upcast_ref()));
+        assert!(!header_slot.is_visible());
+        assert!(!fallback_slot.is_visible());
+        assert!(split_slot.is_visible());
+        assert!(menu_bar.is_visible());
+
+        // Immersive mode hides the active slot and menu bar without moving it to fallback.
+        sync_unified_menu_bar(
+            &menu_bar,
+            &header_slot,
+            &fallback_slot,
+            page.menu_slot().as_ref(),
+            page.header_hidden(),
+            true,
+        );
+        assert_eq!(menu_bar.parent().as_ref(), Some(split_slot.upcast_ref()));
+        assert!(!split_slot.is_visible());
+        assert!(!fallback_slot.is_visible());
+        assert!(!menu_bar.is_visible());
+
+        // Conditionally hiding the SplitView restores the outer header slot cleanly.
+        shown.set(false);
+        sync_unified_menu_bar(
+            &menu_bar,
+            &header_slot,
+            &fallback_slot,
+            page.menu_slot().as_ref(),
+            page.header_hidden(),
+            false,
+        );
+        assert_eq!(menu_bar.parent().as_ref(), Some(header_slot.upcast_ref()));
+        assert!(header_slot.is_visible());
+        assert!(!split_slot.is_visible());
+        assert!(!fallback_slot.is_visible());
+
+        // Showing again moves back to split_slot, then disposing the scope restores outer header.
+        shown.set(true);
+        sync_unified_menu_bar(
+            &menu_bar,
+            &header_slot,
+            &fallback_slot,
+            page.menu_slot().as_ref(),
+            page.header_hidden(),
+            false,
+        );
+        assert_eq!(menu_bar.parent().as_ref(), Some(split_slot.upcast_ref()));
+        split_scope.dispose();
+        sync_unified_menu_bar(
+            &menu_bar,
+            &header_slot,
+            &fallback_slot,
+            page.menu_slot().as_ref(),
+            page.header_hidden(),
+            false,
+        );
+        assert_eq!(menu_bar.parent().as_ref(), Some(header_slot.upcast_ref()));
+        assert!(header_slot.is_visible());
+        assert!(!split_slot.is_visible());
+        assert!(!fallback_slot.is_visible());
+
+        // If another container hides the outer header without registering a menu slot,
+        // the menu bar falls back to the top fallback slot (above `body`).
+        let other_scope = crate::reactive::Scope::detached();
+        other_scope.run(|| {
+            page.hide_header(Vec::new());
+        });
+        sync_unified_menu_bar(
+            &menu_bar,
+            &header_slot,
+            &fallback_slot,
+            page.menu_slot().as_ref(),
+            page.header_hidden(),
+            false,
+        );
+        assert_eq!(menu_bar.parent().as_ref(), Some(fallback_slot.upcast_ref()));
+        assert!(!header_slot.is_visible());
+        assert!(fallback_slot.is_visible());
+        other_scope.dispose();
     }
 }
