@@ -325,6 +325,8 @@ fn repeat_buttons_compile_for_both_ios_frontends_and_suppress_long_press_tooltip
             "BernIOSRepeatAnchorView",
             "BernIOSRepeatWindowHost",
             "isRepeatSuppressed(at: point, hitView: hitView, in: window)",
+            "isContextMenuSuppressed(at: point, hitView: hitView, in: window)",
+            "isHostingRootView(",
             "if let visualOrder = compareVisualOrder(hitView, anchor, in: window), visualOrder < 0",
             "override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool",
         ] {

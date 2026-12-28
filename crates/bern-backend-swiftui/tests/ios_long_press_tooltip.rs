@@ -201,6 +201,11 @@ fn ios_long_press_tooltips_compile_for_both_ios_frontends() {
         assert!(generated.contains("keys: \"cmd+i\""), "{generated}");
         assert!(generated.contains("placement: \"above\""), "{generated}");
         assert!(generated.contains("placement: \"below\""), "{generated}");
+        assert_eq!(
+            generated.matches(".bernIOSContextMenuRegion()").count(),
+            1,
+            "expected ContextMenu element to register an iOS context-menu region:\n{generated}"
+        );
     }
 
     for path in ["Sources/BernStyle.swift", "Sources17/BernStyle.swift"] {
@@ -220,8 +225,14 @@ fn ios_long_press_tooltips_compile_for_both_ios_frontends() {
             "if presentable && !inert {",
             "let hasContent = !title.isEmpty || !keys.isEmpty || !detail.isEmpty",
             "hasBlockingContextMenuInteraction(",
+            "isHostingRootView(",
+            "BernIOSContextMenuAnchorView",
+            "BernIOSContextMenuAnchor",
+            "isContextMenuSuppressed(at: point, hitView: hitView, in: window)",
+            "func bernIOSContextMenuRegion() -> some View",
             "interaction as? UIContextMenuInteraction",
             "showsMenuAsPrimaryAction",
+            "control.cancelTracking(with: nil)",
             "hasHigherZPosition(hitView, over: anchor, in: window)",
             "minimumPressDuration = 0.45",
             "allowableMovement = 10.0",
@@ -253,6 +264,10 @@ fn ios_long_press_tooltips_compile_for_both_ios_frontends() {
         assert!(
             !ios_section.contains(".contains(\"ContextMenu\")"),
             "iOS tooltip context-menu detection must rely on public UIContextMenuInteraction APIs rather than private class names"
+        );
+        assert!(
+            !ios_section.contains("menuAppearance != .unknown"),
+            "iOS tooltip/repeat context-menu detection must not block on idle UIContextMenuInteraction.menuAppearance"
         );
     }
 

@@ -612,6 +612,9 @@ impl Generator<'_> {
             out.open(".contextMenu {");
             self.table_menu(out, &items, "");
             out.close("}");
+            if self.platform == Platform::Ios {
+                out.line(".bernIOSContextMenuRegion()");
+            }
         }
         for item in items.iter().filter(|item| item.kind == "MenuItem") {
             let item_label = self.text_prop(item, "label").unwrap_or_default();
