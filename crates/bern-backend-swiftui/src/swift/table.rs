@@ -177,6 +177,9 @@ impl Generator<'_> {
                     out.close("}");
                 }
                 out.close(format!("}}{primary_line})"));
+                if self.platform == Platform::Ios && !menu.is_empty() {
+                    out.line(".bernIOSContextMenuRegion()");
+                }
             }
         }
         let activate = primary

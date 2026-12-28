@@ -14190,6 +14190,7 @@ private final class BernIOSTooltipRegistry {
 
     private let hosts = NSMapTable<UIWindow, BernIOSTooltipWindowHost>.weakToStrongObjects()
     private let repeatHosts = NSMapTable<UIWindow, BernIOSRepeatWindowHost>.weakToStrongObjects()
+    private let contextMenuAnchors = NSMapTable<UIWindow, NSHashTable<BernIOSContextMenuAnchor>>.weakToStrongObjects()
 
     private init() {}
 
@@ -14250,10 +14251,115 @@ private final class BernIOSTooltipRegistry {
         return host.isSuppressed(at: point, hitView: hitView, in: window)
     }
 
+    func registerContextMenu(_ anchor: BernIOSContextMenuAnchor, in window: UIWindow) {
+        let table: NSHashTable<BernIOSContextMenuAnchor>
+        if let existing = contextMenuAnchors.object(forKey: window) {
+            table = existing
+        } else {
+            let created = NSHashTable<BernIOSContextMenuAnchor>.weakObjects()
+            contextMenuAnchors.setObject(created, forKey: window)
+            table = created
+        }
+        table.add(anchor)
+    }
+
+    func unregisterContextMenu(_ anchor: BernIOSContextMenuAnchor, from window: UIWindow) {
+        guard let table = contextMenuAnchors.object(forKey: window) else { return }
+        table.remove(anchor)
+        if table.allObjects.isEmpty {
+            contextMenuAnchors.removeObject(forKey: window)
+        }
+    }
+
+    func isContextMenuSuppressed(at point: CGPoint, hitView: UIView, in window: UIWindow) -> Bool {
+        guard let table = contextMenuAnchors.object(forKey: window) else { return false }
+        for anchor in table.allObjects {
+            guard anchor.window === window,
+                  let visibleRect = BernIOSTooltipWindowHost.visibleFrameInWindow(for: anchor),
+                  visibleRect.contains(point),
+                  BernIOSTooltipWindowHost.isAnchor(anchor, frame: visibleRect, reachableThrough: hitView, in: window) else {
+                continue
+            }
+            return true
+        }
+        return false
+    }
+
     func hideAll(animated: Bool) {
         let enumerator = hosts.objectEnumerator()
         while let host = enumerator?.nextObject() as? BernIOSTooltipWindowHost {
             host.hide(animated: animated)
+        }
+    }
+}
+
+private struct BernIOSContextMenuAnchorView: UIViewRepresentable {
+    func makeUIView(context: Context) -> BernIOSContextMenuAnchor {
+        BernIOSContextMenuAnchor()
+    }
+
+    func updateUIView(_ uiView: BernIOSContextMenuAnchor, context: Context) {
+        uiView.syncRegistration()
+    }
+
+    static func dismantleUIView(_ uiView: BernIOSContextMenuAnchor, coordinator: ()) {
+        uiView.teardown()
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: BernIOSContextMenuAnchor, context: Context) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions(by: .zero)
+    }
+}
+
+private final class BernIOSContextMenuAnchor: UIView {
+    private weak var registeredWindow: UIWindow?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        backgroundColor = .clear
+        isOpaque = false
+        isAccessibilityElement = false
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        nil
+    }
+
+    override func willMove(toWindow newWindow: UIWindow?) {
+        if let previous = registeredWindow, newWindow !== previous {
+            registeredWindow = nil
+            BernIOSTooltipRegistry.shared.unregisterContextMenu(self, from: previous)
+        }
+        super.willMove(toWindow: newWindow)
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        syncRegistration()
+    }
+
+    func teardown() {
+        if let previous = registeredWindow {
+            registeredWindow = nil
+            BernIOSTooltipRegistry.shared.unregisterContextMenu(self, from: previous)
+        }
+    }
+
+    func syncRegistration() {
+        if let window {
+            if registeredWindow !== window {
+                if let previous = registeredWindow {
+                    BernIOSTooltipRegistry.shared.unregisterContextMenu(self, from: previous)
+                }
+                registeredWindow = window
+                BernIOSTooltipRegistry.shared.registerContextMenu(self, in: window)
+            }
+        } else if let previous = registeredWindow {
+            registeredWindow = nil
+            BernIOSTooltipRegistry.shared.unregisterContextMenu(self, from: previous)
         }
     }
 }
@@ -14570,6 +14676,9 @@ private final class BernIOSRepeatWindowHost {
         if BernIOSTooltipWindowHost.hasActiveScrollDrag(along: hitView) {
             return nil
         }
+        if BernIOSTooltipRegistry.shared.isContextMenuSuppressed(at: point, hitView: hitView, in: window) {
+            return nil
+        }
         var candidates: [(anchor: BernIOSRepeatAnchor, rect: CGRect)] = []
         for entry in anchors {
             guard let anchor = entry.value,
@@ -14773,13 +14882,23 @@ private final class BernIOSTooltipWindowHost: NSObject, UIGestureRecognizerDeleg
     private func cancelUnderlyingPress(from hitView: UIView, in window: UIWindow) {
         var current: UIView? = hitView
         while let view = current, view !== window {
-            // Never disturb gesture recognizers belonging to a view with a
-            // `UIContextMenuInteraction`.
-            if !view.interactions.contains(where: { $0 is UIContextMenuInteraction }),
-               let recognizers = view.gestureRecognizers {
+            let hasContextMenu = view.interactions.contains(where: { $0 is UIContextMenuInteraction })
+            let hostingRoot = Self.isHostingRootView(view)
+            if let control = view as? UIControl, !hasContextMenu {
+                control.cancelTracking(with: nil)
+            }
+            // Never disturb gesture recognizers belonging to a non-root view
+            // with a `UIContextMenuInteraction`. On a hosting controller's root
+            // view, only cancel delegate-less touch recognizers (SwiftUI's
+            // button/gesture driver) so the scene-wide context-menu bridge stays
+            // intact.
+            if (!hasContextMenu || hostingRoot), let recognizers = view.gestureRecognizers {
                 for recognizer in recognizers where recognizer.isEnabled {
                     guard recognizer !== longPressRecognizer,
                           recognizer !== dismissRecognizer else { continue }
+                    if hostingRoot && hasContextMenu && recognizer.delegate != nil {
+                        continue
+                    }
                     let state = recognizer.state
                     if state == .began || state == .changed
                         || (state == .possible && recognizer.numberOfTouches > 0) {
@@ -14953,6 +15072,9 @@ private final class BernIOSTooltipWindowHost: NSObject, UIGestureRecognizerDeleg
         if Self.hasActiveScrollDrag(along: hitView) {
             return nil
         }
+        if BernIOSTooltipRegistry.shared.isContextMenuSuppressed(at: point, hitView: hitView, in: window) {
+            return nil
+        }
         if BernIOSTooltipRegistry.shared.isRepeatSuppressed(at: point, hitView: hitView, in: window) {
             return nil
         }
@@ -14981,26 +15103,37 @@ private final class BernIOSTooltipWindowHost: NSObject, UIGestureRecognizerDeleg
         return ResolvedTarget(anchor: best.anchor, hitView: hitView)
     }
 
-    /// Yields to any active context menu presentation or any long-press
-    /// `UIContextMenuInteraction` (such as SwiftUI `.contextMenu`) along the view
-    /// chain, while allowing idle primary-action menu controls (`UIControl` with
-    /// `showsMenuAsPrimaryAction == true`).
+    /// Identifies a `UIViewController`'s root content view (such as a SwiftUI
+    /// hosting view), where SwiftUI installs a single scene-wide
+    /// `UIContextMenuInteraction` shared by every view in the hierarchy.
+    private static func isHostingRootView(_ view: UIView) -> Bool {
+        guard !(view is UIControl),
+              let controller = view.next as? UIViewController else {
+            return false
+        }
+        return controller.viewIfLoaded === view
+    }
+
+    /// Yields to any non-hosting-root long-press `UIContextMenuInteraction`
+    /// along the view chain (such as a native UIKit view with its own context
+    /// menu), while skipping the hosting controller's scene-wide bridge (handled
+    /// per-element via `BernIOSContextMenuAnchor`) and idle primary-action menu
+    /// controls (`UIControl` with `showsMenuAsPrimaryAction == true`).
     fileprivate static func hasBlockingContextMenuInteraction(
         walkingUpFrom startView: UIView,
         stopAt window: UIWindow
     ) -> Bool {
         var current: UIView? = startView
         while let view = current {
-            for interaction in view.interactions {
-                guard let contextMenu = interaction as? UIContextMenuInteraction else {
-                    continue
-                }
-                if contextMenu.menuAppearance != .unknown {
-                    return true
-                }
-                let isPrimaryActionMenu = (view as? UIControl)?.showsMenuAsPrimaryAction ?? false
-                if !isPrimaryActionMenu {
-                    return true
+            if !isHostingRootView(view) {
+                for interaction in view.interactions {
+                    guard (interaction as? UIContextMenuInteraction) != nil else {
+                        continue
+                    }
+                    let isPrimaryActionMenu = (view as? UIControl)?.showsMenuAsPrimaryAction ?? false
+                    if !isPrimaryActionMenu {
+                        return true
+                    }
                 }
             }
             if view === window { break }
@@ -15281,6 +15414,16 @@ private struct BernIOSTooltipModifier: ViewModifier {
             }
             .help(BernTooltipSettings.shared.enabled ? shown : "")
             .accessibilityHint(Text(verbatim: shown))
+    }
+}
+
+extension View {
+    @MainActor
+    func bernIOSContextMenuRegion() -> some View {
+        self.background {
+            BernIOSContextMenuAnchorView()
+                .allowsHitTesting(false)
+        }
     }
 }
 #endif
