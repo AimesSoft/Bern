@@ -111,9 +111,20 @@ thread_local! {
     }) };
 }
 
+fn parse_profile_env_flag(value: &str) -> bool {
+    !matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "" | "0" | "false" | "off" | "no"
+    )
+}
+
 fn gpui_stage_profile_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var_os("MISA_GPUI_PROFILE").is_some())
+    *ENABLED.get_or_init(|| {
+        std::env::var("BERN_GPUI_PROFILE")
+            .ok()
+            .is_some_and(|value| parse_profile_env_flag(&value))
+    })
 }
 
 fn gpui_stage_profile_update(update: impl FnOnce(&mut GpuiStageProfile)) {
@@ -130,7 +141,7 @@ fn gpui_stage_profile_maybe_print() {
     }
     GPUI_STAGE_PROFILE.with(|cell| {
         let p = cell.get();
-        if p.draws == 0 || p.draws % 120 != 0 {
+        if p.draws < 120 {
             return;
         }
         let draws = p.draws as f64;
@@ -138,7 +149,7 @@ fn gpui_stage_profile_maybe_print() {
         let moves = p.moves.max(1) as f64;
         let presents = p.presents.max(1) as f64;
         eprintln!(
-            "[MISA_GPUI_PROFILE] draws={} draw_ms={:.3} roots_ms={:.3} layout_ms={:.3} prepaint_ms={:.3} paint_ms={:.3} tail_ms={:.3} | inputs={} input_ms={:.3} moves={} move_ms={:.3} hit_ms={:.3} listeners_ms={:.3} cursor_ms={:.3} | presents={} present_ms={:.3}",
+            "[BERN_GPUI_PROFILE] draws={} draw_ms={:.3} roots_ms={:.3} layout_ms={:.3} prepaint_ms={:.3} paint_ms={:.3} tail_ms={:.3} | inputs={} input_ms={:.3} moves={} move_ms={:.3} hit_ms={:.3} listeners_ms={:.3} cursor_ms={:.3} | presents={} present_ms={:.3}",
             p.draws,
             p.draw_ns as f64 / draws / 1e6,
             p.roots_ns as f64 / draws / 1e6,
@@ -156,6 +167,7 @@ fn gpui_stage_profile_maybe_print() {
             p.presents,
             p.present_ns as f64 / presents / 1e6,
         );
+        cell.set(GpuiStageProfile::default());
     });
 }
 
@@ -3600,6 +3612,10 @@ impl Window {
     }
 
     /// Smoothed presented-frame rate reported by the platform compositor, when available.
+    ///
+    /// Currently supported on Linux Wayland when the compositor exposes the
+    /// `wp_presentation` protocol; returns `None` on other platforms (macOS,
+    /// Windows, X11, WASM) or when no recent presentation feedback has arrived.
     pub fn presented_fps(&self) -> Option<f64> {
         self.platform_window.presented_fps()
     }
@@ -4299,7 +4315,7 @@ impl Window {
         // Set up the per-App arena for element allocation during this draw.
         // This ensures that multiple test Apps have isolated arenas.
         let arena_scope = ElementArenaScope::enter(&cx.element_arena);
-        let misa_draw_t0 = gpui_stage_profile_enabled().then(std::time::Instant::now);
+        let profile_draw_t0 = gpui_stage_profile_enabled().then(Instant::now);
 
         if self.platform_window.prepare_frame() {
             self.refresh();
@@ -4343,9 +4359,9 @@ impl Window {
                 });
                 self.last_atlas_scale_factor = scale_factor;
             }
-            let misa_roots_t0 = gpui_stage_profile_enabled().then(std::time::Instant::now);
+            let profile_roots_t0 = gpui_stage_profile_enabled().then(Instant::now);
             self.draw_roots(cx);
-            if let Some(t0) = misa_roots_t0 {
+            if let Some(t0) = profile_roots_t0 {
                 let ns = t0.elapsed().as_nanos() as u64;
                 gpui_stage_profile_update(|p| p.roots_ns += ns);
             }
@@ -4468,7 +4484,7 @@ impl Window {
             self.debug_frame_overlay.record_frame(draw_duration);
         }
 
-        if let Some(t0) = misa_draw_t0 {
+        if let Some(t0) = profile_draw_t0 {
             let ns = t0.elapsed().as_nanos() as u64;
             gpui_stage_profile_update(|p| {
                 p.draws += 1;
@@ -4508,9 +4524,9 @@ impl Window {
         let _foreground_turn = profiler::journal::foreground_turn();
         #[cfg(feature = "profiler")]
         let present_start = Instant::now();
-        let misa_present_t0 = gpui_stage_profile_enabled().then(std::time::Instant::now);
+        let profile_present_t0 = gpui_stage_profile_enabled().then(Instant::now);
         self.platform_window.draw(&self.rendered_frame.scene);
-        if let Some(t0) = misa_present_t0 {
+        if let Some(t0) = profile_present_t0 {
             let ns = t0.elapsed().as_nanos() as u64;
             gpui_stage_profile_update(|p| {
                 p.presents += 1;
@@ -4611,7 +4627,7 @@ impl Window {
         let scale_factor = self.scale_factor();
         #[cfg(feature = "profiler")]
         let request_layout_start = Instant::now();
-        let misa_layout_t0 = gpui_stage_profile_enabled().then(std::time::Instant::now);
+        let profile_layout_t0 = gpui_stage_profile_enabled().then(Instant::now);
         let mut root_element = self.root.as_ref().unwrap().clone().into_any_element();
         let root_layout_id = root_element.request_layout(self, cx);
         #[cfg(feature = "profiler")]
@@ -4620,8 +4636,8 @@ impl Window {
             .as_mut()
             .unwrap()
             .stretch_auto_size_to_fill(root_layout_id, root_size, scale_factor);
-        let misa_layout_ns = misa_layout_t0.map(|t0| t0.elapsed().as_nanos() as u64);
-        let misa_prepaint_t0 = misa_layout_t0.map(|_| std::time::Instant::now());
+        let profile_layout_ns = profile_layout_t0.map(|t0| t0.elapsed().as_nanos() as u64);
+        let profile_prepaint_t0 = profile_layout_t0.map(|_| Instant::now());
         root_element.prepaint_as_root(Point::default(), root_size.into(), self, cx);
 
         #[cfg(any(feature = "inspector", debug_assertions))]
@@ -4654,8 +4670,8 @@ impl Window {
 
         self.mouse_hit_test = self.next_frame.hit_test(self.mouse_position);
 
-        let misa_prepaint_ns = misa_prepaint_t0.map(|t0| t0.elapsed().as_nanos() as u64);
-        let misa_paint_t0 = misa_prepaint_t0.map(|_| std::time::Instant::now());
+        let profile_prepaint_ns = profile_prepaint_t0.map(|t0| t0.elapsed().as_nanos() as u64);
+        let profile_paint_t0 = profile_prepaint_t0.map(|_| Instant::now());
         // Now actually paint the elements.
         #[cfg(feature = "profiler")]
         let paint_start = Instant::now();
@@ -4679,7 +4695,7 @@ impl Window {
         self.paint_inspector_hitbox(cx);
 
         if let (Some(layout_ns), Some(prepaint_ns), Some(paint_t0)) =
-            (misa_layout_ns, misa_prepaint_ns, misa_paint_t0)
+            (profile_layout_ns, profile_prepaint_ns, profile_paint_t0)
         {
             let paint_ns = paint_t0.elapsed().as_nanos() as u64;
             gpui_stage_profile_update(|p| {
@@ -6938,7 +6954,7 @@ impl Window {
     pub fn dispatch_event(&mut self, event: PlatformInput, cx: &mut App) -> DispatchEventResult {
         #[cfg(feature = "profiler")]
         self.window_profiler.begin_input(event.kind_name());
-        let misa_input_t0 = gpui_stage_profile_enabled().then(std::time::Instant::now);
+        let profile_input_t0 = gpui_stage_profile_enabled().then(Instant::now);
         let update_count_before = self.invalidator.update_count();
         let from_stylus = matches!(&event, PlatformInput::Stylus(_));
         if let PlatformInput::Stylus(stylus) = &event {
@@ -7190,7 +7206,7 @@ impl Window {
         #[cfg(feature = "profiler")]
         self.window_profiler.end_input(caused_invalidation);
 
-        if let Some(t0) = misa_input_t0 {
+        if let Some(t0) = profile_input_t0 {
             let ns = t0.elapsed().as_nanos() as u64;
             gpui_stage_profile_update(|p| {
                 p.inputs += 1;
@@ -7401,18 +7417,18 @@ impl Window {
     }
 
     fn dispatch_mouse_event(&mut self, event: &dyn Any, cx: &mut App) {
-        let misa_enabled = gpui_stage_profile_enabled();
-        let misa_mouse_t0 = misa_enabled.then(std::time::Instant::now);
-        let mut misa_phase_t0 = misa_mouse_t0;
-        let mut misa_hit_ns = 0u64;
-        let mut misa_listeners_ns = 0u64;
+        let profile_move = gpui_stage_profile_enabled() && event.is::<MouseMoveEvent>();
+        let profile_mouse_t0 = profile_move.then(Instant::now);
+        let mut profile_phase_t0 = profile_mouse_t0;
+        let mut profile_hit_ns = 0u64;
+        let mut profile_listeners_ns = 0u64;
         if !event.is::<MouseExitEvent>() {
             self.mouse_hit_test = self.rendered_frame.hit_test(self.mouse_position());
         }
-        if let Some(t0) = misa_phase_t0 {
-            let now = std::time::Instant::now();
-            misa_hit_ns = now.duration_since(t0).as_nanos() as u64;
-            misa_phase_t0 = Some(now);
+        if let Some(t0) = profile_phase_t0 {
+            let now = Instant::now();
+            profile_hit_ns = now.duration_since(t0).as_nanos() as u64;
+            profile_phase_t0 = Some(now);
         }
 
         #[cfg(any(feature = "inspector", debug_assertions))]
@@ -7447,10 +7463,10 @@ impl Window {
         }
 
         self.rendered_frame.mouse_listeners = mouse_listeners;
-        if let Some(t0) = misa_phase_t0 {
-            let now = std::time::Instant::now();
-            misa_listeners_ns = now.duration_since(t0).as_nanos() as u64;
-            misa_phase_t0 = Some(now);
+        if let Some(t0) = profile_phase_t0 {
+            let now = Instant::now();
+            profile_listeners_ns = now.duration_since(t0).as_nanos() as u64;
+            profile_phase_t0 = Some(now);
         }
 
         if cx.has_active_drag() {
@@ -7473,23 +7489,23 @@ impl Window {
 
         // Runs after the listeners so that a drag they start takes effect in this event. Resolving
         // the cursor any earlier would briefly select whatever is under the pointer instead.
-        if misa_enabled {
-            misa_phase_t0 = Some(std::time::Instant::now());
+        if profile_move {
+            profile_phase_t0 = Some(Instant::now());
         }
         if !event.is::<MouseExitEvent>() {
             self.reset_cursor_style(cx);
         }
-        if let Some(t0) = misa_mouse_t0 {
-            let now = std::time::Instant::now();
-            let cursor_ns = misa_phase_t0
+        if let Some(t0) = profile_mouse_t0 {
+            let now = Instant::now();
+            let cursor_ns = profile_phase_t0
                 .map(|phase| now.duration_since(phase).as_nanos() as u64)
                 .unwrap_or(0);
             let total_ns = now.duration_since(t0).as_nanos() as u64;
             gpui_stage_profile_update(|p| {
                 p.moves += 1;
                 p.move_ns += total_ns;
-                p.hit_ns += misa_hit_ns;
-                p.listeners_ns += misa_listeners_ns;
+                p.hit_ns += profile_hit_ns;
+                p.listeners_ns += profile_listeners_ns;
                 p.cursor_ns += cursor_ns;
             });
         }
@@ -7560,8 +7576,6 @@ impl Window {
             self.pending_modifier.saw_other_input = true;
             keystroke = Some(key_down_event.keystroke.clone());
             if key_down_event.keystroke.key_char.is_some()
-                && !key_down_event.is_held
-                && self.focused_text_input.is_some()
                 && matches!(
                     cx.cursor_hide_mode,
                     CursorHideMode::OnTyping | CursorHideMode::OnTypingAndAction
@@ -8005,7 +8019,6 @@ impl Window {
         if !cx.propagate_event
             && cx.cursor_hide_mode == CursorHideMode::OnTypingAndAction
             && self.last_input_was_keyboard()
-            && self.focused_text_input.is_some()
         {
             cx.platform.hide_cursor_until_mouse_moves();
         }
@@ -12927,5 +12940,18 @@ mod inspector_tests {
             }
         })
         .expect("closed inspector has no bookkeeping and no style overrides");
+    }
+
+    #[test]
+    fn stage_profile_env_flag_parses_boolean_values() {
+        assert!(!parse_profile_env_flag(""));
+        assert!(!parse_profile_env_flag("0"));
+        assert!(!parse_profile_env_flag("false"));
+        assert!(!parse_profile_env_flag("FALSE"));
+        assert!(!parse_profile_env_flag("off"));
+        assert!(!parse_profile_env_flag(" no "));
+        assert!(parse_profile_env_flag("1"));
+        assert!(parse_profile_env_flag("true"));
+        assert!(parse_profile_env_flag("yes"));
     }
 }

@@ -16,9 +16,12 @@ use std::cell::RefCell;
 use std::num::NonZeroU64;
 use std::ops::Range;
 use std::rc::Rc;
-use std::sync::Arc;
 #[cfg(not(target_family = "wasm"))]
-use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::collections::VecDeque;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(not(target_family = "wasm"))]
+use std::sync::{Condvar, Mutex, OnceLock};
 
 const MAX_INSTANCE_BUFFER_SIZE: u64 = 256 * 1024 * 1024;
 
@@ -340,26 +343,189 @@ struct PresentJob {
 }
 
 #[cfg(not(target_family = "wasm"))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum AsyncPresentStatus {
+    /// Recoverable swapchain transition (`Suboptimal`, `Outdated`, `Lost`, or
+    /// size mismatch): the UI thread must shut down the presenter, reconfigure
+    /// the surface, and may restart async presentation once synchronous draw
+    /// succeeds.
+    NeedsReconfigure(String),
+    /// Non-recoverable presenter/validation error: permanently disable async
+    /// presentation for this renderer instance.
+    Fatal(String),
+}
+
+#[cfg(not(target_family = "wasm"))]
+enum SlotWaitResult {
+    Slot(usize),
+    Status(AsyncPresentStatus),
+    Exited,
+    TimedOut,
+}
+
+#[cfg(not(target_family = "wasm"))]
+enum AsyncDrawOutcome {
+    Presented,
+    FallbackSync,
+}
+
+#[cfg(not(target_family = "wasm"))]
+struct AsyncPresenterQueueState {
+    free_slots: Vec<usize>,
+    pending_jobs: VecDeque<PresentJob>,
+    status: Option<AsyncPresentStatus>,
+    exited: bool,
+}
+
+#[cfg(not(target_family = "wasm"))]
+struct AsyncPresenterShared {
+    cancelled: AtomicBool,
+    state: Mutex<AsyncPresenterQueueState>,
+    cv: Condvar,
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl AsyncPresenterShared {
+    fn new(slot_count: usize) -> Self {
+        Self {
+            cancelled: AtomicBool::new(false),
+            state: Mutex::new(AsyncPresenterQueueState {
+                free_slots: (0..slot_count).rev().collect(),
+                pending_jobs: VecDeque::with_capacity(slot_count),
+                status: None,
+                exited: false,
+            }),
+            cv: Condvar::new(),
+        }
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+    }
+
+    fn set_status(&self, status: AsyncPresentStatus) {
+        if let Ok(mut state) = self.state.lock() {
+            if state.status.is_none() {
+                state.status = Some(status);
+            }
+            self.cv.notify_all();
+        }
+    }
+
+    fn return_slot(&self, slot: usize) {
+        if let Ok(mut state) = self.state.lock() {
+            if !state.free_slots.contains(&slot) {
+                state.free_slots.push(slot);
+            }
+            self.cv.notify_all();
+        }
+    }
+
+    fn mark_exited(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.exited = true;
+            state.pending_jobs.clear();
+            self.cv.notify_all();
+        }
+    }
+
+    fn take_status(&self) -> (Option<AsyncPresentStatus>, bool) {
+        match self.state.lock() {
+            Ok(mut state) => (state.status.take(), state.exited),
+            Err(_) => (
+                Some(AsyncPresentStatus::Fatal(
+                    "async presenter state lock poisoned".to_string(),
+                )),
+                true,
+            ),
+        }
+    }
+
+    fn wait_for_free_slot(&self, timeout: std::time::Duration) -> SlotWaitResult {
+        let deadline = std::time::Instant::now() + timeout;
+        let Ok(mut state) = self.state.lock() else {
+            return SlotWaitResult::Status(AsyncPresentStatus::Fatal(
+                "async presenter state lock poisoned".to_string(),
+            ));
+        };
+        loop {
+            if let Some(status) = state.status.take() {
+                return SlotWaitResult::Status(status);
+            }
+            if state.exited || self.is_cancelled() {
+                return SlotWaitResult::Exited;
+            }
+            if let Some(slot) = state.free_slots.pop() {
+                return SlotWaitResult::Slot(slot);
+            }
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                return SlotWaitResult::TimedOut;
+            }
+            match self.cv.wait_timeout(state, remaining) {
+                Ok((guard, _)) => state = guard,
+                Err(_) => {
+                    return SlotWaitResult::Status(AsyncPresentStatus::Fatal(
+                        "async presenter condvar poisoned".to_string(),
+                    ));
+                }
+            }
+        }
+    }
+
+    fn push_job(&self, job: PresentJob) -> Result<(), Option<AsyncPresentStatus>> {
+        let Ok(mut state) = self.state.lock() else {
+            return Err(Some(AsyncPresentStatus::Fatal(
+                "async presenter state lock poisoned".to_string(),
+            )));
+        };
+        if let Some(status) = state.status.take() {
+            return Err(Some(status));
+        }
+        if state.exited || self.is_cancelled() {
+            return Err(None);
+        }
+        state.pending_jobs.push_back(job);
+        self.cv.notify_all();
+        Ok(())
+    }
+
+    fn pop_next_job(&self) -> Option<PresentJob> {
+        let Ok(mut state) = self.state.lock() else {
+            return None;
+        };
+        loop {
+            if self.is_cancelled() {
+                return None;
+            }
+            if let Some(job) = state.pending_jobs.pop_front() {
+                return Some(job);
+            }
+            match self.cv.wait(state) {
+                Ok(guard) => state = guard,
+                Err(_) => return None,
+            }
+        }
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
 struct AsyncPresenter {
-    job_tx: Option<SyncSender<PresentJob>>,
-    free_rx: Receiver<usize>,
-    free_tx: SyncSender<usize>,
-    error: Arc<std::sync::Mutex<Option<String>>>,
+    shared: Arc<AsyncPresenterShared>,
     join: Option<std::thread::JoinHandle<()>>,
     slots: Vec<AsyncPresentSlot>,
 }
 
 #[cfg(not(target_family = "wasm"))]
 impl AsyncPresenter {
-    fn take_error(&self) -> Option<String> {
-        self.error.lock().ok().and_then(|mut error| error.take())
-    }
-
-    fn set_error(&self, message: impl Into<String>) {
-        if let Ok(mut error) = self.error.lock() {
-            if error.is_none() {
-                *error = Some(message.into());
-            }
+    fn shutdown(&mut self) {
+        self.shared.cancelled.store(true, Ordering::Release);
+        if let Ok(mut state) = self.shared.state.lock() {
+            state.pending_jobs.clear();
+        }
+        self.shared.cv.notify_all();
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
         }
     }
 }
@@ -367,9 +533,58 @@ impl AsyncPresenter {
 #[cfg(not(target_family = "wasm"))]
 impl Drop for AsyncPresenter {
     fn drop(&mut self) {
-        self.job_tx.take();
-        // Detach instead of blocking the UI thread if the presenter is stuck in present().
-        let _ = self.join.take();
+        self.shutdown();
+    }
+}
+
+static DEFAULT_ASYNC_PRESENT: AtomicBool = AtomicBool::new(false);
+
+/// Set the process-wide default for asynchronous offscreen wgpu presentation
+/// when `BERN_WGPU_ASYNC_PRESENT` is not explicitly set in the environment.
+pub fn set_default_async_present(enabled: bool) {
+    DEFAULT_ASYNC_PRESENT.store(enabled, Ordering::Release);
+}
+
+/// Return the currently configured process-wide default for asynchronous
+/// offscreen wgpu presentation.
+pub fn default_async_present() -> bool {
+    DEFAULT_ASYNC_PRESENT.load(Ordering::Acquire)
+}
+
+#[cfg(not(target_family = "wasm"))]
+static ASYNC_PRESENTER_THREAD_INIT: OnceLock<fn()> = OnceLock::new();
+
+/// Register a one-time initializer run at the start of every spawned
+/// `bern-wgpu-present` thread (for example, to restore the process's original
+/// CPU affinity mask when the UI main thread is pinned to performance cores).
+#[allow(unused_variables)]
+pub fn set_async_presenter_thread_init(init: fn()) {
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let _ = ASYNC_PRESENTER_THREAD_INIT.set(init);
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn run_async_presenter_thread_init() {
+    if let Some(init) = ASYNC_PRESENTER_THREAD_INIT.get() {
+        init();
+    }
+}
+
+#[cfg(any(not(target_family = "wasm"), test))]
+fn parse_env_bool(value: &str) -> bool {
+    !matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "" | "0" | "false" | "off" | "no"
+    )
+}
+
+#[cfg(any(not(target_family = "wasm"), test))]
+fn resolve_async_present_enabled(env_override: Option<&str>, kit_default: bool) -> bool {
+    match env_override {
+        Some(value) => parse_env_bool(value),
+        None => kit_default,
     }
 }
 
@@ -380,30 +595,43 @@ fn async_present_enabled() -> bool {
     }
     #[cfg(not(target_family = "wasm"))]
     {
-        static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *ENABLED.get_or_init(|| {
-            std::env::var("BERN_WGPU_ASYNC_PRESENT").is_ok_and(|value| {
-                !matches!(
-                    value.trim().to_ascii_lowercase().as_str(),
-                    "0" | "false" | "off" | "no" | ""
-                )
-            })
-        })
+        resolve_async_present_enabled(
+            std::env::var("BERN_WGPU_ASYNC_PRESENT").ok().as_deref(),
+            default_async_present(),
+        )
     }
 }
 
-fn wgpu_timing_enabled() -> bool {
-    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var_os("BERN_WGPU_TIMING").is_some())
+fn parse_frame_latency(raw: Option<&str>) -> u32 {
+    raw.and_then(|value| value.trim().parse::<u32>().ok())
+        .map_or(2, |value| value.max(1))
 }
 
+#[cfg(not(target_family = "wasm"))]
+fn wgpu_timing_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        std::env::var("BERN_WGPU_TIMING")
+            .ok()
+            .is_some_and(|value| parse_env_bool(&value))
+    })
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn wgpu_info_enabled() -> bool {
+    std::env::var("BERN_WGPU_INFO")
+        .ok()
+        .is_some_and(|value| parse_env_bool(&value))
+}
+
+#[cfg(not(target_family = "wasm"))]
 fn record_wgpu_timing(
     acquire: std::time::Duration,
     render: std::time::Duration,
     present: std::time::Duration,
     total: std::time::Duration,
 ) {
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::AtomicU64;
     static COUNT: AtomicU64 = AtomicU64::new(0);
     static ACQUIRE_NS: AtomicU64 = AtomicU64::new(0);
     static RENDER_NS: AtomicU64 = AtomicU64::new(0);
@@ -456,7 +684,10 @@ pub struct WgpuRenderer {
     last_surface_error: Option<String>,
     needs_redraw: bool,
     #[cfg(not(target_family = "wasm"))]
+    backend: wgpu::Backend,
+    #[cfg(not(target_family = "wasm"))]
     async_presenter: Option<AsyncPresenter>,
+    #[cfg(not(target_family = "wasm"))]
     async_presenter_failed: bool,
 }
 
@@ -656,13 +887,18 @@ impl WgpuRenderer {
             );
         }
 
-        let surface_supports_copy_src = surface_caps.usages.contains(wgpu::TextureUsages::COPY_SRC);
+        let surface_supports_copy_src = surface_caps
+            .usages
+            .contains(wgpu::TextureUsages::COPY_SRC);
         let mut surface_usage = if surface_supports_copy_src {
             wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC
         } else {
             wgpu::TextureUsages::RENDER_ATTACHMENT
         };
-        if async_present_enabled() && surface_caps.usages.contains(wgpu::TextureUsages::COPY_DST) {
+        if async_present_enabled()
+            && adapter.get_info().backend != wgpu::Backend::Gl
+            && surface_caps.usages.contains(wgpu::TextureUsages::COPY_DST)
+        {
             surface_usage |= wgpu::TextureUsages::COPY_DST;
         }
 
@@ -696,11 +932,10 @@ impl WgpuRenderer {
                     .filter(|mode| surface_caps.present_modes.contains(mode))
             })
             .unwrap_or(wgpu::PresentMode::Fifo);
-        let desired_maximum_frame_latency = std::env::var("BERN_WGPU_FRAME_LATENCY")
-            .ok()
-            .and_then(|raw| raw.parse::<u32>().ok())
-            .unwrap_or(2);
-        if std::env::var_os("BERN_WGPU_INFO").is_some() {
+        let desired_maximum_frame_latency =
+            parse_frame_latency(std::env::var("BERN_WGPU_FRAME_LATENCY").ok().as_deref());
+        #[cfg(not(target_family = "wasm"))]
+        if wgpu_info_enabled() {
             eprintln!(
                 "[BERN_WGPU_INFO] caps={:?} requested={:?} chosen={:?} frame_latency={}",
                 surface_caps.present_modes,
@@ -724,6 +959,7 @@ impl WgpuRenderer {
         Ok((surface_config, transparent_alpha_mode, opaque_alpha_mode))
     }
 
+    #[cfg_attr(target_family = "wasm", allow(clippy::arc_with_non_send_sync))]
     fn new_internal(
         gpu_context: Option<GpuContext>,
         context: &WgpuContext,
@@ -743,11 +979,15 @@ impl WgpuRenderer {
 
         let surface_format = surface_config.format;
         let alpha_mode = surface_config.alpha_mode;
-        let surface_supports_copy_src =
-            surface_config.usage.contains(wgpu::TextureUsages::COPY_SRC);
+        let surface_supports_copy_src = surface_config
+            .usage
+            .contains(wgpu::TextureUsages::COPY_SRC);
         let max_texture_size = context.device.limits().max_texture_dimension_2d;
+        #[cfg(not(target_family = "wasm"))]
+        let backend = context.adapter.get_info().backend;
         let core = WgpuRendererCore::new(context, atlas.clone(), surface_format, alpha_mode);
 
+        #[cfg_attr(target_family = "wasm", allow(unused_mut))]
         let mut renderer = Self {
             context: gpu_context,
             compositor_gpu,
@@ -767,6 +1007,8 @@ impl WgpuRenderer {
             observed_error_generation: 0,
             last_surface_error: None,
             needs_redraw: false,
+            #[cfg(not(target_family = "wasm"))]
+            backend,
             #[cfg(not(target_family = "wasm"))]
             async_presenter: None,
             #[cfg(not(target_family = "wasm"))]
@@ -954,9 +1196,9 @@ impl WgpuRendererCore {
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: true,
-                        min_binding_size: NonZeroU64::new(std::mem::size_of::<
-                            BackdropBlurCompositeParams,
-                        >() as u64),
+                        min_binding_size: NonZeroU64::new(
+                            std::mem::size_of::<BackdropBlurCompositeParams>() as u64,
+                        ),
                     },
                     count: None,
                 }],
@@ -1495,12 +1737,45 @@ impl WgpuRenderer {
 
     #[cfg(not(target_family = "wasm"))]
     fn shutdown_async_presenter(&mut self) {
-        self.async_presenter.take();
+        if let Some(mut presenter) = self.async_presenter.take() {
+            presenter.shutdown();
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn handle_async_present_status(&mut self, status: AsyncPresentStatus) {
+        match status {
+            AsyncPresentStatus::NeedsReconfigure(reason) => {
+                log::warn!(
+                    "Async GPU present requested surface reconfigure ({reason}); \
+                     reconfiguring and falling back synchronously for this frame"
+                );
+                self.shutdown_async_presenter();
+                if let RendererState::Ready { surface, core } = &self.state {
+                    surface.configure(&core.resources.device, &self.surface_config);
+                }
+            }
+            AsyncPresentStatus::Fatal(reason) => {
+                log::error!(
+                    "Async GPU present failed ({reason}); falling back to synchronous presentation"
+                );
+                self.async_presenter_failed = true;
+                self.shutdown_async_presenter();
+                if let RendererState::Ready { surface, core } = &self.state {
+                    surface.configure(&core.resources.device, &self.surface_config);
+                }
+            }
+        }
     }
 
     #[cfg(not(target_family = "wasm"))]
     fn maybe_start_async_presenter(&mut self) {
-        if self.async_presenter_failed || self.async_presenter.is_some() || !async_present_enabled()
+        // OpenGL/EGL contexts are thread-affine and cannot safely present from a
+        // separate thread.
+        if self.async_presenter_failed
+            || self.async_presenter.is_some()
+            || !async_present_enabled()
+            || self.backend == wgpu::Backend::Gl
         {
             return;
         }
@@ -1548,64 +1823,75 @@ impl WgpuRenderer {
             });
         }
 
-        let (job_tx, job_rx) = sync_channel::<PresentJob>(slot_count);
-        let (free_tx, free_rx) = sync_channel::<usize>(slot_count * 2);
-        for slot in 0..slot_count {
-            let _ = free_tx.try_send(slot);
-        }
-        let free_tx_presenter = free_tx.clone();
+        let shared = Arc::new(AsyncPresenterShared::new(slot_count));
+        let shared_thread = Arc::clone(&shared);
         let surface_thread = Arc::clone(surface);
         let device = Arc::clone(&core.resources.device);
         let queue = Arc::clone(&core.resources.queue);
-        let error = Arc::new(std::sync::Mutex::new(None::<String>));
-        let error_thread = Arc::clone(&error);
         let join = std::thread::Builder::new()
             .name("bern-wgpu-present".to_string())
             .spawn(move || {
-                let set_error = |message: String| {
-                    if let Ok(mut error) = error_thread.lock() {
-                        if error.is_none() {
-                            *error = Some(message);
-                        }
+                run_async_presenter_thread_init();
+                while let Some(job) = shared_thread.pop_next_job() {
+                    if shared_thread.is_cancelled() {
+                        shared_thread.return_slot(job.slot);
+                        break;
                     }
-                };
-                while let Ok(job) = job_rx.recv() {
                     let frame = match surface_thread.get_current_texture() {
-                        wgpu::CurrentSurfaceTexture::Success(frame)
-                        | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
+                        wgpu::CurrentSurfaceTexture::Success(frame) => frame,
+                        wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
+                            drop(frame);
+                            shared_thread.set_status(AsyncPresentStatus::NeedsReconfigure(
+                                "surface suboptimal".to_string(),
+                            ));
+                            shared_thread.return_slot(job.slot);
+                            break;
+                        }
                         wgpu::CurrentSurfaceTexture::Lost => {
-                            set_error("surface lost".to_string());
-                            let _ = free_tx_presenter.try_send(job.slot);
+                            shared_thread.set_status(AsyncPresentStatus::NeedsReconfigure(
+                                "surface lost".to_string(),
+                            ));
+                            shared_thread.return_slot(job.slot);
                             break;
                         }
                         wgpu::CurrentSurfaceTexture::Outdated => {
-                            set_error("surface outdated".to_string());
-                            let _ = free_tx_presenter.try_send(job.slot);
+                            shared_thread.set_status(AsyncPresentStatus::NeedsReconfigure(
+                                "surface outdated".to_string(),
+                            ));
+                            shared_thread.return_slot(job.slot);
                             break;
                         }
                         wgpu::CurrentSurfaceTexture::Timeout
                         | wgpu::CurrentSurfaceTexture::Occluded => {
-                            let _ = free_tx_presenter.try_send(job.slot);
+                            shared_thread.return_slot(job.slot);
                             continue;
                         }
                         wgpu::CurrentSurfaceTexture::Validation => {
-                            set_error("surface texture validation error".to_string());
-                            let _ = free_tx_presenter.try_send(job.slot);
+                            shared_thread.set_status(AsyncPresentStatus::Fatal(
+                                "surface texture validation error".to_string(),
+                            ));
+                            shared_thread.return_slot(job.slot);
                             break;
                         }
                     };
+                    if shared_thread.is_cancelled() {
+                        drop(frame);
+                        shared_thread.return_slot(job.slot);
+                        break;
+                    }
                     if frame.texture.width() != job.texture.width()
                         || frame.texture.height() != job.texture.height()
                     {
-                        set_error(format!(
+                        let message = format!(
                             "surface size mismatch: frame {}x{} != offscreen {}x{}",
                             frame.texture.width(),
                             frame.texture.height(),
                             job.texture.width(),
                             job.texture.height()
-                        ));
-                        let _ = free_tx_presenter.try_send(job.slot);
+                        );
                         drop(frame);
+                        shared_thread.set_status(AsyncPresentStatus::NeedsReconfigure(message));
+                        shared_thread.return_slot(job.slot);
                         break;
                     }
                     let mut encoder =
@@ -1635,17 +1921,15 @@ impl WgpuRenderer {
                     // The offscreen slot can be reused as soon as the ordered copy
                     // submission has been queued; `present` below may block for
                     // the compositor without stalling the render thread.
-                    let _ = free_tx_presenter.try_send(job.slot);
+                    shared_thread.return_slot(job.slot);
                     queue.present(frame);
                 }
+                shared_thread.mark_exited();
             });
         match join {
             Ok(join) => {
                 self.async_presenter = Some(AsyncPresenter {
-                    job_tx: Some(job_tx),
-                    free_rx,
-                    free_tx,
-                    error,
+                    shared,
                     join: Some(join),
                     slots,
                 });
@@ -1657,55 +1941,67 @@ impl WgpuRenderer {
     }
 
     #[cfg(not(target_family = "wasm"))]
-    fn draw_async(&mut self, scene: &Scene) -> bool {
-        if let Some(error) = self
-            .async_presenter
-            .as_ref()
-            .and_then(AsyncPresenter::take_error)
-        {
-            log::error!(
-                "Async GPU present failed: {error}; falling back to synchronous presentation"
-            );
-            self.async_presenter_failed = true;
+    fn draw_async(&mut self, scene: &Scene) -> AsyncDrawOutcome {
+        let Some(presenter) = self.async_presenter.as_ref() else {
+            return AsyncDrawOutcome::FallbackSync;
+        };
+        let (status, exited) = presenter.shared.take_status();
+        if let Some(status) = status {
+            self.handle_async_present_status(status);
+            return AsyncDrawOutcome::FallbackSync;
+        }
+        if exited {
             self.shutdown_async_presenter();
-            if let RendererState::Ready { surface, core } = &self.state {
-                surface.configure(&core.resources.device, &self.surface_config);
+            return AsyncDrawOutcome::FallbackSync;
+        }
+
+        let wait_result = presenter
+            .shared
+            .wait_for_free_slot(std::time::Duration::from_millis(100));
+        let slot_index = match wait_result {
+            SlotWaitResult::Slot(slot_index) => slot_index,
+            SlotWaitResult::Status(status) => {
+                self.handle_async_present_status(status);
+                return AsyncDrawOutcome::FallbackSync;
             }
-            return false;
-        }
-        let Self {
-            state,
-            async_presenter,
-            ..
-        } = self;
-        let RendererState::Ready { core, .. } = state else {
-            return false;
-        };
-        let Some(presenter) = async_presenter.as_mut() else {
-            return false;
-        };
-        if presenter.slots.is_empty() {
-            return false;
-        }
-        let slot_index = match presenter
-            .free_rx
-            .recv_timeout(std::time::Duration::from_millis(100))
-        {
-            Ok(slot_index) => slot_index,
-            Err(error) => {
-                presenter.set_error(format!("presenter slot channel unavailable: {error}"));
-                return false;
+            SlotWaitResult::Exited => {
+                self.shutdown_async_presenter();
+                return AsyncDrawOutcome::FallbackSync;
+            }
+            SlotWaitResult::TimedOut => {
+                // Transient backpressure (for example while minimized or occluded):
+                // shut down cleanly and render this frame synchronously without
+                // permanently disabling async presentation.
+                log::debug!(
+                    "Async GPU present slot wait timed out; falling back synchronously for this frame"
+                );
+                self.shutdown_async_presenter();
+                return AsyncDrawOutcome::FallbackSync;
             }
         };
-        if slot_index >= presenter.slots.len() {
-            let _ = presenter.free_tx.try_send(slot_index);
-            presenter.set_error(format!(
-                "async presenter returned invalid slot {slot_index}"
-            ));
-            return false;
-        }
+
         let (texture, render_result) = {
-            let slot = &presenter.slots[slot_index];
+            let Self {
+                state,
+                async_presenter,
+                ..
+            } = self;
+            let RendererState::Ready { core, .. } = state else {
+                if let Some(presenter) = async_presenter.as_ref() {
+                    presenter.shared.return_slot(slot_index);
+                }
+                return AsyncDrawOutcome::FallbackSync;
+            };
+            let Some(presenter) = async_presenter.as_ref() else {
+                return AsyncDrawOutcome::FallbackSync;
+            };
+            let Some(slot) = presenter.slots.get(slot_index) else {
+                presenter.shared.return_slot(slot_index);
+                self.handle_async_present_status(AsyncPresentStatus::Fatal(format!(
+                    "async presenter returned invalid slot {slot_index}"
+                )));
+                return AsyncDrawOutcome::FallbackSync;
+            };
             let result = core.render_frame(
                 scene,
                 Some(&slot.texture),
@@ -1716,28 +2012,47 @@ impl WgpuRenderer {
             );
             (Arc::clone(&slot.texture), result)
         };
+
         if let Err(error) = render_result {
-            log::error!("Async GPU render failed: {error:#}");
-            let _ = presenter.free_tx.try_send(slot_index);
-            presenter.set_error(format!("async render failed: {error:#}"));
-            return false;
+            if let Some(presenter) = self.async_presenter.as_ref() {
+                presenter.shared.return_slot(slot_index);
+            }
+            self.handle_async_present_status(AsyncPresentStatus::Fatal(format!(
+                "async render failed: {error:#}"
+            )));
+            return AsyncDrawOutcome::FallbackSync;
         }
-        let Some(job_tx) = &presenter.job_tx else {
-            let _ = presenter.free_tx.try_send(slot_index);
-            return false;
-        };
-        if let Err(error) = job_tx.try_send(PresentJob {
-            slot: slot_index,
-            texture,
-        }) {
-            let _ = presenter.free_tx.try_send(slot_index);
-            presenter.set_error(format!("presenter job channel unavailable: {error}"));
-            return false;
+
+        let push_result = self.async_presenter.as_ref().map(|presenter| {
+            presenter.shared.push_job(PresentJob {
+                slot: slot_index,
+                texture,
+            })
+        });
+        match push_result {
+            Some(Ok(())) => {
+                if let RendererState::Ready { core, .. } = &mut self.state
+                    && core.atlas.take_dropped_textures()
+                {
+                    core.atlas.schedule_reclaim_poll();
+                }
+                AsyncDrawOutcome::Presented
+            }
+            Some(Err(Some(status))) => {
+                if let Some(presenter) = self.async_presenter.as_ref() {
+                    presenter.shared.return_slot(slot_index);
+                }
+                self.handle_async_present_status(status);
+                AsyncDrawOutcome::FallbackSync
+            }
+            Some(Err(None)) | None => {
+                if let Some(presenter) = self.async_presenter.as_ref() {
+                    presenter.shared.return_slot(slot_index);
+                }
+                self.shutdown_async_presenter();
+                AsyncDrawOutcome::FallbackSync
+            }
         }
-        if core.atlas.take_dropped_textures() {
-            core.atlas.schedule_reclaim_poll();
-        }
-        true
     }
 
     pub fn draw(&mut self, scene: &Scene) -> bool {
@@ -1749,6 +2064,13 @@ impl WgpuRenderer {
                 );
                 self.unconfigure_surface();
             }
+            return false;
+        }
+
+        // Bail out early if the surface has been unconfigured or released (e.g.
+        // during Android background/rotation transitions) before mutating error
+        // counters or invoking async presentation.
+        if !matches!(self.state, RendererState::Ready { .. }) {
             return false;
         }
 
@@ -1777,18 +2099,23 @@ impl WgpuRenderer {
 
         #[cfg(not(target_family = "wasm"))]
         if self.async_presenter.is_some() {
-            return self.draw_async(scene);
+            match self.draw_async(scene) {
+                AsyncDrawOutcome::Presented => return true,
+                AsyncDrawOutcome::FallbackSync => {}
+            }
         }
 
         // Bail out early if the surface has been unconfigured (e.g. during
-        // Android background/rotation transitions). Attempting to acquire
+        // Android background/rotation transitions).  Attempting to acquire
         // a texture from an unconfigured surface can block indefinitely on
         // some drivers (Adreno).
         let RendererState::Ready { surface, core } = &mut self.state else {
             return false;
         };
 
+        #[cfg(not(target_family = "wasm"))]
         let timing = wgpu_timing_enabled();
+        #[cfg(not(target_family = "wasm"))]
         let timing_start = timing.then(std::time::Instant::now);
         let frame = match surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame) => frame,
@@ -1820,6 +2147,7 @@ impl WgpuRenderer {
         let frame_view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
+        #[cfg(not(target_family = "wasm"))]
         let timing_acquired = timing.then(std::time::Instant::now);
         let copy_src_texture = self.surface_supports_copy_src.then_some(&frame.texture);
         if let Err(error) = core.render_frame(
@@ -1833,26 +2161,35 @@ impl WgpuRenderer {
             log::error!("{error:#}");
             return false;
         }
+        #[cfg(not(target_family = "wasm"))]
         let timing_rendered = timing.then(std::time::Instant::now);
 
         core.resources.queue.present(frame);
-        let timing_presented = timing.then(std::time::Instant::now);
-        if let (Some(start), Some(acquired), Some(rendered), Some(presented)) = (
-            timing_start,
-            timing_acquired,
-            timing_rendered,
-            timing_presented,
-        ) {
-            record_wgpu_timing(
-                acquired - start,
-                rendered - acquired,
-                presented - rendered,
-                presented - start,
-            );
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let timing_presented = timing.then(std::time::Instant::now);
+            if let (Some(start), Some(acquired), Some(rendered), Some(presented)) = (
+                timing_start,
+                timing_acquired,
+                timing_rendered,
+                timing_presented,
+            ) {
+                record_wgpu_timing(
+                    acquired - start,
+                    rendered - acquired,
+                    presented - rendered,
+                    presented - start,
+                );
+            }
         }
         #[cfg(not(target_family = "wasm"))]
         if core.atlas.take_dropped_textures() {
             core.atlas.schedule_reclaim_poll();
+        }
+        #[cfg(not(target_family = "wasm"))]
+        if !self.async_presenter_failed && self.async_presenter.is_none() && async_present_enabled()
+        {
+            self.maybe_start_async_presenter();
         }
         true
     }
@@ -2189,26 +2526,29 @@ impl WgpuRendererCore {
                     resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
                         buffer: &buffer,
                         offset: 0,
-                        size: NonZeroU64::new(std::mem::size_of::<BackdropBlurPassParams>() as u64),
-                    }),
-                }],
-            });
-        let composite_bind_group = resources
-            .device
-            .create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("backdrop_blur_composite_uniform_bind_group"),
-                layout: &resources.bind_group_layouts.backdrop_blur_composite,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                        buffer: &buffer,
-                        offset: 0,
                         size: NonZeroU64::new(
-                            std::mem::size_of::<BackdropBlurCompositeParams>() as u64
+                            std::mem::size_of::<BackdropBlurPassParams>() as u64,
                         ),
                     }),
                 }],
             });
+        let composite_bind_group =
+            resources
+                .device
+                .create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("backdrop_blur_composite_uniform_bind_group"),
+                    layout: &resources.bind_group_layouts.backdrop_blur_composite,
+                    entries: &[wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                            buffer: &buffer,
+                            offset: 0,
+                            size: NonZeroU64::new(
+                                std::mem::size_of::<BackdropBlurCompositeParams>() as u64,
+                            ),
+                        }),
+                    }],
+                });
         resources.blur_uniform_buffer = Some(buffer);
         resources.blur_pass_uniform_bind_group = Some(pass_bind_group);
         resources.blur_composite_uniform_bind_group = Some(composite_bind_group);
@@ -2367,7 +2707,8 @@ impl WgpuRendererCore {
                 src_uv_bounds: valid_uv_bounds[src_level],
                 texel_offset: [0.5 / src_lw as f32, 0.5 / src_lh as f32, offset, 0.0],
             };
-            upsample_offsets[level] = Self::push_blur_uniform(uniform_bytes, stride, &pass_params)?;
+            upsample_offsets[level] =
+                Self::push_blur_uniform(uniform_bytes, stride, &pass_params)?;
         }
 
         let saturation = if blur.saturation.is_finite() {
@@ -2403,7 +2744,8 @@ impl WgpuRendererCore {
             src_uv_bounds: valid_uv_bounds[0],
             viewport_and_saturation: [vp_wf, vp_hf, saturation, 0.0],
         };
-        let composite_offset = Self::push_blur_uniform(uniform_bytes, stride, &composite_params)?;
+        let composite_offset =
+            Self::push_blur_uniform(uniform_bytes, stride, &composite_params)?;
 
         Ok(Some(PreparedBackdropBlur {
             src_origin: wgpu::Origin3d {
@@ -2945,9 +3287,7 @@ impl WgpuRendererCore {
                         self.draw_instances(
                             &instance_bindings.quads,
                             &self.resources().pipelines.opaque_quads,
-                            instance_range(
-                                (total_quads - next_quad_end)..(total_quads - seg_start),
-                            ),
+                            instance_range((total_quads - next_quad_end)..(total_quads - seg_start)),
                             &mut pass,
                         );
                     }
@@ -3556,10 +3896,9 @@ impl WgpuRenderer {
             core.rebuild_pipelines(self.surface_config.format, alpha_mode);
         }
         surface.configure(&core.resources.device, &self.surface_config);
-        self.state = RendererState::Ready {
-            surface: Arc::new(surface),
-            core,
-        };
+        #[cfg_attr(target_family = "wasm", allow(clippy::arc_with_non_send_sync))]
+        let surface = Arc::new(surface);
+        self.state = RendererState::Ready { surface, core };
         #[cfg(not(target_family = "wasm"))]
         self.maybe_start_async_presenter();
 
@@ -4561,18 +4900,17 @@ mod tests {
 
     #[test]
     fn backdrop_blur_plan_computes_levels_offsets_and_clipping() {
-        let make_blur =
-            |blur_radius: f32, bounds: Bounds<ScaledPixels>, mask: Bounds<ScaledPixels>| {
-                BackdropBlur {
-                    order: 0,
-                    blur_radius: ScaledPixels(blur_radius),
-                    saturation: 1.2,
-                    pad: 0,
-                    bounds,
-                    corner_radii: Corners::default(),
-                    content_mask: ContentMask { bounds: mask },
-                }
-            };
+        let make_blur = |blur_radius: f32, bounds: Bounds<ScaledPixels>, mask: Bounds<ScaledPixels>| {
+            BackdropBlur {
+                order: 0,
+                blur_radius: ScaledPixels(blur_radius),
+                saturation: 1.2,
+                pad: 0,
+                bounds,
+                corner_radii: Corners::default(),
+                content_mask: ContentMask { bounds: mask },
+            }
+        };
         let rect = |x: f32, y: f32, w: f32, h: f32| Bounds {
             origin: Point {
                 x: ScaledPixels(x),
@@ -4589,11 +4927,7 @@ mod tests {
 
         // Completely clipped out -> skipped without writing uniforms
         let skipped = WgpuRendererCore::plan_backdrop_blur(
-            &make_blur(
-                12.0,
-                rect(10.0, 10.0, 40.0, 40.0),
-                rect(60.0, 10.0, 40.0, 40.0),
-            ),
+            &make_blur(12.0, rect(10.0, 10.0, 40.0, 40.0), rect(60.0, 10.0, 40.0, 40.0)),
             200,
             200,
             stride,
@@ -4605,11 +4939,7 @@ mod tests {
 
         // radius <= 12 -> 1 level (1 down + 0 up + 1 composite = 2 slots)
         let p1 = WgpuRendererCore::plan_backdrop_blur(
-            &make_blur(
-                12.0,
-                rect(20.0, 20.0, 60.0, 40.0),
-                rect(0.0, 0.0, 200.0, 200.0),
-            ),
+            &make_blur(12.0, rect(20.0, 20.0, 60.0, 40.0), rect(0.0, 0.0, 200.0, 200.0)),
             200,
             200,
             stride,
@@ -4624,11 +4954,7 @@ mod tests {
 
         // 12 < radius <= 32 -> 2 levels (2 down + 1 up + 1 composite = 4 slots)
         let p2 = WgpuRendererCore::plan_backdrop_blur(
-            &make_blur(
-                24.0,
-                rect(20.0, 20.0, 60.0, 40.0),
-                rect(0.0, 0.0, 200.0, 200.0),
-            ),
+            &make_blur(24.0, rect(20.0, 20.0, 60.0, 40.0), rect(0.0, 0.0, 200.0, 200.0)),
             200,
             200,
             stride,
@@ -4645,11 +4971,7 @@ mod tests {
 
         // radius > 32 -> 3 levels (3 down + 2 up + 1 composite = 6 slots)
         let p3 = WgpuRendererCore::plan_backdrop_blur(
-            &make_blur(
-                48.0,
-                rect(20.0, 20.0, 60.0, 40.0),
-                rect(0.0, 0.0, 200.0, 200.0),
-            ),
+            &make_blur(48.0, rect(20.0, 20.0, 60.0, 40.0), rect(0.0, 0.0, 200.0, 200.0)),
             200,
             200,
             stride,
@@ -4803,5 +5125,81 @@ mod tests {
                 33.0_f32.to_bits(),
             ]
         );
+    }
+
+    #[test]
+    fn env_bool_and_frame_latency_parsing() {
+        assert!(!parse_env_bool(""));
+        assert!(!parse_env_bool("0"));
+        assert!(!parse_env_bool("false"));
+        assert!(!parse_env_bool("FALSE"));
+        assert!(!parse_env_bool("off"));
+        assert!(!parse_env_bool(" no "));
+        assert!(parse_env_bool("1"));
+        assert!(parse_env_bool("true"));
+        assert!(parse_env_bool("yes"));
+
+        assert!(!resolve_async_present_enabled(None, false));
+        assert!(resolve_async_present_enabled(None, true));
+        assert!(!resolve_async_present_enabled(Some("0"), true));
+        assert!(!resolve_async_present_enabled(Some("false"), true));
+        assert!(resolve_async_present_enabled(Some("1"), false));
+
+        assert_eq!(parse_frame_latency(None), 2);
+        assert_eq!(parse_frame_latency(Some("0")), 1);
+        assert_eq!(parse_frame_latency(Some(" 3 ")), 3);
+        assert_eq!(parse_frame_latency(Some("invalid")), 2);
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn async_presenter_shared_cancellation_and_recoverable_status() {
+        let shared = Arc::new(AsyncPresenterShared::new(2));
+        match shared.wait_for_free_slot(std::time::Duration::from_millis(50)) {
+            SlotWaitResult::Slot(slot) => assert_eq!(slot, 0),
+            _ => panic!("expected first free slot"),
+        }
+        match shared.wait_for_free_slot(std::time::Duration::from_millis(50)) {
+            SlotWaitResult::Slot(slot) => assert_eq!(slot, 1),
+            _ => panic!("expected second free slot"),
+        }
+        // All slots busy -> transient timeout without poisoning state.
+        assert!(matches!(
+            shared.wait_for_free_slot(std::time::Duration::from_millis(5)),
+            SlotWaitResult::TimedOut
+        ));
+
+        // Returning a slot unblocks waiting callers.
+        shared.return_slot(1);
+        assert!(matches!(
+            shared.wait_for_free_slot(std::time::Duration::from_millis(50)),
+            SlotWaitResult::Slot(1)
+        ));
+
+        // Recoverable status is surfaced cleanly before exit.
+        shared.set_status(AsyncPresentStatus::NeedsReconfigure(
+            "surface outdated".to_string(),
+        ));
+        match shared.wait_for_free_slot(std::time::Duration::from_millis(50)) {
+            SlotWaitResult::Status(AsyncPresentStatus::NeedsReconfigure(reason)) => {
+                assert_eq!(reason, "surface outdated");
+            }
+            _ => panic!("expected NeedsReconfigure status"),
+        }
+
+        // Cancellation wakes blocked consumer thread cleanly.
+        let consumer_shared = Arc::clone(&shared);
+        let handle = std::thread::spawn(move || {
+            let job = consumer_shared.pop_next_job();
+            consumer_shared.mark_exited();
+            job.is_none()
+        });
+        shared.cancelled.store(true, Ordering::Release);
+        shared.cv.notify_all();
+        assert!(handle.join().expect("presenter consumer exited cleanly"));
+        assert!(matches!(
+            shared.wait_for_free_slot(std::time::Duration::from_millis(50)),
+            SlotWaitResult::Exited
+        ));
     }
 }

@@ -15,7 +15,6 @@ publish = false
 [dependencies]
 bern-gpui = { path = "../bern-gpui" }
 bern-surface = { path = "../bern-surface" }
-libc = "0.2"
 gpui = { package = "gpui-pre", version = "=0.3.16" }
 gpui-base = { version = "=0.13.0", default-features = false, features = ["gpui-pre"] }
 gpui-component = { version = "=0.13.0", default-features = false, features = ["gpui-pre"] }
@@ -42,6 +41,9 @@ test-support = ["bern-gpui/test-support", "gpui/test-support"]
 macos = ["bern-gpui/macos"]
 linux = ["bern-gpui/linux"]
 windows = ["bern-gpui/windows"]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
 
 [patch.crates-io]
 gpui-pre = { path = "../bern-gpui/vendor/gpui-pre" }

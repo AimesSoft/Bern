@@ -787,6 +787,44 @@ impl WaylandClientStatePtr {
         }
     }
 
+    /// Queue a refresh-paced wakeup for `surface_id` after `delay` using the
+    /// client's existing `calloop` event loop, returning a cancellation token.
+    pub fn schedule_paced_frame(
+        &self,
+        surface_id: &ObjectId,
+        delay: Duration,
+    ) -> Option<RegistrationToken> {
+        let client = self.get_client();
+        let state = client.borrow();
+        let surface_id = surface_id.clone();
+        let this = self.clone();
+        match state
+            .loop_handle
+            .insert_source(Timer::from_duration(delay), move |fired_at, _, _| {
+                let Some(client) = this.0.upgrade() else {
+                    return TimeoutAction::Drop;
+                };
+                let window = get_window(&mut client.borrow_mut(), &surface_id);
+                if let Some(window) = window {
+                    window.paced_timer_fired(fired_at);
+                }
+                TimeoutAction::Drop
+            }) {
+            Ok(token) => Some(token),
+            Err(err) => {
+                log::error!("Failed to schedule paced frame: {err}");
+                None
+            }
+        }
+    }
+
+    /// Remove a previously registered `calloop` timer source.
+    pub fn cancel_timer(&self, token: RegistrationToken) {
+        if let Some(client) = self.0.upgrade() {
+            client.borrow().loop_handle.remove(token);
+        }
+    }
+
     pub fn get_serial(&self, kind: SerialKind) -> Serial {
         self.0.upgrade().unwrap().borrow().serial_tracker.get(kind)
     }
@@ -1922,11 +1960,20 @@ impl Dispatch<wp_presentation_feedback::WpPresentationFeedback, ObjectId>
         };
         drop(state);
         match event {
-            wp_presentation_feedback::Event::Presented { refresh, .. } => {
-                window.presentation_feedback_fired(true, refresh);
+            wp_presentation_feedback::Event::Presented {
+                tv_sec_hi,
+                tv_sec_lo,
+                tv_nsec,
+                refresh,
+                ..
+            } => {
+                let presented_at_ns = ((u128::from(tv_sec_hi) << 32) | u128::from(tv_sec_lo))
+                    * 1_000_000_000
+                    + u128::from(tv_nsec);
+                window.presentation_feedback_fired(Some(presented_at_ns), refresh);
             }
             wp_presentation_feedback::Event::Discarded => {
-                window.presentation_feedback_fired(false, 0);
+                window.presentation_feedback_fired(None, 0);
             }
             _ => {}
         }

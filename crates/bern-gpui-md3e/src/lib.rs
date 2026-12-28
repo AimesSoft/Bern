@@ -111,11 +111,86 @@ pub fn init(brand_seed: Option<(u8, u8, u8)>, cx: &mut App) {
 }
 
 /// Material 3 Expressive visual kit entry point.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Md3eKit;
 
-/// Keep the md3e UI thread on P-cores on hybrid Linux CPUs so animation
+#[cfg(any(target_os = "linux", test))]
+fn pin_enabled_from_env(value: Option<&str>) -> bool {
+    match value {
+        Some(raw) => !matches!(
+            raw.trim().to_ascii_lowercase().as_str(),
+            "" | "0" | "false" | "off" | "no"
+        ),
+        None => true,
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn select_performance_cores(frequencies: &[(usize, u64)]) -> Option<Vec<usize>> {
+    if frequencies.len() < 2 {
+        return None;
+    }
+    let max_freq = frequencies.iter().map(|(_, freq)| *freq).max().unwrap_or(0);
+    let min_freq = frequencies.iter().map(|(_, freq)| *freq).min().unwrap_or(0);
+    if max_freq == 0 || max_freq.saturating_mul(100) < min_freq.saturating_mul(115) {
+        return None;
+    }
+
+    let threshold = max_freq * 85 / 100;
+    let performance_cores: Vec<usize> = frequencies
+        .iter()
+        .filter_map(|(cpu, freq)| (*freq >= threshold).then_some(*cpu))
+        .collect();
+    if performance_cores.is_empty() || performance_cores.len() == frequencies.len() {
+        return None;
+    }
+    Some(performance_cores)
+}
+
+#[cfg(target_os = "linux")]
+struct SavedCpuSet(libc::cpu_set_t);
+
+// SAFETY: `libc::cpu_set_t` is a plain-old-data bitmask with no thread-affine state.
+#[cfg(target_os = "linux")]
+unsafe impl Send for SavedCpuSet {}
+#[cfg(target_os = "linux")]
+unsafe impl Sync for SavedCpuSet {}
+
+#[cfg(target_os = "linux")]
+static ORIGINAL_CPU_AFFINITY: std::sync::OnceLock<SavedCpuSet> = std::sync::OnceLock::new();
+
+#[cfg(target_os = "linux")]
+fn capture_original_cpu_affinity() -> Option<libc::cpu_set_t> {
+    if let Some(saved) = ORIGINAL_CPU_AFFINITY.get() {
+        return Some(saved.0);
+    }
+    let mut allowed = unsafe { std::mem::zeroed::<libc::cpu_set_t>() };
+    if unsafe { libc::sched_getaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &mut allowed) }
+        != 0
+    {
+        return None;
+    }
+    let _ = ORIGINAL_CPU_AFFINITY.set(SavedCpuSet(allowed));
+    Some(allowed)
+}
+
+/// Restore the process's original allowed CPU affinity mask for background
+/// threads spawned after the UI main thread has been pinned to P-cores.
+#[cfg(target_os = "linux")]
+fn restore_original_cpu_affinity() {
+    if let Some(saved) = ORIGINAL_CPU_AFFINITY.get() {
+        unsafe {
+            libc::sched_setaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &saved.0);
+        }
+    }
+}
+
+/// Keep the md3e UI main thread on P-cores on hybrid Linux CPUs so animation
 /// frames do not randomly drop to E-core clocks during long drawing sessions.
+///
+/// Only invoked from [`GpuiKit::on_main_loop_ready`] once initial worker/GPU
+/// threads have spawned, and paired with [`restore_original_cpu_affinity`] on
+/// `bern-wgpu-present` threads so background work can still use all allowed cores.
 #[cfg(target_os = "linux")]
 fn pin_main_thread_to_performance_cores() {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -124,19 +199,13 @@ fn pin_main_thread_to_performance_cores() {
     if ATTEMPTED.swap(true, Ordering::AcqRel) {
         return;
     }
-    if matches!(
-        std::env::var("BERN_GPUI_UNCAPPED_PIN").ok().as_deref(),
-        Some("0" | "false" | "off" | "no")
-    ) {
+    if !pin_enabled_from_env(std::env::var("BERN_GPUI_UNCAPPED_PIN").ok().as_deref()) {
         return;
     }
 
-    let mut allowed = unsafe { std::mem::zeroed::<libc::cpu_set_t>() };
-    if unsafe { libc::sched_getaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &mut allowed) }
-        != 0
-    {
+    let Some(allowed) = capture_original_cpu_affinity() else {
         return;
-    }
+    };
 
     let mut frequencies = Vec::new();
     for cpu in 0..(libc::CPU_SETSIZE as usize) {
@@ -153,23 +222,9 @@ fn pin_main_thread_to_performance_cores() {
         frequencies.push((cpu, freq));
     }
 
-    if frequencies.len() < 2 {
+    let Some(performance_cores) = select_performance_cores(&frequencies) else {
         return;
-    }
-    let max_freq = frequencies.iter().map(|(_, freq)| *freq).max().unwrap_or(0);
-    let min_freq = frequencies.iter().map(|(_, freq)| *freq).min().unwrap_or(0);
-    if max_freq == 0 || max_freq.saturating_mul(100) < min_freq.saturating_mul(115) {
-        return;
-    }
-
-    let threshold = max_freq * 85 / 100;
-    let performance_cores: Vec<usize> = frequencies
-        .iter()
-        .filter_map(|(cpu, freq)| (*freq >= threshold).then_some(*cpu))
-        .collect();
-    if performance_cores.is_empty() || performance_cores.len() == frequencies.len() {
-        return;
-    }
+    };
 
     unsafe {
         let mut set: libc::cpu_set_t = std::mem::zeroed();
@@ -183,36 +238,6 @@ fn pin_main_thread_to_performance_cores() {
     }
 }
 
-impl Default for Md3eKit {
-    fn default() -> Self {
-        // The md3e GPUI backend consistently performs best on the Vulkan WSI
-        // path under niri/Wayland. Select it before GPUI creates its GPU
-        // context, while still honoring an explicit override for debugging.
-        #[cfg(target_os = "linux")]
-        {
-            if std::env::var_os("BERN_WGPU_BACKEND").is_none() {
-                // SAFETY: `Md3eKit::default` is called from `kit::install` during
-                // startup before GPUI starts its threads or opens any window.
-                unsafe {
-                    std::env::set_var("BERN_WGPU_BACKEND", "vulkan-first");
-                }
-            }
-            if std::env::var_os("BERN_WGPU_ASYNC_PRESENT").is_none() {
-                // Render the scene offscreen and hand presentation to a
-                // dedicated thread so queue.present's compositor wait
-                // overlaps the next frame's UI/layout work. Opt-in for md3e;
-                // an explicit value still selects the synchronous path.
-                // SAFETY: called during startup before GPUI starts threads.
-                unsafe {
-                    std::env::set_var("BERN_WGPU_ASYNC_PRESENT", "1");
-                }
-            }
-            pin_main_thread_to_performance_cores();
-        }
-        Self
-    }
-}
-
 impl GpuiKit for Md3eKit {
     fn descriptor(&self) -> KitDescriptor {
         KitDescriptor {
@@ -221,6 +246,28 @@ impl GpuiKit for Md3eKit {
             version: env!("CARGO_PKG_VERSION"),
             delegated_domains: &[],
         }
+    }
+
+    fn configure_runtime(&self) {
+        // Configure thread-safe in-process defaults for the Linux wgpu/Wayland
+        // stack before GPUI creates its GPU context. Explicit environment
+        // variables (`BERN_WGPU_BACKEND`, `BERN_WGPU_ASYNC_PRESENT`,
+        // `BERN_GPUI_FRAME_PACING`) always take precedence.
+        #[cfg(target_os = "linux")]
+        {
+            let _ = capture_original_cpu_affinity();
+            bern_gpui::kit::configure_linux_runtime_defaults(
+                bern_gpui::kit::WgpuBackendPolicy::VulkanFirst,
+                true,
+                true,
+                Some(restore_original_cpu_affinity),
+            );
+        }
+    }
+
+    fn on_main_loop_ready(&self) {
+        #[cfg(target_os = "linux")]
+        pin_main_thread_to_performance_cores();
     }
 }
 
@@ -1383,6 +1430,51 @@ mod tests {
         assert!(
             seg_overflow <= 0.5,
             "labeled segmented picker must not overflow 480px container, got overflow={seg_overflow}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod runtime_policy_tests {
+    use super::{Md3eKit, pin_enabled_from_env, select_performance_cores};
+    use bern_gpui::kit::GpuiKit;
+
+    #[test]
+    fn md3e_default_is_pure_and_pin_env_parses_boolean_values() {
+        #[allow(clippy::default_constructed_unit_structs)]
+        let kit = Md3eKit::default();
+        assert_eq!(kit.descriptor().id, "md3e");
+
+        assert!(pin_enabled_from_env(None));
+        assert!(pin_enabled_from_env(Some("1")));
+        assert!(pin_enabled_from_env(Some("true")));
+        assert!(!pin_enabled_from_env(Some("0")));
+        assert!(!pin_enabled_from_env(Some("false")));
+        assert!(!pin_enabled_from_env(Some("FALSE")));
+        assert!(!pin_enabled_from_env(Some("off")));
+        assert!(!pin_enabled_from_env(Some(" no ")));
+        assert!(!pin_enabled_from_env(Some("")));
+    }
+
+    #[test]
+    fn performance_core_selection_detects_hybrid_cpus_only() {
+        // Single core or homogeneous CPU -> no pinning.
+        assert_eq!(select_performance_cores(&[(0, 4_000_000)]), None);
+        assert_eq!(
+            select_performance_cores(&[(0, 4_000_000), (1, 4_000_000), (2, 3_900_000)]),
+            None
+        );
+
+        // Hybrid P-core / E-core CPU -> selects P-cores only.
+        assert_eq!(
+            select_performance_cores(&[
+                (0, 5_000_000),
+                (1, 5_000_000),
+                (2, 4_600_000),
+                (3, 3_200_000),
+                (4, 3_200_000),
+            ]),
+            Some(vec![0, 1, 2])
         );
     }
 }

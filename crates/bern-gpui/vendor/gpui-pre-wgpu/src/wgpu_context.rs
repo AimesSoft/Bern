@@ -7,7 +7,7 @@ use anyhow::Context as _;
 use gpui_util::ResultExt;
 use parking_lot::Mutex;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use wgpu::TextureFormat;
 
 #[derive(Clone)]
@@ -127,6 +127,137 @@ impl raw_window_handle::HasDisplayHandle for WebDisplaySource {
 pub struct CompositorGpuHint {
     pub vendor_id: u32,
     pub device_id: u32,
+}
+
+/// Process-wide wgpu backend preference.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WgpuBackendPreference {
+    /// Use the default platform backend selection and adapter ranking.
+    #[default]
+    Auto,
+    /// Restrict wgpu to the OpenGL/GLES backend.
+    Gl,
+    /// Restrict wgpu to the Vulkan backend.
+    Vulkan,
+    /// Allow Vulkan and OpenGL, preferring hardware Vulkan adapters over
+    /// hardware OpenGL adapters while still ranking hardware GPUs above
+    /// software renderers.
+    VulkanFirst,
+}
+
+impl WgpuBackendPreference {
+    fn to_u8(self) -> u8 {
+        match self {
+            Self::Auto => 0,
+            Self::Gl => 1,
+            Self::Vulkan => 2,
+            Self::VulkanFirst => 3,
+        }
+    }
+
+    fn from_u8(raw: u8) -> Self {
+        match raw {
+            1 => Self::Gl,
+            2 => Self::Vulkan,
+            3 => Self::VulkanFirst,
+            _ => Self::Auto,
+        }
+    }
+}
+
+static DEFAULT_WGPU_BACKEND_PREFERENCE: AtomicU8 = AtomicU8::new(0);
+
+/// Set the process-wide default wgpu backend preference used when
+/// `BERN_WGPU_BACKEND` is not explicitly set in the environment.
+pub fn set_default_wgpu_backend_preference(preference: WgpuBackendPreference) {
+    DEFAULT_WGPU_BACKEND_PREFERENCE.store(preference.to_u8(), Ordering::Release);
+}
+
+/// Return the currently configured process-wide default wgpu backend preference.
+pub fn default_wgpu_backend_preference() -> WgpuBackendPreference {
+    WgpuBackendPreference::from_u8(DEFAULT_WGPU_BACKEND_PREFERENCE.load(Ordering::Acquire))
+}
+
+#[cfg(any(not(target_family = "wasm"), test))]
+fn parse_wgpu_backend_preference(raw: &str) -> Option<WgpuBackendPreference> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "auto" | "default" => Some(WgpuBackendPreference::Auto),
+        "gl" | "gles" | "opengl" => Some(WgpuBackendPreference::Gl),
+        "vulkan" | "vk" => Some(WgpuBackendPreference::Vulkan),
+        "vulkan-first" | "vulkan_first" | "vulkanfirst" => Some(WgpuBackendPreference::VulkanFirst),
+        _ => None,
+    }
+}
+
+#[cfg(any(not(target_family = "wasm"), test))]
+fn resolve_wgpu_backend_preference(
+    env_override: Option<&str>,
+    kit_default: WgpuBackendPreference,
+) -> WgpuBackendPreference {
+    env_override
+        .and_then(parse_wgpu_backend_preference)
+        .unwrap_or(kit_default)
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn effective_wgpu_backend_preference() -> WgpuBackendPreference {
+    resolve_wgpu_backend_preference(
+        std::env::var("BERN_WGPU_BACKEND").ok().as_deref(),
+        default_wgpu_backend_preference(),
+    )
+}
+
+#[cfg(any(not(target_family = "wasm"), test))]
+fn adapter_sort_key(
+    info: &wgpu::AdapterInfo,
+    device_id_filter: Option<u32>,
+    compositor_gpu: Option<&CompositorGpuHint>,
+    prefer_vulkan: bool,
+) -> (u8, u8, u8, u8, u8, u8) {
+    // Backends like OpenGL report device=0 for all adapters, so
+    // device-based matching is only meaningful when non-zero.
+    let device_known = info.device != 0;
+    let user_override: u8 = match device_id_filter {
+        Some(id) if device_known && info.device == id => 0,
+        _ => 1,
+    };
+    let is_software: u8 = u8::from(info.device_type == wgpu::DeviceType::Cpu);
+    let preferred_backend: u8 = if prefer_vulkan {
+        match info.backend {
+            wgpu::Backend::Vulkan => 0,
+            _ => 1,
+        }
+    } else {
+        0
+    };
+    let compositor_match: u8 = match compositor_gpu {
+        Some(hint)
+            if device_known && info.vendor == hint.vendor_id && info.device == hint.device_id =>
+        {
+            0
+        }
+        _ => 1,
+    };
+    let type_priority: u8 = match info.device_type {
+        wgpu::DeviceType::DiscreteGpu => 0,
+        wgpu::DeviceType::IntegratedGpu => 1,
+        wgpu::DeviceType::Other => 2,
+        wgpu::DeviceType::VirtualGpu => 3,
+        wgpu::DeviceType::Cpu => 4,
+    };
+    let backend_priority: u8 = match info.backend {
+        wgpu::Backend::Vulkan | wgpu::Backend::Metal | wgpu::Backend::Dx12 => 0,
+        _ => 1,
+    };
+
+    (
+        user_override,
+        is_software,
+        preferred_backend,
+        compositor_match,
+        type_priority,
+        backend_priority,
+    )
 }
 
 impl WgpuContext {
@@ -490,14 +621,12 @@ impl WgpuContext {
 
     #[cfg(not(target_family = "wasm"))]
     pub fn instance(display: Option<Box<dyn wgpu::wgt::WgpuHasDisplayHandle>>) -> wgpu::Instance {
-        let backend_override = std::env::var("BERN_WGPU_BACKEND")
-            .ok()
-            .map(|v| v.to_ascii_lowercase());
-        let backends = match backend_override.as_deref() {
-            Some("gl") => wgpu::Backends::GL,
-            Some("vulkan") => wgpu::Backends::VULKAN,
-            Some("vulkan-first") => wgpu::Backends::VULKAN | wgpu::Backends::GL,
-            _ => wgpu::Backends::VULKAN | wgpu::Backends::GL,
+        let backends = match effective_wgpu_backend_preference() {
+            WgpuBackendPreference::Gl => wgpu::Backends::GL,
+            WgpuBackendPreference::Vulkan => wgpu::Backends::VULKAN,
+            WgpuBackendPreference::VulkanFirst | WgpuBackendPreference::Auto => {
+                wgpu::Backends::VULKAN | wgpu::Backends::GL
+            }
         };
         wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends,
@@ -616,66 +745,23 @@ impl WgpuContext {
     /// Sort adapters into a single priority order. Tiers (from highest to lowest):
     ///
     /// 1. ZED_DEVICE_ID match — explicit user override
-    /// 2. Compositor GPU match — the GPU the display server is rendering on
-    /// 3. Device type (Discrete > Integrated > Other > Virtual > Cpu).
+    /// 2. Hardware vs software (`DeviceType::Cpu` always ranks below hardware GPUs)
+    /// 3. Optional backend preference (e.g. `vulkan-first`)
+    /// 4. Compositor GPU match — the GPU the display server is rendering on
+    /// 5. Device type (Discrete > Integrated > Other > Virtual > Cpu).
     ///    "Other" ranks above "Virtual" because OpenGL seems to count as "Other".
-    /// 4. Backend — prefer Vulkan/Metal/Dx12 over GL/etc.
+    /// 6. Backend — prefer Vulkan/Metal/Dx12 over GL/etc.
     #[cfg(not(target_family = "wasm"))]
     fn sort_adapters(
         adapters: &mut [wgpu::Adapter],
         device_id_filter: Option<u32>,
         compositor_gpu: Option<&CompositorGpuHint>,
     ) {
+        let prefer_vulkan =
+            effective_wgpu_backend_preference() == WgpuBackendPreference::VulkanFirst;
         adapters.sort_by_key(|adapter| {
             let info = adapter.get_info();
-            let prefer_vulkan = matches!(
-                std::env::var("BERN_WGPU_BACKEND").ok().as_deref(),
-                Some("vulkan-first")
-            );
-            let preferred_backend: u8 = if prefer_vulkan {
-                match info.backend {
-                    wgpu::Backend::Vulkan => 0,
-                    _ => 1,
-                }
-            } else {
-                0
-            };
-            // Backends like OpenGL report device=0 for all adapters, so
-            // device-based matching is only meaningful when non-zero.
-            let device_known = info.device != 0;
-            let user_override: u8 = match device_id_filter {
-                Some(id) if device_known && info.device == id => 0,
-                _ => 1,
-            };
-            let compositor_match: u8 = match compositor_gpu {
-                Some(hint)
-                    if device_known
-                        && info.vendor == hint.vendor_id
-                        && info.device == hint.device_id =>
-                {
-                    0
-                }
-                _ => 1,
-            };
-            let type_priority: u8 = match info.device_type {
-                wgpu::DeviceType::DiscreteGpu => 0,
-                wgpu::DeviceType::IntegratedGpu => 1,
-                wgpu::DeviceType::Other => 2,
-                wgpu::DeviceType::VirtualGpu => 3,
-                wgpu::DeviceType::Cpu => 4,
-            };
-            let backend_priority: u8 = match info.backend {
-                wgpu::Backend::Vulkan | wgpu::Backend::Metal | wgpu::Backend::Dx12 => 0,
-                _ => 1,
-            };
-
-            (
-                user_override,
-                preferred_backend,
-                compositor_match,
-                type_priority,
-                backend_priority,
-            )
+            adapter_sort_key(&info, device_id_filter, compositor_gpu, prefer_vulkan)
         });
     }
 
@@ -815,7 +901,10 @@ fn parse_pci_id(id: &str) -> anyhow::Result<u32> {
 
 #[cfg(test)]
 mod tests {
-    use super::{DeviceErrorState, parse_pci_id};
+    use super::{
+        CompositorGpuHint, DeviceErrorState, WgpuBackendPreference, adapter_sort_key, parse_pci_id,
+        resolve_wgpu_backend_preference,
+    };
 
     #[test]
     fn device_errors_are_observed_independently() {
@@ -874,5 +963,124 @@ mod tests {
             parse_pci_id(&format!("{:#x}", 0x1234)).unwrap(),
             parse_pci_id(&format!("{:#X}", 0x1234)).unwrap(),
         );
+    }
+
+    fn synthetic_adapter(
+        name: &str,
+        vendor: u32,
+        device: u32,
+        device_type: wgpu::DeviceType,
+        backend: wgpu::Backend,
+    ) -> wgpu::AdapterInfo {
+        wgpu::AdapterInfo {
+            name: name.to_string(),
+            vendor,
+            device,
+            device_type,
+            device_pci_bus_id: String::new(),
+            driver: String::new(),
+            driver_info: String::new(),
+            backend,
+            subgroup_min_size: 0,
+            subgroup_max_size: 0,
+            transient_saves_memory: false,
+        }
+    }
+
+    #[test]
+    fn backend_preference_resolution_respects_env_over_kit_over_default() {
+        assert_eq!(
+            resolve_wgpu_backend_preference(None, WgpuBackendPreference::Auto),
+            WgpuBackendPreference::Auto
+        );
+        assert_eq!(
+            resolve_wgpu_backend_preference(None, WgpuBackendPreference::VulkanFirst),
+            WgpuBackendPreference::VulkanFirst
+        );
+        assert_eq!(
+            resolve_wgpu_backend_preference(Some("  VULKAN-FIRST "), WgpuBackendPreference::Auto),
+            WgpuBackendPreference::VulkanFirst
+        );
+        assert_eq!(
+            resolve_wgpu_backend_preference(Some("GL"), WgpuBackendPreference::VulkanFirst),
+            WgpuBackendPreference::Gl
+        );
+        assert_eq!(
+            resolve_wgpu_backend_preference(Some("Vulkan"), WgpuBackendPreference::Auto),
+            WgpuBackendPreference::Vulkan
+        );
+        assert_eq!(
+            resolve_wgpu_backend_preference(Some("auto"), WgpuBackendPreference::VulkanFirst),
+            WgpuBackendPreference::Auto
+        );
+        assert_eq!(
+            resolve_wgpu_backend_preference(Some("unknown"), WgpuBackendPreference::VulkanFirst),
+            WgpuBackendPreference::VulkanFirst
+        );
+    }
+
+    #[test]
+    fn vulkan_first_ranks_hardware_gl_ahead_of_vulkan_software_llvmpipe() {
+        let vk_llvmpipe = synthetic_adapter(
+            "llvmpipe",
+            0x10005,
+            0x0000,
+            wgpu::DeviceType::Cpu,
+            wgpu::Backend::Vulkan,
+        );
+        let hw_gl = synthetic_adapter(
+            "Hardware GL",
+            0x8086,
+            0x0000,
+            wgpu::DeviceType::Other,
+            wgpu::Backend::Gl,
+        );
+        let hw_vk_igpu = synthetic_adapter(
+            "Intel Vulkan",
+            0x8086,
+            0x9a49,
+            wgpu::DeviceType::IntegratedGpu,
+            wgpu::Backend::Vulkan,
+        );
+
+        let mut adapters = [vk_llvmpipe, hw_gl, hw_vk_igpu];
+        adapters.sort_by_key(|info| adapter_sort_key(info, None, None, true));
+
+        assert_eq!(adapters[0].name, "Intel Vulkan");
+        assert_eq!(adapters[1].name, "Hardware GL");
+        assert_eq!(adapters[2].name, "llvmpipe");
+    }
+
+    #[test]
+    fn adapter_sort_respects_user_override_and_compositor_match() {
+        let discrete_gl = synthetic_adapter(
+            "Discrete GL",
+            0x10de,
+            0x2204,
+            wgpu::DeviceType::DiscreteGpu,
+            wgpu::Backend::Gl,
+        );
+        let igpu_vk = synthetic_adapter(
+            "Integrated Vulkan",
+            0x8086,
+            0x9a49,
+            wgpu::DeviceType::IntegratedGpu,
+            wgpu::Backend::Vulkan,
+        );
+        let compositor = CompositorGpuHint {
+            vendor_id: 0x8086,
+            device_id: 0x9a49,
+        };
+
+        // Without vulkan-first, compositor match wins over non-compositor discrete.
+        let mut auto = [discrete_gl.clone(), igpu_vk.clone()];
+        auto.sort_by_key(|info| adapter_sort_key(info, None, Some(&compositor), false));
+        assert_eq!(auto[0].name, "Integrated Vulkan");
+
+        // Explicit user device override always wins, even over vulkan-first.
+        let mut overridden = [igpu_vk, discrete_gl];
+        overridden
+            .sort_by_key(|info| adapter_sort_key(info, Some(0x2204), Some(&compositor), true));
+        assert_eq!(overridden[0].name, "Discrete GL");
     }
 }

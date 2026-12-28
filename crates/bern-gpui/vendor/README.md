@@ -23,6 +23,10 @@ Changes are deliberately scoped to input delivery, real-time backdrop blur, and 
   updating `InputModality`, so holding a key during mouse or stylus interaction
   does not repeatedly toggle modality and trigger unnecessary full-window
   refreshes.
+- Core (`gpui-pre`): expose `PlatformWindow::presented_fps` /
+  `Window::presented_fps` (populated on Linux Wayland via `wp_presentation`,
+  `None` elsewhere) and opt-in periodic draw/input/present stage profiling
+  (`BERN_GPUI_PROFILE`).
 - Linux/Wayland (`gpui-pre-linux`): bind `wl_touch`, retain each contact's
   originating surface, dispatch exact logical coordinates, and cancel on
   seat/device loss.
@@ -35,7 +39,9 @@ Changes are deliberately scoped to input delivery, real-time backdrop blur, and 
   pacing (`BERN_GPUI_UNCAPPED`) for active, visible, non-resizing windows while
   preserving `FramePacer` timer backoff, `wl_surface::frame` fallback on hidden,
   inactive, resizing, or failing surfaces, and transparent surfaces/opaque
-  regions for CSD shadows and rounded corners.
+  regions for CSD shadows and rounded corners; bind `wp_presentation` for
+  hardware-timestamped `presented_fps()` reporting and opt-in refresh-interval
+  `calloop` timer pacing (`BERN_GPUI_FRAME_PACING` / kit default).
 - Linux/X11 (`gpui-pre-linux`): select XI 2.2 touch events for direct-touch
   devices, track contacts, and suppress their emulated pointer duplicates (not
   touchpads).
@@ -48,7 +54,13 @@ Changes are deliberately scoped to input delivery, real-time backdrop blur, and 
 - Apple Metal renderer (`gpui-pre-apple`): vendored for the element-level
   real-time `BackdropBlur` rendering pipeline on macOS.
 - wgpu renderer (`gpui-pre-wgpu`): vendored for the element-level real-time
-  `BackdropBlur` rendering pipeline on Linux and Windows.
+  `BackdropBlur` rendering pipeline on Linux and Windows, plus opt-in backend
+  selection (`BERN_WGPU_BACKEND`, including `vulkan-first` with hardware GPUs
+  ranked above software renderers), present-mode/latency/timing diagnostics
+  (`BERN_WGPU_PRESENT_MODE`, `BERN_WGPU_FRAME_LATENCY`, `BERN_WGPU_INFO`,
+  `BERN_WGPU_TIMING`), and opt-in asynchronous offscreen presentation
+  (`BERN_WGPU_ASYNC_PRESENT`) for non-GL backends with synchronous shutdown and
+  swapchain-reconfigure recovery.
 
 The Bern runtime manifest and generated application root manifests both patch
 these crates: Cargo does not apply a dependency's own `[patch.crates-io]` table.

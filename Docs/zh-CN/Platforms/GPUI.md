@@ -107,6 +107,14 @@ target/bern/gpui_macos/bin/tasks window screenshot --output gpui.png
 | `BERN_MEDIA_LOG=1` | 输出视频帧向内核传递的诊断信息。 |
 | `BERN_TRACE=<rules>` | 开启性能追踪（也可使用 `bern run --trace ...`）。 |
 | `BERN_GPUI_UNCAPPED=0\|1` | 覆盖 Linux Wayland 下的无帧回调限制调度（在 `niri` 下默认对活跃、可见且非交互式缩放的窗口启用；设为 `0` 可强制走标准 `wl_surface::frame` 回调，设为 `1` 可在其他 Wayland 合成器上显式启用）。 |
+| `BERN_GPUI_FRAME_PACING=0\|1` | 覆盖无帧回调限制模式下的 Wayland 刷新间隔 `calloop` 定时器节拍（`ui = "gpui"` 默认关闭，`ui = "gpui-md3e"` 在 Linux 上默认开启）。 |
+| `BERN_GPUI_UNCAPPED_PIN=0\|1` | 控制 `ui = "gpui-md3e"` 在 Linux 混合架构 CPU 上是否将 UI 主线程绑定至性能核（设为 `0`/`false`/`off`/`no` 可关闭）。 |
+| `BERN_GPUI_PROFILE=0\|1` | 每 120 次绘制向标准错误输出一次 GPUI 布局/预绘/绘制/输入/呈现阶段周期均值。 |
+| `BERN_WGPU_BACKEND=auto\|gl\|vulkan\|vulkan-first` | 覆盖 Linux（使用 `gpui-pre-wgpu` 的目标）的 wgpu 后端选择（`ui = "gpui-md3e"` 在 Linux 上默认 `vulkan-first`，且始终将硬件 GPU 排在软件渲染器之前）。 |
+| `BERN_WGPU_ASYNC_PRESENT=0\|1` | 控制非 OpenGL 后端是否启用异步离屏 wgpu 呈现（`ui = "gpui-md3e"` 在 Linux 上默认开启）。 |
+| `BERN_WGPU_PRESENT_MODE=<list>` | 以逗号分隔的 wgpu 呈现模式偏好列表（`immediate`、`mailbox`、`fifo_relaxed`、`fifo`）。 |
+| `BERN_WGPU_FRAME_LATENCY=<n>` | 覆盖 wgpu 表面的 `desired_maximum_frame_latency`（最小钳制为 `1`，默认 `2`）。 |
+| `BERN_WGPU_TIMING=0\|1` / `BERN_WGPU_INFO=0\|1` | 向标准错误输出每 120 帧的同步 wgpu 获取/渲染/呈现耗时均值，或初始表面呈现模式能力信息。 |
 
 ## 平台行为与适配要点
 
