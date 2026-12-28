@@ -280,7 +280,11 @@ extension BernHost {
     /// Windows of their own, floating panels and the primary can close; a
     /// covered sheet holds the sheets over it.
     func checkClosable(_ context: BernWindowContext) throws {
-        guard isNative(context.kindID) || context.kindID == primary || !isCovered(context) else {
+        guard isNative(context.kindID)
+            || context.kindID == primary
+            || platform.floatingWindows.contains(context.instanceSlot)
+            || !isCovered(context)
+        else {
             throw covered(context)
         }
     }
@@ -306,13 +310,16 @@ extension BernHost {
     /// Report a window: visible while its scene is on screen, its frame on
     /// the screen, focused when it appears active, its system window is key
     /// in an active scene and nothing covers it. Uncovered windows activate;
-    /// windows of their own, the primary and the top sheet close.
+    /// windows of their own, floating panels, the primary and the top sheet close.
     func reportFacts(_ context: BernWindowContext) {
         guard let handle, context.generation > 0 else { return }
         let window = context.platform.window
         let phase = context.platform.phase
         let covered = isCovered(context)
-        let closable = isNative(context.kindID) || context.kindID == primary || !covered
+        let closable = isNative(context.kindID)
+            || context.kindID == primary
+            || platform.floatingWindows.contains(context.instanceSlot)
+            || !covered
         let actions: UInt32 = (covered ? 0 : 1 << 0) | (closable ? 1 << 1 : 0)
         var frame = context.platform.frame
         if let window, let screen = window.windowScene?.screen {

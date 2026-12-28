@@ -910,7 +910,26 @@ fun BernFocusRegion(content: @Composable () -> Unit) {
 
 @Composable
 fun BernWindowDragArea(content: @Composable () -> Unit) {
-    content()
+    val onDrag = LocalBernFloatingWindowDrag.current
+    val onFocus = LocalBernFloatingWindowFocus.current
+    if (onDrag != null) {
+        Box(
+            Modifier.pointerInput(onDrag, onFocus) {
+                detectDragGestures(
+                    onDragStart = { onFocus?.invoke() },
+                    onDragEnd = { onDrag(0f, 0f, true) },
+                    onDragCancel = { onDrag(0f, 0f, true) },
+                ) { change, dragAmount ->
+                    change.consume()
+                    onDrag(dragAmount.x, dragAmount.y, false)
+                }
+            },
+        ) {
+            content()
+        }
+    } else {
+        content()
+    }
 }
 
 @Composable

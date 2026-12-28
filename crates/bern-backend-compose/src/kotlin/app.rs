@@ -98,6 +98,21 @@ impl Generator<'_> {
                         window.width.map(double).unwrap_or_else(|| "null".into()),
                         window.height.map(double).unwrap_or_else(|| "null".into())
                     )
+                } else if window.role == WindowRole::Utility {
+                    let mut size_args = String::new();
+                    if let Some(w) = window.width {
+                        size_args.push_str(&format!(", width = {}", double(w)));
+                    }
+                    if let Some(h) = window.height {
+                        size_args.push_str(&format!(", height = {}", double(h)));
+                    }
+                    if let Some(mw) = window.min_width {
+                        size_args.push_str(&format!(", minWidth = {}", double(mw)));
+                    }
+                    if let Some(mh) = window.min_height {
+                        size_args.push_str(&format!(", minHeight = {}", double(mh)));
+                    }
+                    size_args
                 } else {
                     String::new()
                 };

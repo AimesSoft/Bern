@@ -8107,9 +8107,9 @@ export class WindowManager {
       this.menuBarPortal = el("div", { class: "bern-menubar-portal" });
       bar.append(this.menuBarNav);
     }
-    // The window switcher exists only for floating windows, the only ones
-    // that can be minimized or hidden behind each other.
-    if (app.windows.some((kind) => kind.presentation === "floating")) {
+    // The window switcher exists only for explicit floating windows (not utility tool panels),
+    // the ones that can be minimized or hidden behind each other.
+    if (app.windows.some((kind) => kind.presentation === "floating" && (kind.switcher ?? !kind.utility))) {
       this.switcher = el("div", { class: "bern-switcher", role: "toolbar" });
       bindAttr(this.switcher, "aria-label", () => tr("bern.window.switcher"));
     }
@@ -8211,7 +8211,7 @@ export class WindowManager {
     this.order.get();
     this.switcher.replaceChildren();
     for (const kind of this.app.windows) {
-      if (kind.presentation !== "floating") continue;
+      if (kind.presentation !== "floating" || !(kind.switcher ?? !kind.utility)) continue;
       const openInstances = [...this.windows.values()].filter((candidate) => candidate.spec === kind);
       const entries = openInstances.length ? openInstances : [null];
       for (const win of entries) {
@@ -8453,9 +8453,23 @@ export class WindowManager {
     win.root = layer;
   }
 
-  /// A floating window: a movable, resizable panel with its own title bar.
+  /// A floating window: a movable, resizable panel with its own title bar
+  /// (or borderless when `chrome: borderless`, dragged via `WindowDragArea`).
   mountFloating(win, body) {
     const kind = win.spec;
+    if (kind.borderless) {
+      const element = el("section", {
+        class: "bern-window bern-window-floating bern-window-borderless",
+        role: "dialog",
+        "data-bern-window": kind.id,
+      }, body);
+      bindAttr(element, "aria-label", () => tr(kind.title));
+      win.element = element;
+      win.root = element;
+      this.draggableRegion(win, body);
+      if (kind.resizable) this.resizable(win);
+      return;
+    }
     const title = el("h1", { class: "bern-window-title", id: `bern-title-${kind.id}` });
     bindText(title, () => tr(kind.title));
     const button = (name, label, action) => {
