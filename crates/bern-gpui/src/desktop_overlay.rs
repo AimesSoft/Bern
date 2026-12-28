@@ -169,15 +169,18 @@ fn visual_char_units(text: &str) -> f32 {
 fn estimate_size(overlay: &Overlay) -> (f32, f32) {
     let mut text_w = 0.0_f32;
     let mut lines_h = 0.0_f32;
-    let mut count = 0usize;
-    for line in overlay.lines.iter().filter(|l| !l.text.is_empty()) {
+    for (count, line) in overlay
+        .lines
+        .iter()
+        .filter(|l| !l.text.is_empty())
+        .enumerate()
+    {
         if count > 0 {
             lines_h += LINE_GAP;
         }
         let est = visual_char_units(&line.text) * safe_font_size(line) + 28.0;
         text_w = text_w.max(est);
         lines_h += line_ruby_band(line) + line_body_height(line);
-        count += 1;
     }
     let bar_w = if has_buttons(overlay) {
         let n = overlay.buttons.len() as f32;
@@ -218,7 +221,7 @@ async fn handle_cmd(cmd: OverlayCmd, cx: &mut AsyncApp) {
             bern_ffi::overlay::update_rect(&id, None);
             let existing = OVERLAYS.with(|map| map.borrow_mut().remove(&id));
             if let Some(entry) = existing {
-                let _ = cx.update(|cx| {
+                cx.update(|cx| {
                     let _ = entry.handle.update(cx, |_, window, _| {
                         window.remove_window();
                     });
@@ -228,7 +231,7 @@ async fn handle_cmd(cmd: OverlayCmd, cx: &mut AsyncApp) {
         OverlayCmd::Lit(id, overlay) => {
             let handle = OVERLAYS.with(|map| map.borrow().get(&id).map(|e| e.handle));
             if let Some(handle) = handle {
-                let _ = cx.update(|cx| {
+                cx.update(|cx| {
                     let _ = handle.update(cx, |view, _, cx| {
                         view.overlay = overlay;
                         cx.notify();
@@ -239,7 +242,7 @@ async fn handle_cmd(cmd: OverlayCmd, cx: &mut AsyncApp) {
         OverlayCmd::Color(id, overlay, style) => {
             let handle = OVERLAYS.with(|map| map.borrow().get(&id).map(|e| e.handle));
             if let Some(handle) = handle {
-                let _ = cx.update(|cx| {
+                cx.update(|cx| {
                     let _ = handle.update(cx, |view, _, cx| {
                         view.overlay = overlay;
                         view.style = style;
@@ -253,7 +256,7 @@ async fn handle_cmd(cmd: OverlayCmd, cx: &mut AsyncApp) {
                 bern_ffi::overlay::update_rect(&id, None);
                 let existing = OVERLAYS.with(|map| map.borrow_mut().remove(&id));
                 if let Some(entry) = existing {
-                    let _ = cx.update(|cx| {
+                    cx.update(|cx| {
                         let _ = entry.handle.update(cx, |_, window, _| {
                             window.remove_window();
                         });
@@ -263,7 +266,7 @@ async fn handle_cmd(cmd: OverlayCmd, cx: &mut AsyncApp) {
             }
             let existing = OVERLAYS.with(|map| map.borrow().get(&id).map(|e| e.handle));
             if let Some(handle) = existing {
-                let _ = cx.update(|cx| {
+                cx.update(|cx| {
                     let _ = handle.update(cx, |view, window, cx| {
                         view.apply_show(overlay, style, window, cx);
                     });
@@ -456,6 +459,9 @@ async fn open_overlay_window(id: String, overlay: Overlay, style: TextStyle, cx:
     }
 }
 
+type InputRegionState = Option<Vec<Bounds<Pixels>>>;
+type CachedInputRegion = Rc<RefCell<Option<InputRegionState>>>;
+
 struct OverlayView {
     id: String,
     overlay: Overlay,
@@ -469,7 +475,7 @@ struct OverlayView {
     drag_applied_this_frame: bool,
     window_size: (f32, f32),
     screen_size: (f32, f32),
-    last_input_region: Rc<RefCell<Option<Option<Vec<Bounds<Pixels>>>>>>,
+    last_input_region: CachedInputRegion,
     locked_button_bounds: Rc<RefCell<Vec<Bounds<Pixels>>>>,
     button_hit_bounds: Rc<RefCell<Vec<Bounds<Pixels>>>>,
     measured_max_width: Rc<Cell<f32>>,
@@ -602,6 +608,7 @@ impl OverlayView {
 
 /// Parse Ruby JSON (`[[start, end, "reading"]]`) into validated, sorted,
 /// non-overlapping Unicode scalar spans.
+#[cfg(test)]
 pub(crate) fn parse_ruby_spans(text: &str, ruby: &str) -> Vec<(usize, usize, String)> {
     let line = Line {
         text: text.to_string(),

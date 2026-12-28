@@ -455,15 +455,14 @@ pub fn web_page(c: &Ctx, id: &'static str, props: WebPageProps, action: Option<A
     let on_close = action.map(|act| (act, c.clone()));
     #[cfg(target_os = "linux")]
     {
-        return c
-            .grow()
+        c.grow()
             .apply(div().relative().size_full().child(WaylandWebPageElement {
                 key,
                 window_id,
                 props,
                 on_close,
             }))
-            .into_any_element();
+            .into_any_element()
     }
     #[cfg(not(target_os = "linux"))]
     {

@@ -12,7 +12,7 @@ use gpui::{Keystroke, Modifiers, MouseButton, RenderImage};
 use std::collections::{HashMap, VecDeque};
 use std::ffi::CString;
 use std::os::fd::RawFd;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
@@ -201,7 +201,7 @@ impl WireEncoder {
     }
 
     pub(crate) fn finish(&mut self, start: usize) {
-        while self.buf.len() % 4 != 0 {
+        while !self.buf.len().is_multiple_of(4) {
             self.buf.push(0);
         }
         let total = (self.buf.len() - start) as u16;
@@ -231,7 +231,7 @@ impl WireEncoder {
         self.u32(len);
         self.buf.extend_from_slice(bytes);
         self.buf.push(0);
-        while self.buf.len() % 4 != 0 {
+        while !self.buf.len().is_multiple_of(4) {
             self.buf.push(0);
         }
     }
@@ -239,11 +239,12 @@ impl WireEncoder {
     pub(crate) fn array(&mut self, data: &[u8]) {
         self.u32(data.len() as u32);
         self.buf.extend_from_slice(data);
-        while self.buf.len() % 4 != 0 {
+        while !self.buf.len().is_multiple_of(4) {
             self.buf.push(0);
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn into_bytes(self) -> Vec<u8> {
         self.buf
     }
@@ -307,7 +308,7 @@ pub(crate) fn decode_header(buf: &[u8]) -> Option<(u32, u16, u16)> {
     let word = u32::from_ne_bytes([buf[4], buf[5], buf[6], buf[7]]);
     let opcode = (word & 0xFFFF) as u16;
     let size = (word >> 16) as u16;
-    if (size as usize) < 8 || (size as usize) % 4 != 0 {
+    if (size as usize) < 8 || !(size as usize).is_multiple_of(4) {
         return None;
     }
     Some((obj_id, opcode, size))
@@ -901,7 +902,7 @@ fn set_nonblock_cloexec(fd: RawFd) {
     }
 }
 
-fn create_unix_listener(path: &PathBuf) -> Option<RawFd> {
+fn create_unix_listener(path: &Path) -> Option<RawFd> {
     let cpath = CString::new(path.to_string_lossy().as_bytes()).ok()?;
     let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
     addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
@@ -2235,12 +2236,11 @@ fn run_server(
                 dead.push(idx);
                 continue;
             }
-            if (revents & libc::POLLIN) != 0 {
-                if recv_with_fds(client.fd, &mut client.read_buf, &mut client.recv_fds).is_err()
-                    || !client.process_messages(&pages, &mut pending_keys)
-                {
-                    dead.push(idx);
-                }
+            if (revents & libc::POLLIN) != 0
+                && (recv_with_fds(client.fd, &mut client.read_buf, &mut client.recv_fds).is_err()
+                    || !client.process_messages(&pages, &mut pending_keys))
+            {
+                dead.push(idx);
             }
         }
         for idx in dead.into_iter().rev() {
