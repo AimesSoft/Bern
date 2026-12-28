@@ -626,12 +626,18 @@ mod imp {
             0
         };
         let palette_bytes = if bpp <= 8 {
-            let entries = if clr_used > 0 { clr_used } else { 1usize << bpp };
+            let entries = if clr_used > 0 {
+                clr_used
+            } else {
+                1usize << bpp
+            };
             entries * 4
         } else {
             clr_used * 4
         };
-        let pixel_offset = header_size.checked_add(masks_extra)?.checked_add(palette_bytes)?;
+        let pixel_offset = header_size
+            .checked_add(masks_extra)?
+            .checked_add(palette_bytes)?;
         if dib.len() < pixel_offset {
             return None;
         }
@@ -921,7 +927,10 @@ mod imp {
     pub(super) fn has_clipboard_image() -> Result<bool, CommandError> {
         for (prog, args) in [
             ("wl-paste", &["--list-types"][..]),
-            ("xclip", &["-o", "-selection", "clipboard", "-t", "TARGETS"][..]),
+            (
+                "xclip",
+                &["-o", "-selection", "clipboard", "-t", "TARGETS"][..],
+            ),
         ] {
             if let Ok(output) = Command::new(prog).args(args).output()
                 && output.status.success()
@@ -956,10 +965,7 @@ mod imp {
         for mime in ["image/jpeg", "image/webp", "image/gif"] {
             for (prog, args) in [
                 ("wl-paste", vec!["--no-newline", "--type", mime]),
-                (
-                    "xclip",
-                    vec!["-o", "-selection", "clipboard", "-t", mime],
-                ),
+                ("xclip", vec!["-o", "-selection", "clipboard", "-t", mime]),
             ] {
                 if let Ok(output) = Command::new(prog).args(&args).output()
                     && output.status.success()
@@ -1084,8 +1090,8 @@ mod imp {
 }
 
 use imp::{
-    can_open_url, copy_image, copy_text, open_path, open_url, read_clipboard_image, reveal_path,
-    system_fonts,
+    can_open_url, copy_image, copy_text, has_clipboard_image, open_path, open_url,
+    read_clipboard_image, reveal_path, system_fonts,
 };
 
 #[cfg(test)]

@@ -1026,7 +1026,7 @@ impl bern_ffi::platform::Services for Services {
                 let check = || -> String {
                     let has = gtk::gdk::Display::default().is_some_and(|display| {
                         let formats = display.clipboard().formats();
-                        formats.contain_gtype(gtk::gdk::Texture::static_type())
+                        formats.contains_type(gtk::gdk::Texture::static_type())
                             || formats.contain_mime_type("image/png")
                             || formats.contain_mime_type("image/jpeg")
                             || formats.contain_mime_type("image/webp")
