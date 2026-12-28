@@ -622,9 +622,10 @@ fn split_pane_scroll_native_view_and_row_divider_layout_rules() {
         ".bern-hstack > .bern-layers:is(.bern-fill-height, .bern-layout-height):not(.bern-sized-height):is(.bern-fill-width, .bern-layout-width):not(.bern-sized-width) {\n  grid-template-columns: minmax(0, 100%);\n}",
         ".bern-search-results, .bern-split-first, .bern-split-second) > :is(.bern-fill-width, .bern-layout-width):not(.bern-inspector, .bern-sized-width) {\n  align-self: stretch;\n  width: auto;\n}",
         ":is(.bern-split-first, .bern-split-second) > :is(.bern-fill-height, .bern-layout-height):not(.bern-inspector, .bern-sized-height) {\n  flex: 1 1 0;\n  min-height: 0;\n}",
-        ".bern-vstack > :is(.bern-scroll, .bern-split-pane):not(.bern-sized-height) {\n  flex: 1 1 0;\n  min-height: 0;\n}",
-        ":is(.bern-modal, .bern-window-dialog):not(.bern-sized-height) .bern-vstack > .bern-scroll:not(.bern-sized-height) {\n  flex: 1 1 auto;\n}",
-        ".bern-popover-panel:not(.bern-sized-height) .bern-vstack:not(.bern-sized-height) > .bern-scroll:not(.bern-sized-height) {\n  flex: 1 1 auto;\n}",
+        ".bern-vstack > :is(.bern-scroll:not(.bern-scroll-horizontal), .bern-split-pane):not(.bern-sized-height) {\n  flex: 1 1 0;\n  min-height: 0;\n}",
+        ".bern-vstack > .bern-scroll-horizontal:not(.bern-sized-height) {\n  flex: 0 0 auto;\n}",
+        ":is(.bern-modal, .bern-window-dialog):not(.bern-sized-height) .bern-vstack > .bern-scroll:not(.bern-scroll-horizontal, .bern-sized-height) {\n  flex: 1 1 auto;\n}",
+        ".bern-popover-panel:not(.bern-sized-height) .bern-vstack:not(.bern-sized-height) > .bern-scroll:not(.bern-scroll-horizontal, .bern-sized-height) {\n  flex: 1 1 auto;\n}",
         ".bern-hstack > :is(.bern-fill-height, .bern-layout-height):not(.bern-sized-height) {\n  align-self: stretch;\n  min-height: 0;\n}",
         ".bern-vstack > .bern-layers:not(.bern-fill-height, .bern-layout-height) {\n  flex-shrink: 0;\n}",
     ] {

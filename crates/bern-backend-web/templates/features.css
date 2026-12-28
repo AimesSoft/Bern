@@ -64,7 +64,6 @@
 }
 
 .bern-canvas.bern-fill-height {
-  flex: 1 1 auto;
   align-self: stretch;
 }
 
@@ -179,20 +178,25 @@
   min-height: 0;
 }
 
-/* Inside a bounded column, scroll views and split panes take the remaining
-   height rather than expanding from their full content size and pushing
-   fixed siblings out of view. Unsized modals, dialogs, and popovers keep
-   `auto` basis so they still size to their content up to their max-height. */
-.bern-vstack > :is(.bern-scroll, .bern-split-pane):not(.bern-sized-height) {
+/* Inside a bounded column, vertical scroll views and split panes take the
+   remaining height rather than expanding from their full content size and
+   pushing fixed siblings out of view. Horizontal scroll strips keep their
+   intrinsic height so they neither collapse to 0 px inside an outer vertical
+   scroll view nor steal the remaining height of a bounded column/modal. */
+.bern-vstack > :is(.bern-scroll:not(.bern-scroll-horizontal), .bern-split-pane):not(.bern-sized-height) {
   flex: 1 1 0;
   min-height: 0;
 }
 
-:is(.bern-modal, .bern-window-dialog):not(.bern-sized-height) .bern-vstack > .bern-scroll:not(.bern-sized-height) {
+.bern-vstack > .bern-scroll-horizontal:not(.bern-sized-height) {
+  flex: 0 0 auto;
+}
+
+:is(.bern-modal, .bern-window-dialog):not(.bern-sized-height) .bern-vstack > .bern-scroll:not(.bern-scroll-horizontal, .bern-sized-height) {
   flex: 1 1 auto;
 }
 
-.bern-popover-panel:not(.bern-sized-height) .bern-vstack:not(.bern-sized-height) > .bern-scroll:not(.bern-sized-height) {
+.bern-popover-panel:not(.bern-sized-height) .bern-vstack:not(.bern-sized-height) > .bern-scroll:not(.bern-scroll-horizontal, .bern-sized-height) {
   flex: 1 1 auto;
 }
 
@@ -686,6 +690,7 @@
 .bern-vstack > .bern-sized-height,
 .bern-hstack > .bern-fixed-width,
 .bern-vstack > .bern-fixed-height {
+  flex-grow: 0;
   flex-shrink: 0;
 }
 
