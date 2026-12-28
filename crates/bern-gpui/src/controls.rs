@@ -2225,7 +2225,11 @@ pub(crate) fn keystroke_pressed(keystroke: &gpui::Keystroke, cx: &mut App) {
     }
     let plain =
         !keystroke.modifiers.platform && !keystroke.modifiers.control && !keystroke.modifiers.alt;
-    if plain && any_text_focused() && keystroke.key != "escape" {
+    let standard_text_edit = matches!(
+        formatted.as_str(),
+        "cmd-x" | "cmd-c" | "cmd-v" | "cmd-a" | "ctrl-x" | "ctrl-c" | "ctrl-v" | "ctrl-a"
+    );
+    if (plain || standard_text_edit) && any_text_focused() && keystroke.key != "escape" {
         return;
     }
     run_shortcut(&formatted, cx);

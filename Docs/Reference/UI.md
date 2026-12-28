@@ -342,7 +342,7 @@ On macOS and iOS it is SwiftUI's `Table`, on GTK a `GtkColumnView`, on Qt 6 a so
 ## Clipboard
 
 - `paste: draft.text` on `Button`, `IconButton`, `MenuItem` and `CommandItem` first puts the text from the clipboard into that draft and then runs the action; when the clipboard holds no text, it does neither. Mutually exclusive with `pick`.
-- The engine puts text on the clipboard with `bern::platform::copy_text(text)`, writes PNG image bytes with `bern::platform::copy_image(png_bytes)`, and reads clipboard images as PNG bytes with `bern::platform::read_clipboard_image()` (returning `Ok(None)` when the clipboard holds no image); all three can be called from any engine thread.
+- The engine puts text on the clipboard with `bern::platform::copy_text(text)`, writes PNG image bytes with `bern::platform::copy_image(png_bytes)`, checks whether the system clipboard currently holds an image without decoding or triggering intrusive paste prompts via `bern::platform::has_clipboard_image()`, and reads clipboard images as PNG bytes with `bern::platform::read_clipboard_image()` (returning `Ok(None)` when the clipboard holds no image); all four can be called from any engine thread.
 
 ```rust
 Button(id: import, label: tr! { "zh-Hans" => "从剪贴板导入", "en" => "Import from the Clipboard" }, paste: draft.pasted) => app.import_links(draft.pasted)

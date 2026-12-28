@@ -342,7 +342,7 @@ macOS 与 iOS 是 SwiftUI 的 `Table`，GTK 是 `GtkColumnView`，Qt 6 是可排
 ## 剪贴板
 
 - `Button`、`IconButton`、`MenuItem` 与 `CommandItem` 的 `paste: draft.text` 先把剪贴板里的文字放进该草稿，再运行动作；剪贴板里没有文字时两者都不做。与 `pick` 二选一。
-- 引擎用 `bern::platform::copy_text(text)` 把文字放上剪贴板，用 `bern::platform::copy_image(png_bytes)` 写入 PNG 图像字节，用 `bern::platform::read_clipboard_image()` 读取剪贴板图像并返回 PNG 字节（剪贴板无图时返回 `Ok(None)`）；三者均可从任意引擎线程调用。
+- 引擎用 `bern::platform::copy_text(text)` 把文字放上剪贴板，用 `bern::platform::copy_image(png_bytes)` 写入 PNG 图像字节，用 `bern::platform::has_clipboard_image()` 轻量探测系统剪贴板是否包含图像（无需整图解码，也不触发移动端粘贴权限弹窗），用 `bern::platform::read_clipboard_image()` 读取剪贴板图像并返回 PNG 字节（剪贴板无图时返回 `Ok(None)`）；四者均可从任意引擎线程调用。
 
 ```rust
 Button(id: import, label: tr! { "zh-Hans" => "从剪贴板导入", "en" => "Import from the Clipboard" }, paste: draft.pasted) => app.import_links(draft.pasted)

@@ -12399,16 +12399,49 @@ enum BernPlainShortcutMonitor {
         return true
     }
 
+    private static func isStandardPasteboardCommand(_ event: NSEvent, flags: NSEvent.ModifierFlags) -> Bool {
+        guard flags == .command else { return false }
+        guard let ch = event.charactersIgnoringModifiers?.lowercased(), ch.count == 1 else { return false }
+        return ch == "x" || ch == "c" || ch == "v"
+    }
+
     private static func handle(_ event: NSEvent) -> Bool {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        // Modified shortcuts (Cmd/Ctrl/Option) already route through AppKit's
-        // key-equivalent dispatch ahead of focused buttons and keep native
-        // menu bar feedback.
-        guard flags.isDisjoint(with: [.command, .control, .option]) else { return false }
+        let isPlain = flags.isDisjoint(with: [.command, .control, .option])
+        let isPasteboardCmd = !isPlain && isStandardPasteboardCommand(event, flags: flags)
+        // Modified shortcuts (Cmd/Ctrl/Option) normally route through AppKit's
+        // key-equivalent dispatch ahead of focused buttons and keep native menu
+        // bar feedback. However, standard pasteboard keys (Cmd+X/C/V) collide
+        // with the system Edit menu's `.pasteboard` group when no native text
+        // control is focused, so dispatch enabled app-registered handlers here.
+        guard isPlain || isPasteboardCmd else { return false }
         guard !isTextEditing(in: event.window) else { return false }
 
         let owner = ownerContext(for: event.window)
         guard canIntercept(event: event, owner: owner) else { return false }
+
+        if isPasteboardCmd {
+            if let owner {
+                for entry in owner.mountedShortcuts.reversed() {
+                    guard entry.enabled,
+                          let shortcut = entry.shortcut,
+                          BernShortcuts.matches(event: event, shortcut: shortcut)
+                    else { continue }
+                    if !entry.quiet {
+                        owner.wakeIdle?()
+                    }
+                    entry.action()
+                    return true
+                }
+            }
+            if event.window?.sheetParent == nil,
+               let menuMatch = BernMenuItems.matchingShortcut(for: event) {
+                owner?.wakeIdle?()
+                menuMatch.action()
+                return true
+            }
+            return false
+        }
 
         // Let an open popover dismiss on Escape before any window Escape shortcut.
         if event.keyCode == 53, let owner, !owner.popoverStack.isEmpty {

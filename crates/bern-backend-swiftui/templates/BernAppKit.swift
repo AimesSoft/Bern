@@ -8070,7 +8070,7 @@ enum BernClipboard {
         board.setString(text, forType: .string)
     }
 
-    static func copyImage(_ pngData: Data) {
+    nonisolated static func copyImage(_ pngData: Data) {
         let board = NSPasteboard.general
         board.clearContents()
         board.setData(pngData, forType: .png)
@@ -8079,11 +8079,29 @@ enum BernClipboard {
         }
     }
 
+    /// Lightweight check for whether the pasteboard currently contains an image.
+    nonisolated static func hasImage() -> Bool {
+        let board = NSPasteboard.general
+        if let types = board.types {
+            if types.contains(.png) || types.contains(.tiff) {
+                return true
+            }
+        }
+        return board.canReadObject(forClasses: [NSImage.self], options: nil)
+    }
+
     /// Read PNG bytes from the pasteboard, converting TIFF/image payloads to PNG when needed.
     nonisolated static func readImagePNG() -> Data? {
         let board = NSPasteboard.general
         if let png = board.data(forType: .png), !png.isEmpty { return png }
         if let tiff = board.data(forType: .tiff),
+           let rep = NSBitmapImageRep(data: tiff),
+           let png = rep.representation(using: .png, properties: [:])
+        {
+            return png
+        }
+        if let image = NSImage(pasteboard: board),
+           let tiff = image.tiffRepresentation,
            let rep = NSBitmapImageRep(data: tiff),
            let png = rep.representation(using: .png, properties: [:])
         {

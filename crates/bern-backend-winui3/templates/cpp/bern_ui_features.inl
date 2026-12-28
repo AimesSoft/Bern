@@ -3014,8 +3014,10 @@ inline bool DispatchWindowShortcut(Win* win, xaml::FrameworkElement const& scope
     if (fromPopover && targetKey == VirtualKey::Escape) return false;
     auto held = HeldModifiers();
     bool plain = (held & (VirtualKeyModifiers::Control | VirtualKeyModifiers::Menu)) == VirtualKeyModifiers::None;
+    bool standardTextEdit = held == VirtualKeyModifiers::Control &&
+        (targetKey == VirtualKey::X || targetKey == VirtualKey::C || targetKey == VirtualKey::V || targetKey == VirtualKey::A);
     if (HasOpenBlockingPopup(scopeRoot)) return false;
-    if (plain && TextControlFocused(scopeRoot)) return false;
+    if ((plain || standardTextEdit) && TextControlFocused(scopeRoot)) return false;
     // Active `Shortcut(hold:)` entries own their key's tap/hold lifecycle.
     for (auto const& hold : win->holdShortcuts) {
         if (hold && hold->key == targetKey && hold->modifiers == held && (!hold->active || hold->active())) {
