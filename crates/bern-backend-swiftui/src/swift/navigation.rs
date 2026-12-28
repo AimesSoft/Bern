@@ -587,7 +587,13 @@ impl Generator<'_> {
                 ".navigationDestination(for: {route_type}.self) {{ {var} in"
             ));
             out.open("BernDetailContent {");
-            self.nodes(out, &destination.children, &inner);
+            let dest_ctx = Ctx {
+                local_scope_depth: inner.local_scope_depth + 1,
+                in_outline_root: false,
+                in_chunk_root: false,
+                ..inner.clone()
+            };
+            self.nodes(out, &destination.children, &dest_ctx);
             out.close("}");
             out.close("}");
         }

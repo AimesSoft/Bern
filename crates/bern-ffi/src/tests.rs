@@ -1275,6 +1275,17 @@ fn a_platform_request_the_user_refused_says_so() {
     assert!(answer(0).is_ok());
     assert_eq!(answer(2).unwrap_err().code, "refused");
     assert_eq!(answer(1).unwrap_err().code, "platform_unavailable");
+
+    let video_answer = |status: usize| {
+        let host = HostPlatform {
+            context: status,
+            request: answering,
+        };
+        bern_command::platform::Services::request(&host, "save_video", "/tmp/a.mp4", "")
+    };
+    assert!(video_answer(0).is_ok());
+    assert_eq!(video_answer(2).unwrap_err().code, "refused");
+    assert_eq!(video_answer(1).unwrap_err().code, "platform_unavailable");
 }
 
 #[test]

@@ -673,6 +673,7 @@ struct BernIconChoice: ViewModifier {
 
 enum BernPhotos {
     static func save(_ path: String) -> Int32 { 1 }
+    static func saveVideo(_ path: String, writeReply: (String) -> Void) -> Int32 { 1 }
 }
 
 @MainActor

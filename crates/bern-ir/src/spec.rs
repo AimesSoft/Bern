@@ -1718,9 +1718,12 @@ pub const COMPONENTS: &[ComponentSpec] = &[
                 opt("default_focus", PropKind::Flag),
                 opt("clears", PropKind::TextField),
                 opt("window_drag", PropKind::Bool),
+                opt("repeat", PropKind::Bool),
+                opt("repeat_delay", PropKind::Number),
+                opt("repeat_interval", PropKind::Number),
             ],
             Children::Any,
-            "Button bound to a registered command; with one child, the child is what it shows and `label` its accessible name; `width: fill` stretches the system button across its container; with `pick`, it first asks for file(s) of `files` (multiple when bound to `Vec<MediaSource>`) and runs the action once chosen; with `save`, it asks for a save destination (optionally prefilled with `suggested_name:`) and runs the action once chosen; with `paste: draft.text`, it first puts the text on the clipboard into that draft and runs the action when there was some; `default_focus: true` starts the focus on it when it appears (a television's remote, or a keyboard); `clears: draft.text` empties that draft after the action and gives the keyboard back to the window, as a composer's send button does; with `window_drag: true`, dragging past the drag threshold while the window is not fullscreen moves the window and cancels single/double clicks while short clicks keep normal activation",
+            "Button bound to a registered command; with one child, the child is what it shows and `label` its accessible name; `width: fill` stretches the system button across its container; with `pick`, it first asks for file(s) of `files` (multiple when bound to `Vec<MediaSource>`) and runs the action once chosen; with `save`, it asks for a save destination (optionally prefilled with `suggested_name:`) and runs the action once chosen; with `paste: draft.text`, it first puts the text on the clipboard into that draft and runs the action when there was some; `default_focus: true` starts the focus on it when it appears (a television's remote, or a keyboard); `clears: draft.text` empties that draft after the action and gives the keyboard back to the window, as a composer's send button does; with `window_drag: true`, dragging past the drag threshold while the window is not fullscreen moves the window and cancels single/double clicks while short clicks keep normal activation; with `repeat: true`, holding the button pressed fires its action repeatedly after `repeat_delay` seconds (0.35 unless given) every `repeat_interval` seconds (0.1 unless given) without firing an extra click on release, while short taps and keyboard activation fire once as usual",
         )
     },
     ComponentSpec {
@@ -1752,9 +1755,12 @@ pub const COMPONENTS: &[ComponentSpec] = &[
                 opt("files", PropKind::FileKinds),
                 opt("paste", PropKind::TextField),
                 opt("default_focus", PropKind::Flag),
+                opt("repeat", PropKind::Bool),
+                opt("repeat_delay", PropKind::Number),
+                opt("repeat_interval", PropKind::Number),
             ],
             Children::None,
-            "Icon-only button with an accessible name; `color` draws its icon in that theme role; `icon_progress` colors the actual icon in the theme accent from top to bottom (0–1, non-finite values treated as zero); `badge_icon` overlays a small icon at its bottom-right, shown unless `badge_visible` is false; these decorations never change layout or hit testing; `prominence: plain` draws no background, as the icons at the foot of a sidebar; `height` makes it a round system button of that diameter; `pick` asks for file(s), `save` asks for a save destination, and `paste` reads the clipboard as `Button` does; `default_focus: true` starts the focus on it as `Button` does",
+            "Icon-only button with an accessible name; `color` draws its icon in that theme role; `icon_progress` colors the actual icon in the theme accent from top to bottom (0–1, non-finite values treated as zero); `badge_icon` overlays a small icon at its bottom-right, shown unless `badge_visible` is false; these decorations never change layout or hit testing; `prominence: plain` draws no background, as the icons at the foot of a sidebar; `height` makes it a round system button of that diameter; `pick` asks for file(s), `save` asks for a save destination, and `paste` reads the clipboard as `Button` does; `default_focus: true` starts the focus on it as `Button` does; `repeat`, `repeat_delay`, and `repeat_interval` repeat the action while held as `Button` does",
         )
     },
     ComponentSpec {

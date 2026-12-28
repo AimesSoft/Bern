@@ -621,7 +621,13 @@ impl Generator<'_> {
             // A group's modifier applies to each of its views: every
             // item takes the cell's height.
             out.open("SwiftUI.Group {");
-            self.nodes(out, &element.children, ctx);
+            let grid_ctx = Ctx {
+                in_fixed_grid_cells: true,
+                in_outline_root: false,
+                in_chunk_root: false,
+                ..ctx.clone()
+            };
+            self.nodes(out, &element.children, &grid_ctx);
             out.close("}");
             out.line(".bernGridCell()");
         }
@@ -1283,7 +1289,13 @@ impl Generator<'_> {
                 double(element.number("gap").unwrap_or(0.0)),
                 double(element.number("more_height").unwrap_or(22.0)),
             ));
-            self.nodes(out, &element.children, ctx);
+            let item_ctx = Ctx {
+                local_scope_depth: ctx.local_scope_depth + 1,
+                in_outline_root: false,
+                in_chunk_root: false,
+                ..ctx.clone()
+            };
+            self.nodes(out, &element.children, &item_ctx);
             out.close("}");
         }
     }
@@ -1309,6 +1321,9 @@ impl Generator<'_> {
                 out.open("SwiftUI.Group {");
                 let item_ctx = Ctx {
                     scroll_items: false,
+                    local_scope_depth: ctx.local_scope_depth + 1,
+                    in_outline_root: false,
+                    in_chunk_root: false,
                     ..ctx.clone()
                 };
                 self.nodes(out, &element.children, &item_ctx);

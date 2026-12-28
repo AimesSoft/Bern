@@ -7,7 +7,10 @@
 
 pub use crate::chrome::Frame;
 pub use crate::ctx::{Act, Commit, Content, Ctx, Field, Model, Press, Win};
-pub use crate::gestures::ButtonGesture;
+pub use crate::gestures::{
+    ButtonGesture, RepeatConfig, button_gesture_suppressing_release, cancel_button_gesture,
+    dispatch_button_gesture_click,
+};
 pub use crate::icons::Assets;
 pub use crate::look::{Colors, ControlSize, ControlStyle, Look, Shape};
 pub use crate::session::{Actions, Control, Select};

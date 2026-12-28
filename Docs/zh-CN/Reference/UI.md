@@ -260,7 +260,7 @@ Tabs(id: tv_tabs, selection: draft.page) {
 - `shortcut:` 与 `Shortcut(key:)` 可以绑定文本，快捷键跟随它：`shortcut: app.keys.open`。文本按快捷键的写法读取（`cmd+shift+o`），空文本或读不成快捷键时没有快捷键。引擎用 `bern::shortcut::parse_shortcut` 规范化用户选的键，用 `bern::shortcut::same_keys` 判断两段键是不是同一组按键。
 - `ShortcutInput(id:, label:, current: app.keys.x) => app.set_key(app.keys.x)` 是改键的按钮：显示当前快捷键（没有时显示 `empty`），按下后等待新的组合键（显示 `prompt`），Esc 保持原样，单独按 Delete 清空；等待时按键不触发其他快捷键。冲突、保存与恢复默认由应用的引擎处理。
 - `WindowSet` 里的 `MenuBar` 是应用的菜单：`CommandMenu(label:)` 是自己的菜单，`CommandMenu(role: file)` 等把项加进系统的同名菜单，嵌套的 `CommandMenu` 是子菜单，`Divider` 分组；`CommandItem` 有动作、`shortcut`、`enabled`（变灰）、`checked`（打勾）与 `pick`。菜单项读写的草稿属于主窗口，根组件用 `#[session]` 参数声明。
-- macOS、iPadOS（原生 SwiftUI `.commands` 顶部菜单栏与外接键盘快捷键 HUD）、Windows（WinUI 3 / XAML Islands 原生 `MenuBar`）、Linux（GTK 4 原生 `PopoverMenuBar` + `gio::Menu`，以及 Qt 6 `QMenuBar` / 弹出菜单）和桌面宽屏网页浏览器（顶部 `<nav role="menubar">`，支持多级子菜单与全局快捷键）均显示菜单栏；iPhone、窄屏网页视口、tvOS、watchOS 与 Android 接受声明但不显示（不警告）。`window.menu_bar` 在 macOS、Windows 与 Linux 上于构建期折叠为 `true`，在 tvOS、watchOS 与 Android 上折叠为 `false`，在 iOS（iPad 多窗口/窗口化模式下为 `true`，单窗口全屏模式与 iPhone 下为 `false`）与网页（声明了 `MenuBar` 且处于桌面宽屏视口时为 `true`，窄屏时为 `false`）上保留至运行时求值。
+- macOS、iPadOS（原生 UIKit `UIMenuBuilder` 顶部菜单栏与外接键盘快捷键 HUD）、Windows（WinUI 3 / XAML Islands 原生 `MenuBar`）、Linux（GTK 4 原生 `PopoverMenuBar` + `gio::Menu`，以及 Qt 6 `QMenuBar` / 弹出菜单）和桌面宽屏网页浏览器（顶部 `<nav role="menubar">`，支持多级子菜单与全局快捷键）均显示菜单栏；iPhone、窄屏网页视口、tvOS、watchOS 与 Android 接受声明但不显示（不警告）。`window.menu_bar` 在 macOS、Windows 与 Linux 上于构建期折叠为 `true`，在 tvOS、watchOS 与 Android 上折叠为 `false`，在 iOS（iPad 多窗口/窗口化模式下为 `true`，单窗口全屏模式与 iPhone 下为 `false`）与网页（声明了 `MenuBar` 且处于桌面宽屏视口时为 `true`，窄屏时为 `false`）上保留至运行时求值。
 - 在 Windows 与 Linux 上，窗口内嵌的 `MenuBar` 仅挂载到主标准窗口（不会挂载到次级、对话框、工具或设置窗口）。当主 `Window` 同时声明 `chrome: unified` 与 `MenuBar` 时，Windows（WinUI 3）将原生 `MenuBar` 融合进 `TitleBar` 单层显示，与窗口图标、页面工具栏、拖拽区及原生最小化/最大化/关闭按钮并排（省略重复标题文字，同时保留系统窗口标题）；Linux GTK 4 将原生 `PopoverMenuBar` 放入 `adw::HeaderBar` 起始侧，在页面未声明自身标题时隐藏重复的居中窗口标题（若 `SplitView` 隐藏外层顶栏则回落到内容区顶部）；Linux Qt 6 启用 `Qt::FramelessWindowHint`、四边四角 `startSystemResize` 与窗口化 `1px` `control.border` 描边，将 `MenuBar` 与 `WindowDragArea`、`WindowButtons` 融合成单行 `32px` 顶栏（无 `MenuBar` 时由 `36px` `Header` 承担拖拽与三大键，`immersive` 时自动隐藏）。XAML Islands 仍在系统标题栏下方独立显示原生 `MenuBar`，macOS 保持系统屏幕顶部菜单栏不变。
 
 ```rust
@@ -350,7 +350,7 @@ Button(id: import, label: tr! { "zh-Hans" => "从剪贴板导入", "en" => "Impo
 
 ## 相册
 
-`[app].photos = true` 让引擎用 `bern::platform::save_image(path)` 把一张 PNG 或 JPEG 存到系统保存用户照片的地方，供其他应用选用。iOS 第一次会询问用户，原因按每种支持的语言写好；Android 10 及以上不需要权限。调用会等系统的回答，引擎应在工作线程上调用；`refused` 表示用户没有允许，其他平台回答 `platform_unavailable`。
+`[app].photos = true` 让引擎用 `bern::platform::save_image(path)` 保存图片（PNG 或 JPEG），或用 `bern::platform::save_video(path)` 保存视频（如 MP4 或 MOV）到系统媒体库，供其他应用选用：iOS 存入系统相册（第一次会询问用户，原因按每种支持的语言写好），Android 10 及以上分别存入 `MediaStore` 的“图片”与“影片”目录（不需要额外权限）。调用会等待系统回答，引擎应在工作线程上调用；`refused` 表示用户没有允许，其他平台回答 `platform_unavailable`。
 
 ## 系统字体、外部链接与文件定位
 
@@ -403,6 +403,8 @@ Video(id: screen, player: players.main, controls: none, label: tr! { "zh-Hans" =
 在 `Button` 上，指针按下后先等是否还有第二下，再执行按钮的动作或 `DoubleTap` 的动作之一。在其他元素上，单击仍交给里面的控件。
 
 在桌面端，`Button` 还支持可选布尔属性 `window_drag: <bool>`（默认 `false`）。当 `window_drag` 为 `true` 且当前窗口**非全屏**时，按下鼠标左键并拖动超过拖拽阈值（4 pt/px）会启动系统原生窗口移动，并取消本次单击与 `DoubleTap`；若未超过阈值即松手，则完整保留原有的单击与 `DoubleTap` 消歧逻辑（不触发标题栏双击缩放）；处于全屏或 `window_drag` 为 `false` 时，单击与双击照常执行。Web、移动端及不支持系统拖窗的目标会安全忽略该属性。
+
+`Button` 与 `IconButton` 均支持可选布尔属性 `repeat: <bool>`（默认 `false`），以及可选的 `repeat_delay: <秒数>`（默认 `0.35`，须大于 `0`）与 `repeat_interval: <秒数>`（默认 `0.1`，须大于 `0`）。当 `repeat` 为 `true` 且按钮处于启用状态时，按住满 `repeat_delay` 后会立即触发一次动作，随后每隔 `repeat_interval` 持续触发，且松手时不会额外再触发一次单击；短按松手与键盘激活仍按常规单次触发。松手、指针移出按钮、滚动接管、窗口失焦、按钮变为禁用或 `repeat` 切为 `false` 时会立即停止连发。在触屏目标上，启用 `repeat` 的按钮会自动抑制触屏长按 Tooltip，避免长按提示打断连发；桌面悬停提示与非连发按钮不受影响。`repeat` 不能与 `pick`、`save`、`paste`、`window_drag` 或 `DoubleTap` 同时使用。
 
 ### 悬停（Hover）
 

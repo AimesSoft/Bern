@@ -686,6 +686,11 @@ void Toast(Parent const& /*p*/, Ctx const& c, ToastProps props) {
 // ---------------------------------------------------------------------------
 // Interactive controls: Button, ContentButton, IconButton, TextInput, NumberInput
 
+static int RepeatDurationMs(double seconds, double fallback) {
+    double resolved = (std::isfinite(seconds) && seconds > 0.0) ? seconds : fallback;
+    return std::max(1, static_cast<int>(std::lround(resolved * 1000.0)));
+}
+
 static void BuildButtonCommon(Parent const& p, Ctx const& c, ButtonProps const& props, Build children) {
     static constexpr char const* kFallbackBtnQml = R"QML(
 import QtQuick
@@ -821,13 +826,140 @@ Button { }
         uint64_t suppressedGen = 0;
         QPointF origin;
     };
+    struct RepeatState {
+        bool live = true;
+        bool active = false;
+        bool repeated = false;
+        bool suppressed = false;
+        bool isTouch = false;
+        int touchPointId = -1;
+        uint64_t gen = 0;
+        uint64_t suppressedGen = 0;
+        QPointF origin;
+        QPointer<QTimer> timer;
+    };
     auto dragState = props.windowDrag ? std::make_shared<DragState>() : nullptr;
+    auto repeatState = props.repeat ? std::make_shared<RepeatState>() : nullptr;
+    std::weak_ptr<bool> winAlive = c.win ? std::weak_ptr<bool>(c.win->life) : std::weak_ptr<bool>();
 
-    if (dragState) {
-        ConnectQml(btn, SIGNAL(clicked()), btn, [invoke, dragState] {
-            if (dragState->suppressed) {
+    std::function<void(bool)> stopRepeat;
+    std::function<void()> clearRepeatSuppressed;
+    std::function<void(bool, int, QPointF const&)> armRepeat;
+
+    if (repeatState) {
+        int delayMs = RepeatDurationMs(props.repeatDelay, 0.35);
+        int intervalMs = RepeatDurationMs(props.repeatInterval, 0.1);
+        auto* timer = new QTimer(btn);
+        repeatState->timer = timer;
+
+        stopRepeat = [repeatState, weak](bool scheduleUnsuppress) {
+            ++repeatState->gen;
+            repeatState->active = false;
+            repeatState->repeated = false;
+            if (repeatState->timer) repeatState->timer->stop();
+            if (scheduleUnsuppress && repeatState->suppressed) {
+                uint64_t gen = repeatState->suppressedGen;
+                if (weak) {
+                    QTimer::singleShot(0, weak.data(), [repeatState, gen] {
+                        if (repeatState->suppressedGen == gen) repeatState->suppressed = false;
+                    });
+                } else {
+                    QTimer::singleShot(0, [repeatState, gen] {
+                        if (repeatState->suppressedGen == gen) repeatState->suppressed = false;
+                    });
+                }
+            }
+        };
+        clearRepeatSuppressed = [repeatState, stopRepeat] {
+            stopRepeat(false);
+            ++repeatState->suppressedGen;
+            repeatState->suppressed = false;
+        };
+        auto canRepeatNow = [repeatState, weak, c, winAlive, repeatGetter = props.repeat]() -> bool {
+            if (!repeatState->live || !weak || !weak->isEnabled() || !weak->isVisible()) return false;
+            if (c.win && (winAlive.expired() || c.win->closed || (c.win->window && !c.win->window->isActive()))) return false;
+            return Reactive::Untrack([&] { return R::Truthy(repeatGetter(c)); });
+        };
+        armRepeat = [repeatState, clearRepeatSuppressed, canRepeatNow, delayMs](bool isTouch, int touchPointId, QPointF const& origin) {
+            clearRepeatSuppressed();
+            if (!canRepeatNow() || !repeatState->timer) return;
+            repeatState->active = true;
+            repeatState->repeated = false;
+            repeatState->isTouch = isTouch;
+            repeatState->touchPointId = touchPointId;
+            repeatState->origin = origin;
+            ++repeatState->gen;
+            repeatState->timer->setSingleShot(true);
+            repeatState->timer->start(delayMs);
+        };
+
+        QObject::connect(timer, &QTimer::timeout, btn, [repeatState, dragState, weak, canRepeatNow, stopRepeat, invoke, intervalMs] {
+            if (!repeatState->live || !repeatState->active || !canRepeatNow() || !weak->property("pressed").toBool()) {
+                stopRepeat(true);
+                return;
+            }
+            uint64_t myGen = repeatState->gen;
+            bool first = !repeatState->repeated;
+            repeatState->repeated = true;
+            ++repeatState->suppressedGen;
+            repeatState->suppressed = true;
+            if (dragState) dragState->armed = false;
+            invoke();
+            if (!repeatState->live || !repeatState->active || repeatState->gen != myGen
+                || !canRepeatNow() || !weak->property("pressed").toBool()) {
+                stopRepeat(false);
+                return;
+            }
+            if (first && repeatState->timer) {
+                repeatState->timer->setSingleShot(false);
+                repeatState->timer->start(intervalMs);
+            }
+        });
+
+        ConnectQml(btn, SIGNAL(canceled()), btn, [stopRepeat] { stopRepeat(true); });
+        ConnectQml(btn, SIGNAL(pressedChanged()), btn, [weak, stopRepeat] {
+            if (!weak || !weak->property("pressed").toBool()) stopRepeat(false);
+        });
+        QObject::connect(btn, &QQuickItem::enabledChanged, btn, [weak, stopRepeat] {
+            if (!weak || !weak->isEnabled()) stopRepeat(true);
+        });
+        QObject::connect(btn, &QQuickItem::visibleChanged, btn, [weak, stopRepeat] {
+            if (!weak || !weak->isVisible()) stopRepeat(true);
+        });
+        Reactive::Run([c, repeatGetter = props.repeat, stopRepeat] {
+            if (!R::Truthy(repeatGetter(c))) {
+                Reactive::Untrack([&] {
+                    stopRepeat(false);
+                    return 0;
+                });
+            }
+        });
+
+        std::shared_ptr<std::function<void()>> deactivateCb;
+        if (c.win && !winAlive.expired()) {
+            deactivateCb = std::make_shared<std::function<void()>>([stopRepeat] { stopRepeat(true); });
+            c.win->onDeactivate.push_back(deactivateCb);
+        }
+        Reactive::OnCleanup([repeatState, clearRepeatSuppressed, win = c.win, winAlive, deactivateCb] {
+            repeatState->live = false;
+            clearRepeatSuppressed();
+            if (deactivateCb && win && !winAlive.expired()) {
+                std::erase(win->onDeactivate, deactivateCb);
+            }
+        });
+    }
+
+    if (dragState || repeatState) {
+        ConnectQml(btn, SIGNAL(clicked()), btn, [invoke, dragState, repeatState, stopRepeat] {
+            if (stopRepeat) stopRepeat(false);
+            if (dragState && dragState->suppressed) {
                 ++dragState->suppressedGen;
                 dragState->suppressed = false;
+                return;
+            }
+            if (repeatState && repeatState->suppressed) {
+                ++repeatState->suppressedGen;
+                repeatState->suppressed = false;
                 return;
             }
             invoke();
@@ -836,22 +968,68 @@ Button { }
         ConnectQml(btn, SIGNAL(clicked()), btn, invoke);
     }
 
-    if (!props.menu.empty() || props.doubleTap || props.windowDrag) {
+    if (!props.menu.empty() || props.doubleTap || props.windowDrag || repeatState) {
         Qt::MouseButtons btns = Qt::LeftButton;
         if (!props.menu.empty()) btns |= Qt::RightButton;
         btn->setAcceptedMouseButtons(btns);
         auto* filter = new BernInteractionFilter(btn);
-        std::weak_ptr<bool> winAlive = c.win ? std::weak_ptr<bool>(c.win->life) : std::weak_ptr<bool>();
         auto canStartWindowDrag = [c, winAlive, wd = props.windowDrag]() -> bool {
             if (!wd || winAlive.expired() || !c.win || c.win->closed || !c.win->window) return false;
             if (c.win->window->windowStates() & Qt::WindowFullScreen) return false;
             return R::Truthy(wd(c));
         };
-        filter->handler = [c, winAlive, weak, menuItems = props.menu, dt = props.doubleTap, dragState, canStartWindowDrag](QObject*, QEvent* ev) -> bool {
+        auto outOfBounds = [weak](QPointF const& localPos) -> bool {
+            if (!weak) return true;
+            double bw = weak->width();
+            double bh = weak->height();
+            return bw > 0.0 && bh > 0.0 && (localPos.x() < 0.0 || localPos.y() < 0.0 || localPos.x() > bw || localPos.y() > bh);
+        };
+        filter->handler = [c, winAlive, weak, menuItems = props.menu, dt = props.doubleTap, dragState, repeatState, canStartWindowDrag, stopRepeat, clearRepeatSuppressed, armRepeat, outOfBounds](QObject*, QEvent* ev) -> bool {
             if (ev->type() == QEvent::MouseButtonDblClick && dt) {
-                if (dragState && dragState->suppressed) return true;
+                if ((dragState && dragState->suppressed) || (repeatState && repeatState->suppressed)) return true;
+                if (stopRepeat) stopRepeat(false);
                 dt(c);
                 return true;
+            }
+            if (ev->type() == QEvent::TouchBegin && repeatState) {
+                auto* te = static_cast<QTouchEvent*>(ev);
+                if (!repeatState->active && !te->points().isEmpty()) {
+                    QEventPoint const* chosen = nullptr;
+                    for (auto const& pt : te->points()) {
+                        if (pt.state() == QEventPoint::Pressed) {
+                            chosen = &pt;
+                            break;
+                        }
+                    }
+                    if (!chosen) chosen = &te->points().first();
+                    armRepeat(true, chosen->id(), chosen->globalPosition());
+                }
+                return false;
+            }
+            if (ev->type() == QEvent::TouchUpdate && repeatState && repeatState->active && repeatState->isTouch) {
+                auto* te = static_cast<QTouchEvent*>(ev);
+                QEventPoint const* matched = nullptr;
+                for (auto const& pt : te->points()) {
+                    if (pt.id() == repeatState->touchPointId) {
+                        matched = &pt;
+                        break;
+                    }
+                }
+                if (!matched || matched->state() == QEventPoint::Released) {
+                    stopRepeat(true);
+                    return false;
+                }
+                double baseDrag = QGuiApplication::styleHints() ? static_cast<double>(QGuiApplication::styleHints()->startDragDistance()) : 10.0;
+                double threshold = std::max(16.0, baseDrag);
+                QPointF delta = matched->globalPosition() - repeatState->origin;
+                if (outOfBounds(matched->position()) || std::hypot(delta.x(), delta.y()) > threshold) {
+                    stopRepeat(false);
+                }
+                return false;
+            }
+            if (ev->type() == QEvent::TouchEnd && repeatState && repeatState->isTouch) {
+                stopRepeat(true);
+                return false;
             }
             if (ev->type() == QEvent::MouseButtonPress) {
                 auto* me = static_cast<QMouseEvent*>(ev);
@@ -861,64 +1039,95 @@ Button { }
                     nativeMenu.exec(QCursor::pos());
                     return true;
                 }
-                if (dragState && me->button() == Qt::LeftButton) {
-                    ++dragState->suppressedGen;
-                    dragState->suppressed = false;
-                    dragState->armed = false;
-                    if (me->source() == Qt::MouseEventNotSynthesized && canStartWindowDrag()) {
-                        dragState->armed = true;
-                        dragState->origin = me->globalPosition();
+                if (me->button() == Qt::LeftButton) {
+                    if (dragState) {
+                        ++dragState->suppressedGen;
+                        dragState->suppressed = false;
+                        dragState->armed = false;
+                        if (me->source() == Qt::MouseEventNotSynthesized && canStartWindowDrag()) {
+                            dragState->armed = true;
+                            dragState->origin = me->globalPosition();
+                        }
+                    }
+                    if (repeatState && !(repeatState->active && repeatState->isTouch)) {
+                        bool synthTouch = (me->source() != Qt::MouseEventNotSynthesized);
+                        armRepeat(synthTouch, -1, me->globalPosition());
                     }
                 }
             }
-            if (ev->type() == QEvent::MouseMove && dragState && dragState->armed) {
+            if (ev->type() == QEvent::MouseMove) {
                 auto* me = static_cast<QMouseEvent*>(ev);
-                if (!(me->buttons() & Qt::LeftButton)) {
-                    dragState->armed = false;
-                    return false;
+                if (dragState && dragState->armed) {
+                    if (!(me->buttons() & Qt::LeftButton)) {
+                        dragState->armed = false;
+                    } else {
+                        QPointF delta = me->globalPosition() - dragState->origin;
+                        if (std::hypot(delta.x(), delta.y()) >= 4.0) {
+                            dragState->armed = false;
+                            if (canStartWindowDrag()) {
+                                if (stopRepeat) stopRepeat(false);
+                                dragState->suppressed = true;
+                                uint64_t gen = ++dragState->suppressedGen;
+                                if (weak) {
+                                    QTimer::singleShot(0, weak.data(), [dragState, gen] {
+                                        if (dragState->suppressedGen == gen) dragState->suppressed = false;
+                                    });
+                                    weak->ungrabMouse();
+                                } else {
+                                    QTimer::singleShot(0, [dragState, gen] {
+                                        if (dragState->suppressedGen == gen) dragState->suppressed = false;
+                                    });
+                                }
+                                if (!winAlive.expired() && c.win && !c.win->closed && c.win->window) {
+                                    c.win->window->startSystemMove();
+                                }
+                                me->accept();
+                                return true;
+                            }
+                        }
+                    }
                 }
-                QPointF delta = me->globalPosition() - dragState->origin;
-                if (std::hypot(delta.x(), delta.y()) >= 4.0) {
+                if (repeatState && repeatState->active && !(repeatState->isTouch && repeatState->touchPointId >= 0)) {
+                    if (!(me->buttons() & Qt::LeftButton)) {
+                        stopRepeat(true);
+                    } else {
+                        double baseDrag = QGuiApplication::styleHints() ? static_cast<double>(QGuiApplication::styleHints()->startDragDistance()) : 10.0;
+                        double threshold = repeatState->isTouch ? std::max(16.0, baseDrag) : std::max(8.0, baseDrag);
+                        QPointF delta = me->globalPosition() - repeatState->origin;
+                        if (outOfBounds(me->position()) || std::hypot(delta.x(), delta.y()) > threshold) {
+                            stopRepeat(false);
+                        }
+                    }
+                }
+            }
+            if (ev->type() == QEvent::MouseButtonRelease) {
+                auto* me = static_cast<QMouseEvent*>(ev);
+                if (repeatState && me->button() == Qt::LeftButton) {
+                    stopRepeat(true);
+                }
+                if (dragState) {
                     dragState->armed = false;
-                    if (canStartWindowDrag()) {
-                        dragState->suppressed = true;
-                        uint64_t gen = ++dragState->suppressedGen;
+                    if (dragState->suppressed) {
+                        uint64_t gen = dragState->suppressedGen;
                         if (weak) {
                             QTimer::singleShot(0, weak.data(), [dragState, gen] {
                                 if (dragState->suppressedGen == gen) dragState->suppressed = false;
                             });
-                            weak->ungrabMouse();
-                        } else {
-                            QTimer::singleShot(0, [dragState, gen] {
-                                if (dragState->suppressedGen == gen) dragState->suppressed = false;
-                            });
                         }
-                        if (!winAlive.expired() && c.win && !c.win->closed && c.win->window) {
-                            c.win->window->startSystemMove();
-                        }
-                        me->accept();
-                        return true;
                     }
                 }
             }
-            if (ev->type() == QEvent::MouseButtonRelease && dragState) {
-                dragState->armed = false;
-                if (dragState->suppressed) {
-                    uint64_t gen = dragState->suppressedGen;
-                    if (weak) {
-                        QTimer::singleShot(0, weak.data(), [dragState, gen] {
-                            if (dragState->suppressedGen == gen) dragState->suppressed = false;
-                        });
-                    }
+            if (ev->type() == QEvent::UngrabMouse || ev->type() == QEvent::TouchCancel || ev->type() == QEvent::FocusOut) {
+                if (dragState) dragState->armed = false;
+                if (stopRepeat) stopRepeat(true);
+            }
+            if (ev->type() == QEvent::KeyPress) {
+                if (dragState) {
+                    dragState->armed = false;
+                    ++dragState->suppressedGen;
+                    dragState->suppressed = false;
                 }
-            }
-            if (dragState && (ev->type() == QEvent::UngrabMouse || ev->type() == QEvent::TouchCancel || ev->type() == QEvent::FocusOut)) {
-                dragState->armed = false;
-            }
-            if (dragState && ev->type() == QEvent::KeyPress) {
-                dragState->armed = false;
-                ++dragState->suppressedGen;
-                dragState->suppressed = false;
+                if (clearRepeatSuppressed) clearRepeatSuppressed();
             }
             return false;
         };
@@ -976,6 +1185,9 @@ void IconButton(Parent const& p, Ctx const& c, IconButtonProps props) {
     bp.color = props.color;
     bp.menu = props.menu;
     bp.doubleTap = props.doubleTap;
+    bp.repeat = props.repeat;
+    bp.repeatDelay = props.repeatDelay;
+    bp.repeatInterval = props.repeatInterval;
     BuildButtonCommon(p, c, bp, nullptr);
 }
 

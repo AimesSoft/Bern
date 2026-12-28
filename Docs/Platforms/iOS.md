@@ -25,7 +25,7 @@ version = "0.1.0"
 name = "Tasks"
 files_folder = true          # Expose app Documents directory in the iOS Files app
 background_audio = false     # Enable AVAudioSession background playback
-photos = false               # Request photo library save permission when saving images
+photos = false               # Request photo library save permission when saving images or videos
 local_network = false        # Request local network permission (NSLocalNetworkUsageDescription)
 
 [app.icon]
@@ -81,7 +81,7 @@ Useful debugging environment variables (pass through `SIMCTL_CHILD_*` when launc
 - **Orientation locking**: `Window(landscape: true)` locks orientation on iPhone when a screen (such as a video player) requests landscape.
 - **Icons and alternate icons**: `[app.icon].ios` accepts a PNG, `.appiconset`, or Icon Composer `.icon` (compiled to light/dark/tinted Liquid Glass `Assets.car`). `[app.alternate_icons]` maps to `CFBundleAlternateIcons` and switches icons at runtime via `WindowSet(icon:)`.
 - **Files and sharing**: `file_pick` opens the system document picker (or `PHPickerViewController` for `files: "photo"` without requiring full photo-library permission); `bern::platform::open_path` presents the system share sheet (`UIActivityViewController`), `bern::platform::export_path` copies a local file or folder into a picked security-scoped Files folder, and setting `files_folder = true` sets `UIFileSharingEnabled` and `LSSupportsOpeningDocumentsInPlace` so the app's documents appear in the Files app.
-- **Not applicable on iOS**: `MenuBar`, `StatusItem`, and `Switch(login_item: true)` are accepted cleanly as no-ops so shared desktop/mobile declarations compile without `#[cfg]` guards.
+- **iPadOS system menu bar & non-applicable desktop items**: On iPadOS, `MenuBar` builds native system menus directly via UIKit `UIMenuBuilder` (replacing system File/Edit items cleanly without SwiftUI divider/shortcut conflicts, and exposing the top menu bar in windowed mode when `window.menu_bar` is `true`). `StatusItem` and `Switch(login_item: true)` are accepted cleanly as no-ops so shared desktop/mobile declarations compile without `#[cfg]` guards.
 - **iOS 16 fallback differences**: When running on iOS 16 (`swiftui-16`), scroll paging (`ScrollView(snap:)`), `scroll_scale` / `scroll_opacity`, hardware keyboard `onKeyPress`, iPad multi-window scenes, and HDR images are gracefully reduced (inspector opens as a sheet, iPad uses virtual windows, images render in SDR).
 - **Native views**: Co-located SwiftUI/UIKit views mount through `NativeView(ios: "...")`. See [Native views](../Topics/Native-Views.md).
 

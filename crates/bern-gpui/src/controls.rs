@@ -56,7 +56,7 @@ pub struct FilePrompt {
     pub suggested_name: Option<String>,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct ButtonProps {
     /// Pointer-only double click; keyboard and accessibility always activate the main action.
     pub double_tap: Option<Act>,
@@ -80,6 +80,36 @@ pub struct ButtonProps {
     pub cursor: Option<&'static str>,
     /// Dragging past the threshold moves the non-fullscreen window and cancels clicks.
     pub window_drag: bool,
+    /// Holding the button pressed repeats its action after `repeat_delay` every `repeat_interval`.
+    pub repeat: bool,
+    /// Delay in seconds before the first repeated action fires while held.
+    pub repeat_delay: f64,
+    /// Interval in seconds between subsequent repeated actions while held.
+    pub repeat_interval: f64,
+}
+
+impl Default for ButtonProps {
+    fn default() -> Self {
+        Self {
+            double_tap: None,
+            label: String::new(),
+            icon: None,
+            prominence: Prominence::default(),
+            role: Role::default(),
+            enabled: false,
+            shape: Shape::default(),
+            height: None,
+            style: None,
+            pick: None,
+            paste: None,
+            shortcut: None,
+            cursor: None,
+            window_drag: false,
+            repeat: false,
+            repeat_delay: crate::gestures::DEFAULT_REPEAT_DELAY,
+            repeat_interval: crate::gestures::DEFAULT_REPEAT_INTERVAL,
+        }
+    }
 }
 
 /// A `MediaSource` value for a file.
@@ -938,23 +968,36 @@ fn button_of(
         (_, Some("default")) => element.cursor_default(),
         _ => element,
     };
+    let state_key = format!("{}/{}#tap", c.win().id, c.key(id));
     if !enabled {
+        crate::gestures::cancel_button_gesture(&state_key);
         return element.into_any_element();
     }
-    if double_tap.is_some() || props.window_drag {
+    if double_tap.is_some()
+        || props.window_drag
+        || props.repeat
+        || crate::gestures::button_gesture_suppressing_release(&state_key)
+    {
         let double = double_tap.map(|action| {
             let context = c.without_recording();
             Rc::new(move |_: &mut App| action(&context)) as crate::ctx::Press
         });
+        let repeat = props.repeat.then(|| {
+            crate::gestures::RepeatConfig::from_secs(props.repeat_delay, props.repeat_interval)
+        });
         crate::gestures::ButtonGesture {
             key: gpui::ElementId::Name(format!("{}#tap", c.key(id)).into()),
+            state_key,
             element,
             press,
             double,
             window_drag: props.window_drag,
+            repeat,
+            attach_click: true,
         }
         .into_any_element()
     } else {
+        crate::gestures::cancel_button_gesture(&state_key);
         element
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();
@@ -965,7 +1008,7 @@ fn button_of(
 }
 
 /// How an `IconButton` shows and what it picks.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct IconButtonProps {
     pub label: String,
     pub prominence: Prominence,
@@ -982,6 +1025,32 @@ pub struct IconButtonProps {
     pub icon_progress: Option<f32>,
     pub badge_icon: Option<&'static str>,
     pub badge_visible: bool,
+    pub repeat: bool,
+    pub repeat_delay: f64,
+    pub repeat_interval: f64,
+}
+
+impl Default for IconButtonProps {
+    fn default() -> Self {
+        Self {
+            label: String::new(),
+            prominence: Prominence::default(),
+            color: None,
+            enabled: false,
+            height: None,
+            size: None,
+            style: None,
+            pick: None,
+            paste: None,
+            shortcut: None,
+            icon_progress: None,
+            badge_icon: None,
+            badge_visible: false,
+            repeat: false,
+            repeat_delay: crate::gestures::DEFAULT_REPEAT_DELAY,
+            repeat_interval: crate::gestures::DEFAULT_REPEAT_INTERVAL,
+        }
+    }
 }
 
 /// `IconButton`: an icon without a container, 36 points square, its
@@ -1066,6 +1135,33 @@ pub(crate) fn default_icon_button(
                 props.badge_icon.filter(|_| props.badge_visible),
             ))
     };
+    let state_key = format!("{}/{}#tap", c.win().id, c.key(id));
+    if enabled && (props.repeat || crate::gestures::button_gesture_suppressing_release(&state_key))
+    {
+        let element = pressable_face(
+            c,
+            id,
+            build,
+            recipe,
+            recipe == "button.standard",
+            style,
+            true,
+        );
+        return crate::gestures::ButtonGesture {
+            key: gpui::ElementId::Name(format!("{}#tap", c.key(id)).into()),
+            state_key,
+            element,
+            press,
+            double: None,
+            window_drag: false,
+            repeat: props.repeat.then(|| {
+                crate::gestures::RepeatConfig::from_secs(props.repeat_delay, props.repeat_interval)
+            }),
+            attach_click: true,
+        }
+        .into_any_element();
+    }
+    crate::gestures::cancel_button_gesture(&state_key);
     let element = pressable(
         c,
         id,

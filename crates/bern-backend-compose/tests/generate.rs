@@ -4662,3 +4662,170 @@ pub fn app(app: strip::Client, windows: AppWindows, #[session] draft: ClipDraft)
         );
     }
 }
+
+#[test]
+fn button_and_icon_button_repeat_and_tooltip_guard_generate_for_compose_and_wear() {
+    let dir = std::env::temp_dir().join(format!("bern-compose-repeat-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let protocol = r#"
+#[bern::protocol(namespace = "stepper", version = 1)]
+pub mod stepper {
+    use bern::prelude::*;
+    #[state]
+    pub struct State { pub count: i64 }
+    #[commands]
+    pub trait Commands { fn step(&mut self) -> Result<(), CommandError>; }
+}
+"#;
+    let ui = r#"
+use bern::prelude::*;
+use stepper_protocol::stepper;
+
+#[bern::session]
+pub struct RepeatDraft {
+    pub can_repeat: bool,
+}
+
+#[component]
+pub fn app(app: stepper::Client, windows: AppWindows, #[session] draft: RepeatDraft) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Repeat" }, initial: open) {
+                Column {
+                    Tooltip(content: tr! { "en" => "Plain tip" }) {
+                        Button(id: plain_btn, label: tr! { "en" => "Plain" }) => app.step()
+                    }
+                    Button(
+                        id: step_btn,
+                        label: tr! { "en" => "Step" },
+                        repeat: true,
+                        repeat_delay: 0.4,
+                        repeat_interval: 0.08
+                    ) => app.step()
+                    Button(
+                        id: content_btn,
+                        label: tr! { "en" => "Hold" },
+                        repeat: draft.can_repeat
+                    ) {
+                        Text(content: tr! { "en" => "Hold" })
+                    } => app.step()
+                    Tooltip(content: tr! { "en" => "Step up" }) {
+                        IconButton(
+                            id: step_icon,
+                            icon: "plus",
+                            label: tr! { "en" => "Plus" },
+                            repeat: draft.can_repeat,
+                            repeat_delay: 0.25,
+                            repeat_interval: 0.05
+                        ) => app.step()
+                    }
+                    Tooltip(content: tr! { "en" => "Both" }) {
+                        Row {
+                            IconButton(
+                                id: a_icon,
+                                icon: "plus",
+                                label: tr! { "en" => "A" },
+                                repeat: true
+                            ) => app.step()
+                            IconButton(
+                                id: b_icon,
+                                icon: "minus",
+                                label: tr! { "en" => "B" },
+                                repeat: draft.can_repeat
+                            ) => app.step()
+                        }
+                    }
+                    IconButton(
+                        id: plain_icon,
+                        icon: "minus",
+                        label: tr! { "en" => "Minus" }
+                    ) => app.step()
+                }
+            }
+        }
+    }
+}
+"#;
+    for (package, source) in [
+        ("stepper-protocol", protocol),
+        ("stepper-ui", ui),
+        ("stepper-core", ""),
+    ] {
+        std::fs::create_dir_all(dir.join(package).join("src")).unwrap();
+        std::fs::write(
+            dir.join(package).join("Cargo.toml"),
+            format!("[package]\nname = \"{package}\"\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join(package).join("src/lib.rs"), source).unwrap();
+    }
+    std::fs::write(
+        dir.join("Bern.toml"),
+        "[app]\nid = \"stepper\"\nbundle_id = \"dev.bern.stepper\"\nversion = \"0.1.0\"\nname = { \"en\" = \"Stepper\" }\n[languages]\nsupported = [\"en\"]\ndefault = \"en\"\n[protocol]\npackage = \"stepper-protocol\"\nsource = \"stepper-protocol/src/lib.rs\"\n[engine]\npackage = \"stepper-core\"\ntype = \"stepper_core::Engine\"\n[ui]\npackage = \"stepper-ui\"\nsources = [\"stepper-ui/src/lib.rs\"]\nroot = \"app\"\n[targets.android]\nplatform = \"android\"\n",
+    )
+    .unwrap();
+    let config = bern_compiler::config::load(&dir.join("Bern.toml")).unwrap();
+    let compiled = bern_compiler::compile(&config).unwrap();
+    let styled = bern_target_api::style::for_platforms(&compiled.app, &["android"]);
+    let prepared = bern_target_api::svg::prepare(&styled, &android(&config));
+    let kotlin = bern_backend_compose::Generator::new(&prepared).generate("dev.bern.stepper", 0);
+    let wear_kotlin = bern_backend_compose::Generator::new(&prepared)
+        .with_watch(true)
+        .generate("dev.bern.stepper", 0);
+
+    for generated in [&kotlin, &wear_kotlin] {
+        for expected in [
+            "repeat = true, repeatDelayMs = 400L, repeatIntervalMs = 80L",
+            "BernContentButton(",
+            "repeat = session_RepeatDraft.canRepeat, onClick = {",
+            ", enableLongPress = !(session_RepeatDraft.canRepeat)) {",
+            "repeat = session_RepeatDraft.canRepeat, repeatDelayMs = 250L, repeatIntervalMs = 50L",
+            ", enableLongPress = !((true) || (session_RepeatDraft.canRepeat))) {",
+        ] {
+            assert!(
+                generated.contains(expected),
+                "Compose repeat generation lacks `{expected}`:\n{generated}"
+            );
+        }
+        let tooltip_lines: Vec<&str> = generated
+            .lines()
+            .filter(|line| line.trim_start().starts_with("BernTooltip("))
+            .collect();
+        assert_eq!(tooltip_lines.len(), 3, "{tooltip_lines:?}");
+        assert!(
+            !tooltip_lines[0].contains("enableLongPress"),
+            "plain tooltip should not emit enableLongPress: {}",
+            tooltip_lines[0]
+        );
+        // Plain buttons without repeat must not emit repeat args.
+        let plain_line = generated
+            .lines()
+            .find(|line| {
+                line.contains("testTag(\"main.plain_btn\")") && line.contains("BernButton(")
+            })
+            .expect("plain BernButton line");
+        assert!(!plain_line.contains("repeat ="), "{plain_line}");
+        let plain_icon_line = generated
+            .lines()
+            .find(|line| {
+                line.contains("testTag(\"main.plain_icon\")") && line.contains("BernIconButton(")
+            })
+            .expect("plain BernIconButton line");
+        assert!(!plain_icon_line.contains("repeat ="), "{plain_icon_line}");
+    }
+
+    let features = include_str!("../templates/BernFeatures.kt");
+    assert!(features.contains("fun Modifier.bernRepeat("));
+    assert!(features.contains("if (!repeat && !suppressRelease) return this"));
+    let views = include_str!("../templates/BernViews.kt");
+    assert!(views.contains("enableLongPress: Boolean = true"));
+    assert!(views.contains("enableUserInput = userInput"));
+    let wear_views = include_str!("../templates/wear/BernWearViews.kt");
+    assert!(
+        wear_views
+            .contains(".bernRepeat(enabled, repeat, repeatDelayMs, repeatIntervalMs, onClick)")
+    );
+    let wear_panels = include_str!("../templates/wear/BernWearPanels.kt");
+    assert!(wear_panels.contains("enableLongPress: Boolean = true"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

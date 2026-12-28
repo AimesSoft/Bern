@@ -2008,7 +2008,7 @@ fn pointer_events_slider_hover_and_player_state_reach_the_runtime() {
         // event is no content.
         "b::PointerProps { double_tap: None, menu: vec![], wheel_up: None, wheel_down: Some(",
         "b::Button(p, c, b::ButtonProps { id: \"wheel\", ",
-        "menu: vec![], double_tap: None, cursor: None, window_drag: None }, Some(b::act(",
+        "menu: vec![], double_tap: None, cursor: None, window_drag: None, repeat: None, repeat_delay: None, repeat_interval: None }, Some(b::act(",
         "capture_wheel: true }",
         "label_hidden: false, continuous: false, vertical: false, hover: Some(b::Field { session: 0, field: 1 }) }",
         "b::player_state(\"preview\", \"progress\")",
@@ -3163,6 +3163,94 @@ pub fn app(app: stage::Client, windows: AppWindows, #[session] draft: ClipDraft)
         assert!(
             generated.contains(expected),
             "GTK ScrollView lacks `{expected}`:\n{generated}"
+        );
+    }
+}
+
+#[test]
+fn button_and_icon_button_generate_repeat_props() {
+    let ui = r#"
+use bern::prelude::*;
+use stage_protocol::stage;
+
+#[bern::session]
+pub struct RepeatDraft {
+    pub can_repeat: bool,
+}
+
+#[component]
+pub fn app(app: stage::Client, windows: AppWindows, #[session] draft: RepeatDraft) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Repeat" }, initial: open) {
+                Column {
+                    Button(id: plain_btn, label: tr! { "en" => "Plain" }) => app.add()
+                    Button(
+                        id: step_btn,
+                        label: tr! { "en" => "Step" },
+                        repeat: true,
+                        repeat_delay: 0.4,
+                        repeat_interval: 0.08
+                    ) => app.add()
+                    Button(
+                        id: content_btn,
+                        label: tr! { "en" => "Hold" },
+                        repeat: draft.can_repeat
+                    ) {
+                        Text(content: tr! { "en" => "Hold" })
+                    } => app.add()
+                    IconButton(
+                        id: step_icon,
+                        icon: "plus",
+                        label: tr! { "en" => "Plus" },
+                        repeat: draft.can_repeat,
+                        repeat_delay: 0.25,
+                        repeat_interval: 0.05
+                    ) => app.add()
+                    IconButton(
+                        id: plain_icon,
+                        icon: "minus",
+                        label: tr! { "en" => "Minus" }
+                    ) => app.add()
+                }
+            }
+        }
+    }
+}
+"#;
+    let root = workspace();
+    let (config, compiled) = stage_project(&root.join("target/bern-test/gtk-repeat-src"), ui);
+    let app = compiled.app.on_platform("linux");
+    let problems = GtkLinux.check(&app, &linux_target(&config));
+    assert!(problems.is_empty(), "{problems:?}");
+    let output = root.join("target/bern-test/gtk-repeat");
+    let _ = std::fs::remove_dir_all(&output);
+    let context = stage_context(&config, &compiled, &output);
+    let files = GtkLinux.generate(&app, &context).unwrap();
+    let generated = String::from_utf8(
+        files
+            .iter()
+            .find(|f| f.path == Path::new("app/src/ui.rs"))
+            .unwrap()
+            .contents
+            .clone(),
+    )
+    .unwrap();
+    for expected in [
+        "id: \"plain_btn\",",
+        "window_drag: None, repeat: None, repeat_delay: None, repeat_interval: None",
+        "id: \"step_btn\",",
+        "repeat: Some(b::get(|c| V::Bool(true))), repeat_delay: Some(0.4), repeat_interval: Some(0.08)",
+        "b::ContentButton(p, c, b::ContentButtonProps { id: \"content_btn\",",
+        "repeat: Some(b::get(|c| c.session(0, 0))), repeat_delay: None, repeat_interval: None",
+        "b::IconButton(p, c, b::IconButtonProps { id: \"step_icon\",",
+        "repeat: Some(b::get(|c| c.session(0, 0))), repeat_delay: Some(0.25), repeat_interval: Some(0.05)",
+        "b::IconButton(p, c, b::IconButtonProps { id: \"plain_icon\",",
+        "color: None, repeat: None, repeat_delay: None, repeat_interval: None",
+    ] {
+        assert!(
+            generated.contains(expected),
+            "GTK repeat generation lacks `{expected}`:\n{generated}"
         );
     }
 }

@@ -60,11 +60,51 @@ impl Generator<'_> {
         )
     }
 
+    /// `, repeat = ..., repeatDelayMs = ...L, repeatIntervalMs = ...L` when
+    /// `repeat` is declared on a `Button` or `IconButton`.
+    pub(super) fn repeat_args(&self, element: &Element) -> String {
+        let Some(repeat) = element.expr("repeat") else {
+            return String::new();
+        };
+        let mut args = format!(", repeat = {}", self.expr(repeat));
+        if let Some(delay) = element.number("repeat_delay") {
+            let ms = (delay * 1000.0).round().max(1.0) as i64;
+            args.push_str(&format!(", repeatDelayMs = {ms}L"));
+        }
+        if let Some(interval) = element.number("repeat_interval") {
+            let ms = (interval * 1000.0).round().max(1.0) as i64;
+            args.push_str(&format!(", repeatIntervalMs = {ms}L"));
+        }
+        args
+    }
+
+    /// `.bernRepeat(...)` modifier for plain Material `TextButton`s in a
+    /// toolbar when `repeat` is declared.
+    pub(super) fn repeat_modifier(&self, element: &Element, enabled: &str, action: &str) -> String {
+        let Some(repeat) = element.expr("repeat") else {
+            return String::new();
+        };
+        let mut extra = String::new();
+        if let Some(delay) = element.number("repeat_delay") {
+            let ms = (delay * 1000.0).round().max(1.0) as i64;
+            extra.push_str(&format!(", repeatDelayMs = {ms}L"));
+        }
+        if let Some(interval) = element.number("repeat_interval") {
+            let ms = (interval * 1000.0).round().max(1.0) as i64;
+            extra.push_str(&format!(", repeatIntervalMs = {ms}L"));
+        }
+        format!(
+            ".bernRepeat({enabled}, {}{extra}) {{ {action} }}",
+            self.expr(repeat)
+        )
+    }
+
     pub(super) fn button(&self, out: &mut Out, element: &Element, ctx: &Ctx) {
         let double_tap = self
             .event_action(element, "DoubleTap")
             .map(|action| format!(", onDoubleTap = {{ {action} }}"))
             .unwrap_or_default();
+        let repeat_args = self.repeat_args(element);
         let content: Vec<_> = element.content().cloned().collect();
         let wheel = self.wheel_modifier(element);
         let hover = self.hover_modifier(element);
@@ -107,7 +147,7 @@ impl Generator<'_> {
                 _ => "",
             };
             out.open(format!(
-                "BernContentButton({label}, {enabled}, {style}, Modifier{start}{width}.testTag({target}){wheel}{hover}{}{prominent}{double_tap}, onClick = {{ {action} }}) {{",
+                "BernContentButton({label}, {enabled}, {style}, Modifier{start}{width}.testTag({target}){wheel}{hover}{}{prominent}{double_tap}{repeat_args}, onClick = {{ {action} }}) {{",
                 self.shape_arg(element)
             ));
             self.nodes(out, &content, &ctx.within(Scope::Other));
@@ -149,7 +189,7 @@ impl Generator<'_> {
                 extra.push_str(&format!(", color = BernColor.Role({})", string(role)));
             }
             out.line(format!(
-                "BernIconButton({label}, {}, {enabled}, Modifier{start}.testTag({target}){style}{extra}) {{ {action} }}",
+                "BernIconButton({label}, {}, {enabled}, Modifier{start}.testTag({target}){style}{extra}{repeat_args}) {{ {action} }}",
                 Self::icon(element.icon("icon"))
             ));
             return;
@@ -160,7 +200,7 @@ impl Generator<'_> {
             ""
         };
         out.line(format!(
-            "BernButton({label}, {}, {prominence}, destructive = {}, enabled = {enabled}{style}{}{fill}, modifier = Modifier{start}{weight}.testTag({target}){wheel}{hover}{double_tap}) {{ {action} }}",
+            "BernButton({label}, {}, {prominence}, destructive = {}, enabled = {enabled}{style}{}{fill}, modifier = Modifier{start}{weight}.testTag({target}){wheel}{hover}{double_tap}{repeat_args}) {{ {action} }}",
             Self::icon(element.icon("icon")),
             element.keyword("role") == Some("destructive"),
             self.shape_arg(element)
@@ -557,6 +597,107 @@ impl Generator<'_> {
         self.picker_in(out, element, ctx, false);
     }
 
+    fn collect_repeat_exprs<'b>(
+        &self,
+        nodes: &'b [Node],
+        locals: &mut std::collections::HashSet<&'b str>,
+        out: &mut Vec<String>,
+    ) {
+        for node in nodes {
+            match node {
+                Node::Element(el) => {
+                    if el.kind == "Tooltip" {
+                        continue;
+                    }
+                    if matches!(el.kind.as_str(), "Button" | "IconButton")
+                        && let Some(repeat) = el.expr("repeat")
+                    {
+                        let expr = if expr_uses_locals(repeat, locals) {
+                            "true".to_string()
+                        } else {
+                            self.expr(repeat)
+                        };
+                        out.push(expr);
+                    }
+                    let added = el
+                        .template
+                        .as_ref()
+                        .map(|t| t.var.as_str())
+                        .filter(|var| locals.insert(var));
+                    self.collect_repeat_exprs(&el.children, locals, out);
+                    if let Some(var) = added {
+                        locals.remove(var);
+                    }
+                }
+                Node::If(node) => {
+                    let mut prior = Vec::new();
+                    for (cond, body) in &node.branches {
+                        let mut branch_out = Vec::new();
+                        self.collect_repeat_exprs(body, locals, &mut branch_out);
+                        if !branch_out.is_empty() {
+                            let combined = join_or(&branch_out);
+                            if expr_uses_locals(cond, locals) {
+                                out.push(combined);
+                            } else {
+                                let cond_expr = self.expr(cond);
+                                let mut parts = prior
+                                    .iter()
+                                    .map(|c: &String| format!("!({c})"))
+                                    .collect::<Vec<_>>();
+                                parts.push(format!("({cond_expr})"));
+                                parts.push(format!("({combined})"));
+                                out.push(parts.join(" && "));
+                            }
+                        }
+                        if !expr_uses_locals(cond, locals) {
+                            prior.push(self.expr(cond));
+                        }
+                    }
+                    if !node.otherwise.is_empty() {
+                        let mut else_out = Vec::new();
+                        self.collect_repeat_exprs(&node.otherwise, locals, &mut else_out);
+                        if !else_out.is_empty() {
+                            let combined = join_or(&else_out);
+                            if prior.is_empty() {
+                                out.push(combined);
+                            } else {
+                                let mut parts = prior
+                                    .iter()
+                                    .map(|c: &String| format!("!({c})"))
+                                    .collect::<Vec<_>>();
+                                parts.push(format!("({combined})"));
+                                out.push(parts.join(" && "));
+                            }
+                        }
+                    }
+                }
+                Node::IfLet(node) => {
+                    let added = locals.insert(node.var.as_str());
+                    self.collect_repeat_exprs(&node.then, locals, out);
+                    if added {
+                        locals.remove(node.var.as_str());
+                    }
+                    self.collect_repeat_exprs(&node.otherwise, locals, out);
+                }
+                Node::Match(node) => {
+                    for arm in &node.arms {
+                        let mut added = Vec::new();
+                        for binding in &arm.bindings {
+                            if locals.insert(binding.name.as_str()) {
+                                added.push(binding.name.as_str());
+                            }
+                        }
+                        self.collect_repeat_exprs(&arm.body, locals, out);
+                        for name in added {
+                            locals.remove(name);
+                        }
+                    }
+                }
+                Node::Component(_) => {}
+            }
+        }
+    }
+
     pub(super) fn tooltip(&self, out: &mut Out, element: &Element, ctx: &Ctx) {
         let content = self.text_prop(element, "content").unwrap_or_default();
         let keys = self
@@ -575,8 +716,16 @@ impl Generator<'_> {
             .number("detail_delay")
             .map(|ms| format!(", detailDelay = {}", double(ms)))
             .unwrap_or_default();
+        let mut repeat_exprs = Vec::new();
+        let mut locals = std::collections::HashSet::new();
+        self.collect_repeat_exprs(&element.children, &mut locals, &mut repeat_exprs);
+        let enable_long_press = if repeat_exprs.is_empty() {
+            String::new()
+        } else {
+            format!(", enableLongPress = !({})", join_or(&repeat_exprs))
+        };
         out.open(format!(
-            "BernTooltip({content}{keys}{placement}{detail}{detail_delay}) {{"
+            "BernTooltip({content}{keys}{placement}{detail}{detail_delay}{enable_long_press}) {{"
         ));
         self.nodes(out, &element.children, ctx);
         out.close("}");
@@ -1228,4 +1377,47 @@ fn infer_precision(precision: Option<f64>, step: Option<f64>, is_int: bool) -> u
         }
     }
     0
+}
+
+fn expr_uses_locals(expr: &bern_ir::Expr, locals: &std::collections::HashSet<&str>) -> bool {
+    if locals.is_empty() {
+        return false;
+    }
+    match &expr.kind {
+        bern_ir::ExprKind::Literal { .. } | bern_ir::ExprKind::Corner { .. } => false,
+        bern_ir::ExprKind::Binding { binding } => matches!(
+            binding,
+            bern_ir::Binding::Local { name, .. } if locals.contains(name.as_str())
+        ),
+        bern_ir::ExprKind::Variant { fields, .. } => {
+            fields.iter().any(|field| expr_uses_locals(field, locals))
+        }
+        bern_ir::ExprKind::Not { expr } | bern_ir::ExprKind::Neg { expr } => {
+            expr_uses_locals(expr, locals)
+        }
+        bern_ir::ExprKind::Binary { lhs, rhs, .. } => {
+            expr_uses_locals(lhs, locals) || expr_uses_locals(rhs, locals)
+        }
+        bern_ir::ExprKind::If {
+            cond,
+            then,
+            otherwise,
+        } => {
+            expr_uses_locals(cond, locals)
+                || expr_uses_locals(then, locals)
+                || expr_uses_locals(otherwise, locals)
+        }
+    }
+}
+
+fn join_or(exprs: &[String]) -> String {
+    if exprs.len() == 1 {
+        exprs[0].clone()
+    } else {
+        exprs
+            .iter()
+            .map(|e| format!("({e})"))
+            .collect::<Vec<_>>()
+            .join(" || ")
+    }
 }

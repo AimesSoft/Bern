@@ -1123,6 +1123,14 @@ Window {
     win->width = qwin->width();
     win->size.Set(LayoutSizeForWidth(win->width));
     win->isShort.Set(qwin->height() < (app && app->catalog.compactBelow ? *app->catalog.compactBelow : 520.0));
+    bool hasTouch = false;
+    for (QInputDevice const* dev : QInputDevice::devices()) {
+        if (dev && dev->type() == QInputDevice::DeviceType::TouchScreen) {
+            hasTouch = true;
+            break;
+        }
+    }
+    win->touch.Set(hasTouch);
 
     QQuickItem* contentHost = qobject_cast<QQuickItem*>(qwin->property("contentHost").value<QObject*>());
     if (!contentHost) contentHost = qwin->contentItem();
@@ -1223,6 +1231,10 @@ Window {
             } else {
                 w->hovered.Set(false);
             }
+        }
+        if (ev->type() == QEvent::TouchBegin) {
+            w->touch.Set(true);
+            if (w->idleRest) w->idleRest();
         }
         if (ev->type() == QEvent::MouseMove || ev->type() == QEvent::MouseButtonPress || ev->type() == QEvent::Wheel) {
             if (w->idleRest) w->idleRest();

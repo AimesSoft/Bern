@@ -979,10 +979,15 @@ fun BernContentButton(
     shape: BernShape? = null,
     prominent: Boolean = false,
     onDoubleTap: (() -> Unit)? = null,
+    repeat: Boolean = false,
+    repeatDelayMs: Long = 350L,
+    repeatIntervalMs: Long = 100L,
     onClick: () -> Unit,
     content: @Composable () -> Unit,
 ) {
-    val tapping = modifier.bernDoubleTap(enabled, onClick, onDoubleTap)
+    val tapping = modifier
+        .bernDoubleTap(enabled, onClick, onDoubleTap)
+        .bernRepeat(enabled, repeat, repeatDelayMs, repeatIntervalMs, onClick)
     if (shape?.capsule == true) {
         // A capsule is the platform's button around the content, as it is
         // around a label.
@@ -4624,6 +4629,114 @@ fun Modifier.bernDoubleTap(enabled: Boolean, onClick: () -> Unit, onDoubleTap: (
                 }
             }
         } finally { pending?.cancel(); pending = null }
+    }
+}
+
+/// Fires `onClick` repeatedly while held past `repeatDelayMs`, every
+/// `repeatIntervalMs`. Short taps and keyboard/accessibility activation stay on
+/// the underlying native button; once repeat fires, remaining pointer events up
+/// through release are consumed so the native button does not fire an extra
+/// click on release.
+@Composable
+fun Modifier.bernRepeat(
+    enabled: Boolean,
+    repeat: Boolean,
+    repeatDelayMs: Long = 350L,
+    repeatIntervalMs: Long = 100L,
+    onClick: () -> Unit,
+): Modifier {
+    var suppressRelease by remember { mutableStateOf(false) }
+    if (!enabled) {
+        if (suppressRelease) suppressRelease = false
+        return this
+    }
+    if (!repeat && !suppressRelease) return this
+    val currentOnClick by rememberUpdatedState(onClick)
+    val currentEnabled by rememberUpdatedState(enabled)
+    val currentRepeat by rememberUpdatedState(repeat)
+    val scope = rememberCoroutineScope()
+    val config = LocalViewConfiguration.current
+    val accepting = enabled && repeat && bernGestureActive()
+    val currentAccepting by rememberUpdatedState(accepting)
+    var repeatJob by remember { mutableStateOf<Job?>(null) }
+    DisposableEffect(accepting) {
+        if (!accepting) {
+            repeatJob?.cancel()
+            repeatJob = null
+        }
+        onDispose {
+            repeatJob?.cancel()
+            repeatJob = null
+        }
+    }
+    val delayMs = repeatDelayMs.coerceAtLeast(1L)
+    val intervalMs = repeatIntervalMs.coerceAtLeast(1L)
+    return pointerInput(delayMs, intervalMs, config) {
+        try {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                if (!currentAccepting || down.isConsumed || currentEvent.buttons.isSecondaryPressed) {
+                    return@awaitEachGesture
+                }
+                var fired = false
+                var cancelled = false
+                val job = scope.launch {
+                    delay(delayMs)
+                    if (cancelled || !currentAccepting || !currentEnabled || !currentRepeat) return@launch
+                    fired = true
+                    suppressRelease = true
+                    currentOnClick()
+                    while (!cancelled && currentAccepting && currentEnabled && currentRepeat) {
+                        delay(intervalMs)
+                        if (cancelled || !currentAccepting || !currentEnabled || !currentRepeat) break
+                        currentOnClick()
+                    }
+                }
+                repeatJob = job
+                try {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val pointer = event.changes.firstOrNull { it.id == down.id } ?: break
+                        val multiTouch = event.changes.count { it.pressed } > 1
+                        val outOfBounds = pointer.position.x < 0f || pointer.position.y < 0f ||
+                            pointer.position.x > size.width.toFloat() || pointer.position.y > size.height.toFloat()
+                        val movedTooFar = (pointer.position - down.position).getDistance() > config.touchSlop
+                        if (pointer.isConsumed || multiTouch || outOfBounds || movedTooFar ||
+                            !currentAccepting || !currentEnabled || !currentRepeat) {
+                            cancelled = true
+                            job.cancel()
+                        }
+                        if (fired) {
+                            pointer.consume()
+                        }
+                        if (!pointer.pressed) {
+                            job.cancel()
+                            break
+                        }
+                        val finalEvent = awaitPointerEvent(PointerEventPass.Final)
+                        val finalPointer = finalEvent.changes.firstOrNull { it.id == down.id }
+                        if (finalPointer == null) {
+                            cancelled = true
+                            job.cancel()
+                            break
+                        }
+                        if (!fired && finalEvent.changes.any { it.isConsumed }) {
+                            cancelled = true
+                            job.cancel()
+                        }
+                        if (cancelled && !fired) break
+                    }
+                } finally {
+                    job.cancel()
+                    if (repeatJob === job) repeatJob = null
+                    suppressRelease = false
+                }
+            }
+        } finally {
+            repeatJob?.cancel()
+            repeatJob = null
+            suppressRelease = false
+        }
     }
 }
 

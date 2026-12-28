@@ -1,8 +1,8 @@
 //! The views of components and windows, with a window's close check.
 
 use super::values::{session_class, session_var, swift_type};
-use super::{Ctx, Generator, Out, Platform};
-use crate::names::{self, double, member, string};
+use super::{Ctx, Generator, Out, OutlineState, Platform};
+use crate::names::{self, double, label, member, string};
 use bern_ir::{Action, ComponentDef, Expr, Node, ParamKind, WindowDef, WindowRole};
 
 impl Generator<'_> {
@@ -46,10 +46,15 @@ impl Generator<'_> {
         out.open(format!("struct {name}: {kind} {{"));
         let mut sessions = Vec::new();
         let mut client = false;
+        let mut header_lines = Vec::new();
+        let mut call_args = Vec::new();
         for param in &component.params {
             match &param.kind {
                 ParamKind::Value { ty } => {
-                    out.line(format!("let {}: {}", member(&param.name), swift_type(ty)))
+                    let decl = format!("let {}: {}", member(&param.name), swift_type(ty));
+                    out.line(&decl);
+                    header_lines.push(decl);
+                    call_args.push(format!("{}: {}", label(&param.name), member(&param.name)));
                 }
                 ParamKind::Client { .. } => client = true,
                 ParamKind::Session { session } => {
@@ -65,22 +70,35 @@ impl Generator<'_> {
             out.line("var __bernCellCorner: CGFloat? = nil");
         }
         if client || self.uses_engine(&[&component.body]) {
-            out.line("@Environment(BernEngine.self) private var bernEngine");
+            let line = "@Environment(BernEngine.self) private var bernEngine".to_string();
+            out.line(&line);
+            header_lines.push(line);
         }
         for session in &sessions {
-            out.line(format!(
+            let line = format!(
                 "@Environment({}.self) private var {}",
                 session_class(session),
                 session_var(session)
-            ));
+            );
+            out.line(&line);
+            header_lines.push(line);
         }
-        out.line("@Environment(BernWindowContext.self) private var bernWindow");
-        out.line("@Environment(\\.bernInert) private var bernInert");
+        for line in [
+            "@Environment(BernWindowContext.self) private var bernWindow",
+            "@Environment(\\.bernInert) private var bernInert",
+        ] {
+            out.line(line);
+            header_lines.push(line.to_string());
+        }
         if Self::uses_toolbar(&component.body) {
-            out.line("@Environment(\\.colorScheme) private var bernColorScheme");
+            let line = "@Environment(\\.colorScheme) private var bernColorScheme".to_string();
+            out.line(&line);
+            header_lines.push(line);
         }
         if Self::uses_toolbar_control_group(&component.body) {
-            out.line("@Environment(\\.bernAccent) private var bernAccent");
+            let line = "@Environment(\\.bernAccent) private var bernAccent".to_string();
+            out.line(&line);
+            header_lines.push(line);
         }
         out.line("");
         out.open(if toolbar {
@@ -88,9 +106,21 @@ impl Generator<'_> {
         } else {
             "var body: some View {"
         });
+        let outline_active =
+            !toolbar && Self::node_weight(&component.body) >= Self::OUTLINE_COMPONENT_THRESHOLD;
+        if outline_active {
+            *self.outliner.borrow_mut() = Some(OutlineState {
+                owner: name.clone(),
+                header_lines,
+                call_args: call_args.join(", "),
+                next_id: 0,
+                emitted: Vec::new(),
+            });
+        }
         let ctx = Ctx {
             component: component.name.clone(),
             accordion_corner: query_root.then(|| "__bernCellCorner".into()),
+            in_outline_root: outline_active,
             ..Ctx::default()
         };
         if toolbar {
@@ -102,6 +132,13 @@ impl Generator<'_> {
         out.close("}");
         out.close("}");
         out.line("");
+        if let Some(state) = self.outliner.borrow_mut().take() {
+            for snippet in state.emitted {
+                for line in snippet.lines() {
+                    out.line(line);
+                }
+            }
+        }
     }
 
     /// Whether `window` is the `StatusItem(panel:)` window.

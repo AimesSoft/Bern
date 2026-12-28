@@ -516,6 +516,157 @@ fn hover_state_and_button_window_drag_generate_isolated_props() {
 }
 
 #[test]
+fn button_and_icon_button_repeat_props_generate_and_stay_isolated() {
+    let mut repeat_btn = element("Button", vec![]);
+    repeat_btn.id = Some("repeat_btn".into());
+    repeat_btn.action = Some(toggle(1));
+    repeat_btn.props.insert(
+        "repeat".into(),
+        Prop::Expr {
+            expr: Expr {
+                ty: Type::Bool,
+                kind: ExprKind::Literal {
+                    value: Value::Bool(true),
+                },
+            },
+        },
+    );
+    repeat_btn
+        .props
+        .insert("repeat_delay".into(), Prop::Number { value: 0.4 });
+    repeat_btn
+        .props
+        .insert("repeat_interval".into(), Prop::Number { value: 0.08 });
+
+    let mut content_text = element("Text", vec![]);
+    content_text.props.insert(
+        "content".into(),
+        Prop::Text {
+            text: Text::Dynamic {
+                expr: Expr {
+                    ty: Type::Text,
+                    kind: ExprKind::Literal {
+                        value: Value::Text("+".into()),
+                    },
+                },
+            },
+        },
+    );
+    let mut content_btn = element("Button", vec![Node::Element(content_text)]);
+    content_btn.id = Some("repeat_content_btn".into());
+    content_btn.action = Some(toggle(2));
+    content_btn.props.insert(
+        "repeat".into(),
+        Prop::Expr {
+            expr: Expr {
+                ty: Type::Bool,
+                kind: ExprKind::Binding {
+                    binding: Binding::Window {
+                        field: "touch".into(),
+                    },
+                },
+            },
+        },
+    );
+
+    let mut icon_btn = element("IconButton", vec![]);
+    icon_btn.id = Some("repeat_icon_btn".into());
+    icon_btn.action = Some(toggle(3));
+    icon_btn.props.insert(
+        "icon".into(),
+        Prop::Icon {
+            name: "plus".into(),
+        },
+    );
+    icon_btn.props.insert(
+        "repeat".into(),
+        Prop::Expr {
+            expr: Expr {
+                ty: Type::Bool,
+                kind: ExprKind::Literal {
+                    value: Value::Bool(true),
+                },
+            },
+        },
+    );
+    icon_btn
+        .props
+        .insert("repeat_delay".into(), Prop::Number { value: 0.5 });
+
+    let mut plain_btn = element("Button", vec![]);
+    plain_btn.id = Some("plain_repeat_btn".into());
+    plain_btn.action = Some(toggle(4));
+
+    let mut plain_icon = element("IconButton", vec![]);
+    plain_icon.id = Some("plain_repeat_icon".into());
+    plain_icon.action = Some(toggle(4));
+    plain_icon.props.insert(
+        "icon".into(),
+        Prop::Icon {
+            name: "minus".into(),
+        },
+    );
+
+    let code = generate(Node::Element(element(
+        "Column",
+        vec![
+            Node::Element(repeat_btn),
+            Node::Element(content_btn),
+            Node::Element(icon_btn),
+            Node::Element(plain_btn),
+            Node::Element(plain_icon),
+        ],
+    )));
+    assert!(!code.contains("unsupported"), "{code}");
+
+    let slice = |needle: &str| {
+        let start = code
+            .find(needle)
+            .unwrap_or_else(|| panic!("missing {needle}: {code}"));
+        let end = code[start..]
+            .find('\n')
+            .map_or(code.len(), |offset| start + offset);
+        &code[start..end]
+    };
+
+    let rb = slice("\"repeat_btn\"");
+    assert!(
+        rb.contains(".repeat = [](Ctx const& c) { return Value::Bool(true); }, .repeatDelay = 0.4, .repeatInterval = 0.08"),
+        "{rb}"
+    );
+    let cb = slice("\"repeat_content_btn\"");
+    assert!(
+        cb.contains(".repeat = [](Ctx const& c) { return c.WindowFlag(\"touch\"); }"),
+        "{cb}"
+    );
+    assert!(!cb.contains(".repeatDelay"), "{cb}");
+    assert!(!cb.contains(".repeatInterval"), "{cb}");
+    let ib = slice("\"repeat_icon_btn\"");
+    assert!(
+        ib.contains(".repeat = [](Ctx const& c) { return Value::Bool(true); }, .repeatDelay = 0.5"),
+        "{ib}"
+    );
+    assert!(!ib.contains(".repeatInterval"), "{ib}");
+    let pb = slice("\"plain_repeat_btn\"");
+    assert!(!pb.contains(".repeat"), "{pb}");
+    let pi = slice("\"plain_repeat_icon\"");
+    assert!(!pi.contains(".repeat"), "{pi}");
+
+    let runtime = include_str!("../templates/cpp/bern_ui_widgets.inl");
+    assert!(runtime.contains("struct ButtonRepeatState"), "{runtime}");
+    assert!(runtime.contains("IsPrimaryPointerPress"), "{runtime}");
+    assert!(runtime.contains("double repeatDelay = 0.35;"), "{runtime}");
+    assert!(
+        runtime.contains("double repeatInterval = 0.1;"),
+        "{runtime}"
+    );
+    assert!(
+        runtime.contains("win->onDeactivate.push_back(deactivateCb);"),
+        "{runtime}"
+    );
+}
+
+#[test]
 fn the_target_lists_the_pointer_and_player_features() {
     let features = bern_backend_winui3::WinUi3Windows.descriptor().features;
     for feature in [

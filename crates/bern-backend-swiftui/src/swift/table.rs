@@ -69,8 +69,14 @@ impl Generator<'_> {
                 primary.clone().unwrap_or_default()
             ));
             out.open(format!("SwiftUI.HStack(spacing: {spacing}) {{"));
+            let row_ctx = Ctx {
+                local_scope_depth: ctx.local_scope_depth + 1,
+                in_outline_root: false,
+                in_chunk_root: false,
+                ..ctx.clone()
+            };
             for column in &columns {
-                self.nodes(out, &column.children, ctx);
+                self.nodes(out, &column.children, &row_ctx);
             }
             out.close("}");
             out.close("}");
@@ -132,7 +138,13 @@ impl Generator<'_> {
                 out.open(format!("SwiftUI.TableColumn({title}{using}) {{ bernRow in"));
                 out.line(format!("let {var} = bernRow.value"));
                 out.open("SwiftUI.Group {");
-                self.nodes(out, &column.children, ctx);
+                let row_ctx = Ctx {
+                    local_scope_depth: ctx.local_scope_depth + 1,
+                    in_outline_root: false,
+                    in_chunk_root: false,
+                    ..ctx.clone()
+                };
+                self.nodes(out, &column.children, &row_ctx);
                 out.close("}");
                 out.line(".bernItemKey(bernRow.id)");
                 out.close("}");

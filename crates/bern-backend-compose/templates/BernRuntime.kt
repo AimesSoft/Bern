@@ -1371,6 +1371,7 @@ class BernBridge(context: Context) {
                 onMain { application.startActivity(localHttpIntent(first)); "" }
             }
             "save_image" -> { saveImage(File(first)); "" }
+            "save_video" -> { saveVideo(File(first)); "" }
             "now_playing" -> onMain { BernNowPlaying.update(application, first); "" }
             "ui_language" -> BernLanguage.current
             "overlay_allowed" -> if (BernOverlay.allowed(application)) "yes" else "no"
@@ -1496,6 +1497,43 @@ class BernBridge(context: Context) {
             }
             documents.update(uri, android.content.ContentValues().apply {
                 put(android.provider.MediaStore.Images.Media.IS_PENDING, 0)
+            }, null, null)
+        } catch (error: Exception) {
+            documents.delete(uri, null, null)
+            throw error
+        }
+    }
+
+    /// The engine's `save_video`: a video into the Movies collection, in
+    /// a folder named after the app, where the gallery and other apps'
+    /// pickers find it. Android 10 and later let an app add its own
+    /// videos there without asking; earlier versions need a permission
+    /// the app does not hold.
+    private fun saveVideo(file: File) {
+        require(file.isFile) { "The video no longer exists" }
+        check(android.os.Build.VERSION.SDK_INT >= 29) { "Saving videos needs Android 10 or later" }
+        val media = android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+        val type = when (file.extension.lowercase()) {
+            "mov" -> "video/quicktime"
+            "webm" -> "video/webm"
+            "mkv" -> "video/x-matroska"
+            else -> "video/mp4"
+        }
+        val folder = application.applicationInfo.loadLabel(application.packageManager).toString()
+            .filter { it.isLetterOrDigit() || it in " ._-" }.ifBlank { "Movies" }
+        val values = android.content.ContentValues().apply {
+            put(android.provider.MediaStore.Video.Media.DISPLAY_NAME, file.name)
+            put(android.provider.MediaStore.Video.Media.MIME_TYPE, type)
+            put(android.provider.MediaStore.Video.Media.RELATIVE_PATH, "${android.os.Environment.DIRECTORY_MOVIES}/$folder")
+            put(android.provider.MediaStore.Video.Media.IS_PENDING, 1)
+        }
+        val uri = checkNotNull(documents.insert(media, values)) { "The gallery did not take the video" }
+        try {
+            checkNotNull(documents.openOutputStream(uri)) { "The gallery did not take the video" }.use { output ->
+                file.inputStream().use { it.copyTo(output) }
+            }
+            documents.update(uri, android.content.ContentValues().apply {
+                put(android.provider.MediaStore.Video.Media.IS_PENDING, 0)
             }, null, null)
         } catch (error: Exception) {
             documents.delete(uri, null, null)

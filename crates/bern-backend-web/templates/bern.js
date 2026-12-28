@@ -2350,7 +2350,7 @@ export function startFocus(node) {
   });
 }
 
-export function Button(p, ctx, { id, label, icon: name, role, prominence, cursor, enabled, style, setFile, fileKinds, shape, height, fill, defaultFocus, menu, doubleTap }, action) {
+export function Button(p, ctx, { id, label, icon: name, role, prominence, cursor, enabled, repeat, repeatDelay, repeatInterval, style, setFile, fileKinds, shape, height, fill, defaultFocus, menu, doubleTap }, action) {
   const kind = prominence ?? "standard";
   const text = el("span");
   bindText(text, label);
@@ -2365,7 +2365,8 @@ export function Button(p, ctx, { id, label, icon: name, role, prominence, cursor
     node.disabled = !isEnabled();
   });
   mark(node, ctx, id);
-  buttonActivation(node, action, doubleTap, isEnabled);
+  const repeatConfig = repeat ? { enabled: repeat, delay: repeatDelay, interval: repeatInterval } : null;
+  buttonActivation(node, action, doubleTap, isEnabled, repeatConfig);
   control(ctx, {
     target: () => target(ctx, id), role: "button", label, enabled: isEnabled,
     actions: { activate: action, ...(setFile ? { setFile, fileKinds } : {}) },
@@ -2381,54 +2382,129 @@ export function Button(p, ctx, { id, label, icon: name, role, prominence, cursor
 /// wait for a possible double. The DOM cannot read the OS timeout, so the
 /// browser backend owns a fixed gesture window, independent of dblclick.
 export const DOUBLE_TAP_WINDOW_MS = 500;
-export function buttonActivation(node, action, doubleTap, enabled = () => !node.disabled) {
+export const DEFAULT_REPEAT_DELAY_MS = 350;
+export const DEFAULT_REPEAT_INTERVAL_MS = 100;
+export function buttonActivation(node, action, doubleTap, enabled = () => !node.disabled, repeat = null) {
   let pointer = null;
   let cancelled = false;
   let pending = null;
   let firstPosition = null;
+  let delayTimer = null;
+  let intervalTimer = null;
+  let repeated = false;
+  const repeatGetter = repeat ? (typeof repeat === "function" ? repeat : repeat.enabled) : null;
+  const isRepeat = repeatGetter ? () => Boolean(repeatGetter()) : null;
+  const delayMs = repeat && typeof repeat === "object" && Number.isFinite(repeat.delay) && repeat.delay > 0
+    ? repeat.delay * 1000
+    : DEFAULT_REPEAT_DELAY_MS;
+  const intervalMs = repeat && typeof repeat === "object" && Number.isFinite(repeat.interval) && repeat.interval > 0
+    ? repeat.interval * 1000
+    : DEFAULT_REPEAT_INTERVAL_MS;
   const clear = () => { clearTimeout(pending); pending = null; firstPosition = null; };
+  const stopRepeat = () => {
+    if (delayTimer !== null) { clearTimeout(delayTimer); delayTimer = null; }
+    if (intervalTimer !== null) { clearTimeout(intervalTimer); intervalTimer = null; }
+    if (pointer) pointer.repeatingPress = false;
+  };
   const detach = () => {
     document.removeEventListener("pointermove", move, true);
     document.removeEventListener("pointerup", up, true);
     document.removeEventListener("pointercancel", cancel, true);
     pointer = null;
   };
+  const outsideBounds = (event) => {
+    const rect = node.getBoundingClientRect?.();
+    if (!rect || rect.width <= 0 || rect.height <= 0) return false;
+    const right = rect.right ?? (rect.left + rect.width);
+    const bottom = rect.bottom ?? (rect.top + rect.height);
+    return event.clientX < rect.left || event.clientX > right || event.clientY < rect.top || event.clientY > bottom;
+  };
+  const scheduleNextRepeat = () => {
+    intervalTimer = setTimeout(() => {
+      intervalTimer = null;
+      if (!pointer?.repeatingPress || cancelled || !enabled() || !isRepeat?.() || !node.isConnected) {
+        stopRepeat();
+        return;
+      }
+      action?.();
+      if (pointer?.repeatingPress && !cancelled && enabled() && isRepeat?.() && node.isConnected) {
+        scheduleNextRepeat();
+      }
+    }, intervalMs);
+  };
   const move = (event) => {
     if (!pointer || event.pointerId !== pointer.id) return;
     if (Math.hypot(event.clientX - pointer.x, event.clientY - pointer.y) > 10) {
       cancelled = true;
       clear();
+      stopRepeat();
+      return;
+    }
+    if (pointer.repeatingPress && outsideBounds(event)) {
+      stopRepeat();
     }
   };
   const up = (event) => {
     if (event.pointerId !== pointer?.id) return;
     move(event);
+    stopRepeat();
     detach();
   };
   const cancel = (event) => {
     if (event.pointerId !== pointer?.id) return;
     cancelled = true;
     clear();
+    stopRepeat();
     detach();
   };
   node.addEventListener("pointerdown", (event) => {
-    if (event.button !== 0 || node.disabled) return;
+    if (event.button !== 0 || node.disabled || !enabled()) return;
     if (pointer || event.isPrimary === false) {
       cancelled = true;
       clear();
+      stopRepeat();
       detach();
       return;
     }
     detach();
+    stopRepeat();
     cancelled = false;
-    pointer = { id: event.pointerId, x: event.clientX, y: event.clientY };
+    repeated = false;
+    pointer = {
+      id: event.pointerId,
+      type: event.pointerType || "",
+      x: event.clientX,
+      y: event.clientY,
+      repeatingPress: false,
+    };
     document.addEventListener("pointermove", move, true);
     document.addEventListener("pointerup", up, true);
     document.addEventListener("pointercancel", cancel, true);
+    if (isRepeat && isRepeat() && enabled() && node.isConnected) {
+      pointer.repeatingPress = true;
+      delayTimer = setTimeout(() => {
+        delayTimer = null;
+        if (!pointer?.repeatingPress || cancelled || !enabled() || !isRepeat() || !node.isConnected) {
+          stopRepeat();
+          return;
+        }
+        repeated = true;
+        action?.();
+        if (pointer?.repeatingPress && !cancelled && enabled() && isRepeat() && node.isConnected) {
+          scheduleNextRepeat();
+        }
+      }, delayMs);
+    }
   }, true);
   node.addEventListener("click", (event) => {
-    if (!enabled() || event.defaultPrevented) { clear(); return; }
-    if (event.detail === 0) { clear(); action?.(); return; }
+    if (!enabled() || event.defaultPrevented) { clear(); repeated = false; return; }
+    if (event.detail === 0) { clear(); repeated = false; action?.(); return; }
+    if (repeated) {
+      repeated = false;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      return;
+    }
     if (cancelled) { event.preventDefault(); event.stopImmediatePropagation(); return; }
     if (!doubleTap) { action?.(); return; }
     if (pending !== null && Math.hypot(event.clientX - firstPosition.x, event.clientY - firstPosition.y) <= 20) {
@@ -2444,14 +2520,34 @@ export function buttonActivation(node, action, doubleTap, enabled = () => !node.
       }, DOUBLE_TAP_WINDOW_MS);
     }
   });
-  const abort = () => { cancelled = true; clear(); detach(); };
-  node.addEventListener("contextmenu", abort);
+  const abort = () => { cancelled = true; clear(); stopRepeat(); detach(); };
+  const onContextMenu = (event) => {
+    if (isRepeat && (pointer?.repeatingPress || (repeated && isRepeat()))) {
+      event.preventDefault();
+      if (
+        pointer?.repeatingPress &&
+        (pointer.type === "touch" || event.pointerType === "touch" || event.button !== 2)
+      ) {
+        return;
+      }
+    }
+    abort();
+  };
+  node.addEventListener("contextmenu", onContextMenu);
   globalThis.addEventListener("blur", abort);
   const hidden = () => { if (document.hidden) abort(); };
   document.addEventListener("visibilitychange", hidden);
   effect(() => { if (!enabled()) abort(); });
+  if (isRepeat) {
+    effect(() => {
+      const active = isRepeat();
+      node.classList.toggle("bern-repeat-button", active);
+      if (!active) stopRepeat();
+    });
+  }
   onCleanup(() => {
     abort();
+    if (isRepeat) node.classList.remove("bern-repeat-button");
     globalThis.removeEventListener("blur", abort);
     document.removeEventListener("visibilitychange", hidden);
   });
@@ -2606,7 +2702,7 @@ export function contextMenu(node, ctx, label, items) {
   });
 }
 
-export function IconButton(p, ctx, { id, icon: name, label, enabled, style, setFile, fileKinds, fontSize, prominence, color, diameter, defaultFocus, iconProgress, badgeIcon, badgeVisible }, action) {
+export function IconButton(p, ctx, { id, icon: name, label, enabled, repeat, repeatDelay, repeatInterval, style, setFile, fileKinds, fontSize, prominence, color, diameter, defaultFocus, iconProgress, badgeIcon, badgeVisible }, action) {
   const node = el("button", { class: `bern-icon-button${prominence === "prominent" ? " bern-icon-button-prominent" : prominence === "plain" ? " bern-icon-button-plain" : ""}`, type: "button" }, icon(name, fontSize ?? 16));
   if (color) node.style.setProperty("--bern-icon-color", `var(--bern-${color.replace(/[._]/g, "-")})`);
   if (fontSize != null) { node.firstElementChild.style.width = `${fontSize}px`; node.firstElementChild.style.height = `${fontSize}px`; }
@@ -2641,7 +2737,8 @@ export function IconButton(p, ctx, { id, icon: name, label, enabled, style, setF
     node.disabled = !isEnabled();
   });
   mark(node, ctx, id);
-  node.addEventListener("click", () => action());
+  const repeatConfig = repeat ? { enabled: repeat, delay: repeatDelay, interval: repeatInterval } : null;
+  buttonActivation(node, action, undefined, isEnabled, repeatConfig);
   control(ctx, {
     target: () => target(ctx, id), role: "button", label, enabled: isEnabled,
     actions: { activate: action, ...(setFile ? { setFile, fileKinds } : {}) },

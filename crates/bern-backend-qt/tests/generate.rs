@@ -1026,3 +1026,152 @@ pub fn app(app: strip::Client, windows: AppWindows, #[session] draft: ClipDraft)
         "bern_qt_layout.cpp must apply clip to both ScrollView and Flickable"
     );
 }
+
+#[test]
+fn qt_button_and_icon_button_repeat_generate_isolated_props_and_touch_detection() {
+    let dir = std::env::temp_dir().join(format!("bern-qt-button-repeat-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let protocol = r#"
+#[bern::protocol(namespace = "stepper", version = 1)]
+pub mod stepper {
+    use bern::prelude::*;
+    #[state]
+    pub struct State { pub count: i64 }
+    #[commands]
+    pub trait Commands { fn step(&mut self) -> Result<(), CommandError>; }
+}
+"#;
+    let ui = r#"
+use bern::prelude::*;
+use stepper_protocol::stepper;
+
+#[component]
+pub fn app(app: stepper::Client, windows: AppWindows) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Stepper" }, initial: open) {
+                Column {
+                    Button(id: repeat_btn, label: tr! { "en" => "Inc" }, repeat: true, repeat_delay: 0.4, repeat_interval: 0.08) => app.step()
+                    Button(id: repeat_content_btn, label: tr! { "en" => "TouchInc" }, repeat: window.touch) {
+                        Text(content: tr! { "en" => "+" })
+                    } => app.step()
+                    IconButton(id: repeat_icon_btn, icon: "plus", label: tr! { "en" => "Add" }, repeat: true, repeat_delay: 0.5) => app.step()
+                    Button(id: plain_btn, label: tr! { "en" => "Plain" }) => app.step()
+                    IconButton(id: plain_icon_btn, icon: "minus", label: tr! { "en" => "Sub" }) => app.step()
+                }
+            }
+        }
+    }
+}
+"#;
+    for (package, source) in [
+        ("stepper-protocol", protocol),
+        ("stepper-ui", ui),
+        ("stepper-core", ""),
+    ] {
+        std::fs::create_dir_all(dir.join(package).join("src")).unwrap();
+        std::fs::write(
+            dir.join(package).join("Cargo.toml"),
+            format!("[package]\nname = \"{package}\"\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join(package).join("src/lib.rs"), source).unwrap();
+    }
+    std::fs::write(
+        dir.join("Bern.toml"),
+        "[app]\nid = \"stepper\"\nbundle_id = \"dev.bern.stepper\"\nversion = \"0.1.0\"\nname = { \"en\" = \"Stepper\" }\n[languages]\nsupported = [\"en\"]\ndefault = \"en\"\n[protocol]\npackage = \"stepper-protocol\"\nsource = \"stepper-protocol/src/lib.rs\"\n[engine]\npackage = \"stepper-core\"\ntype = \"stepper_core::Engine\"\n[ui]\npackage = \"stepper-ui\"\nsources = [\"stepper-ui/src/lib.rs\"]\nroot = \"app\"\n[targets.linux]\nplatform = \"linux\"\nui = \"qt\"\n",
+    )
+    .unwrap();
+    let config = bern_compiler::config::load(&dir.join("Bern.toml")).unwrap();
+    let compiled = bern_compiler::compile(&config).unwrap_or_else(|errors| {
+        panic!(
+            "{}",
+            errors
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
+        )
+    });
+    let app = compiled.app.on_platform("linux");
+    let problems = QtLinux.check(&app, &qt_target(vec![]));
+    assert!(problems.is_empty(), "{problems:?}");
+    let ui_inl = Generator::new(&app).interface();
+    assert!(!ui_inl.contains("unsupported"), "{ui_inl}");
+
+    let slice = |needle: &str| {
+        let start = ui_inl
+            .find(needle)
+            .unwrap_or_else(|| panic!("missing {needle}:\n{ui_inl}"));
+        let end = ui_inl[start..]
+            .find('\n')
+            .map_or(ui_inl.len(), |offset| start + offset);
+        &ui_inl[start..end]
+    };
+    let rb = slice("\"repeat_btn\"");
+    assert!(
+        rb.contains(".repeat = [](Ctx const& c) { return Value::Bool(true); }, .repeatDelay = 0.4, .repeatInterval = 0.08"),
+        "{rb}"
+    );
+    let cb = slice("\"repeat_content_btn\"");
+    assert!(
+        cb.contains(".repeat = [](Ctx const& c) { return c.WindowFlag(\"touch\"); }"),
+        "{cb}"
+    );
+    assert!(!cb.contains(".repeatDelay"), "{cb}");
+    assert!(!cb.contains(".repeatInterval"), "{cb}");
+    let ib = slice("\"repeat_icon_btn\"");
+    assert!(
+        ib.contains(".repeat = [](Ctx const& c) { return Value::Bool(true); }, .repeatDelay = 0.5"),
+        "{ib}"
+    );
+    assert!(!ib.contains(".repeatInterval"), "{ib}");
+    let pb = slice("\"plain_btn\"");
+    assert!(!pb.contains(".repeat"), "{pb}");
+    let pi = slice("\"plain_icon_btn\"");
+    assert!(!pi.contains(".repeat"), "{pi}");
+
+    let qt_h = include_str!("../templates/cpp/bern_qt.h");
+    assert!(qt_h.contains("#include <QInputDevice>"), "{qt_h}");
+    assert!(qt_h.contains("Get repeat;"), "{qt_h}");
+    assert!(qt_h.contains("double repeatDelay = 0.35;"), "{qt_h}");
+    assert!(qt_h.contains("double repeatInterval = 0.1;"), "{qt_h}");
+
+    let controls_cpp = include_str!("../templates/cpp/bern_qt_controls.cpp");
+    assert!(
+        controls_cpp.contains("struct RepeatState"),
+        "{controls_cpp}"
+    );
+    assert!(
+        controls_cpp.contains("QEvent::TouchBegin"),
+        "{controls_cpp}"
+    );
+    assert!(
+        controls_cpp.contains("QEvent::TouchUpdate"),
+        "{controls_cpp}"
+    );
+    assert!(controls_cpp.contains("QEvent::TouchEnd"), "{controls_cpp}");
+    assert!(
+        controls_cpp.contains("SIGNAL(canceled())"),
+        "{controls_cpp}"
+    );
+    assert!(
+        controls_cpp.contains("SIGNAL(pressedChanged())"),
+        "{controls_cpp}"
+    );
+    assert!(
+        controls_cpp.contains("bp.repeat = props.repeat;"),
+        "{controls_cpp}"
+    );
+
+    let windows_cpp = include_str!("../templates/cpp/bern_qt_windows.cpp");
+    assert!(
+        windows_cpp.contains("QInputDevice::DeviceType::TouchScreen"),
+        "{windows_cpp}"
+    );
+    assert!(
+        windows_cpp.contains("win->touch.Set(hasTouch);"),
+        "{windows_cpp}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

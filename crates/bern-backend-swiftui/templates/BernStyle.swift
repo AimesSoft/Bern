@@ -110,6 +110,37 @@ enum BernShortcuts {
     }
     #endif
 
+    #if os(iOS)
+    /// Converts a SwiftUI `KeyboardShortcut` into UIKit `UIKeyCommand` input
+    /// and modifier flags for native `UIMenuBuilder` menu items.
+    /// Uses `==` lookup rather than `switch` so the `swiftui-16` frontend
+    /// (where `KeyEquivalent: Equatable` is iOS 17+) compiles cleanly.
+    static func uiKeyCommand(_ shortcut: KeyboardShortcut) -> (input: String, modifiers: UIKeyModifierFlags)? {
+        let keys: [(KeyEquivalent, String)] = [
+            (.space, " "), (.escape, UIKeyCommand.inputEscape), (.return, "\r"),
+            (.tab, "\t"), (.delete, "\u{8}"),
+            (.upArrow, UIKeyCommand.inputUpArrow), (.downArrow, UIKeyCommand.inputDownArrow),
+            (.leftArrow, UIKeyCommand.inputLeftArrow), (.rightArrow, UIKeyCommand.inputRightArrow),
+            (.home, UIKeyCommand.inputHome), (.end, UIKeyCommand.inputEnd),
+            (.pageUp, UIKeyCommand.inputPageUp), (.pageDown, UIKeyCommand.inputPageDown),
+        ]
+        let input: String
+        if let mapped = keys.first(where: { $0.0 == shortcut.key })?.1 {
+            input = mapped
+        } else {
+            let ch = String(shortcut.key.character)
+            guard !ch.isEmpty else { return nil }
+            input = ch
+        }
+        var flags: UIKeyModifierFlags = []
+        if shortcut.modifiers.contains(.command) { flags.insert(.command) }
+        if shortcut.modifiers.contains(.control) { flags.insert(.control) }
+        if shortcut.modifiers.contains(.option) { flags.insert(.alternate) }
+        if shortcut.modifiers.contains(.shift) { flags.insert(.shift) }
+        return (input, flags)
+    }
+    #endif
+
     #if os(tvOS)
     /// The Siri Remote's button for a text: Back for `escape`, Play/Pause
     /// for `space`, the clickpad's edges for the arrows; none for others.
@@ -8208,6 +8239,345 @@ private struct BernDoubleTap: ViewModifier {
     }
 }
 
+/// Coordinates press-and-hold auto-repeat for `Button` and `IconButton`
+/// without disturbing native button styling, layout, focus, keyboard
+/// activation or accessibility. When `repeating` is `false`, behaves
+/// identically to an ordinary button.
+struct BernRepeatTrigger<Content: View>: View {
+    let repeating: Bool
+    let enabled: Bool
+    let delay: Double
+    let interval: Double
+    let action: @MainActor () -> Void
+    @ViewBuilder let content: (_ buttonAction: @escaping @MainActor () -> Void) -> Content
+    @Environment(\.isEnabled) private var envEnabled
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var controller = BernRepeatButtonController()
+    #if !os(iOS)
+    @GestureState private var gestureActive = false
+    #endif
+    #if os(macOS) || os(watchOS)
+    @State private var buttonSize: CGSize = .zero
+    #endif
+
+    private var effectiveEnabled: Bool { enabled && envEnabled }
+
+    var body: some View {
+        let isEnabled = effectiveEnabled
+        let repeatActive = repeating && isEnabled
+        let _ = controller.configure(
+            enabled: isEnabled,
+            repeating: repeating,
+            delay: delay,
+            interval: interval,
+            action: action
+        )
+        let base = content {
+            controller.handleButtonAction()
+        }
+        #if os(iOS)
+        base
+            .background {
+                BernIOSRepeatAnchorView(
+                    suppressing: repeating,
+                    repeatEnabled: repeatActive,
+                    controller: controller
+                )
+                .allowsHitTesting(false)
+            }
+            .onChange(of: isEnabled) { _, next in
+                if !next { controller.cancelPress() }
+            }
+            .onChange(of: repeating) { _, next in
+                if !next { controller.cancelPress() }
+            }
+            .onChange(of: scenePhase) { _, phase in
+                if phase != .active { controller.cancelPress() }
+            }
+            .onDisappear {
+                controller.teardown()
+            }
+        #elseif os(tvOS)
+        base
+            .simultaneousGesture(
+                LongPressGesture(minimumDuration: 3600)
+                    .updating($gestureActive) { value, state, _ in
+                        state = value
+                    },
+                including: repeatActive ? .all : .none
+            )
+            .onChange(of: gestureActive) { _, active in
+                if active {
+                    controller.beginPress()
+                } else {
+                    controller.endPress()
+                }
+            }
+            .onChange(of: isEnabled) { _, next in
+                if !next { controller.cancelPress() }
+            }
+            .onChange(of: repeating) { _, next in
+                if !next { controller.cancelPress() }
+            }
+            .onChange(of: scenePhase) { _, phase in
+                if phase != .active { controller.cancelPress() }
+            }
+            .onDisappear {
+                controller.teardown()
+            }
+        #else
+        base
+            .background {
+                if repeatActive {
+                    GeometryReader { proxy in
+                        Color.clear
+                            .onAppear { buttonSize = proxy.size }
+                            .onChange(of: proxy.size) { _, next in buttonSize = next }
+                    }
+                }
+            }
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                    .updating($gestureActive) { _, state, _ in
+                        state = true
+                    }
+                    .onChanged { value in
+                        controller.handleDragChanged(
+                            location: value.location,
+                            translation: value.translation,
+                            boundsSize: buttonSize
+                        )
+                    }
+                    .onEnded { _ in
+                        controller.endPress()
+                    },
+                including: repeatActive ? .all : .none
+            )
+            .onChange(of: gestureActive) { _, active in
+                if !active {
+                    controller.endPress()
+                }
+            }
+            .onChange(of: isEnabled) { _, next in
+                if !next { controller.cancelPress() }
+            }
+            .onChange(of: repeating) { _, next in
+                if !next { controller.cancelPress() }
+            }
+            .onChange(of: scenePhase) { _, phase in
+                if phase != .active { controller.cancelPress() }
+            }
+            .onDisappear {
+                controller.teardown()
+            }
+        #endif
+    }
+}
+
+@MainActor
+fileprivate final class BernRepeatButtonController {
+    private static let dragThresholdSquared: CGFloat = 100.0
+    private static let releaseSuppressWindow: TimeInterval = 0.2
+
+    private var enabled = true
+    private var repeating = false
+    private var delay: Double = 0.35
+    private var interval: Double = 0.10
+    private var action: @MainActor () -> Void = {}
+
+    private var isPressing = false
+    private var pressCancelled = false
+    private var cancelledOutsideBounds = false
+    private var hasRepeated = false
+    private var consumedReleaseClick = false
+    private var suppressReleaseUntil: TimeInterval = 0
+    private var generation: UInt64 = 0
+    private var repeatTask: Task<Void, Never>?
+    private var lifecycleObservers: [NSObjectProtocol] = []
+
+    var isCurrentlyPressing: Bool { isPressing }
+
+    func configure(
+        enabled: Bool,
+        repeating: Bool,
+        delay: Double,
+        interval: Double,
+        action: @escaping @MainActor () -> Void
+    ) {
+        self.enabled = enabled
+        self.repeating = repeating
+        self.delay = delay
+        self.interval = interval
+        self.action = action
+        if !enabled || !repeating {
+            cancelPress()
+        }
+    }
+
+    func beginPress() {
+        guard enabled, repeating, !isPressing else { return }
+        suppressReleaseUntil = 0
+        isPressing = true
+        pressCancelled = false
+        cancelledOutsideBounds = false
+        hasRepeated = false
+        consumedReleaseClick = false
+        installLifecycleObservers()
+        startRepeatTask()
+    }
+
+    func handleDragChanged(location: CGPoint, translation: CGSize, boundsSize: CGSize) {
+        let movedTooFar = translation.width * translation.width + translation.height * translation.height > Self.dragThresholdSquared
+        let outsideBounds = isOutside(location: location, boundsSize: boundsSize)
+        if !isPressing {
+            guard enabled, repeating else { return }
+            if movedTooFar || outsideBounds {
+                suppressReleaseUntil = 0
+                isPressing = true
+                pressCancelled = true
+                hasRepeated = false
+                consumedReleaseClick = false
+                return
+            }
+            beginPress()
+            return
+        }
+        guard !pressCancelled else { return }
+        if !enabled || !repeating || movedTooFar || outsideBounds {
+            if outsideBounds {
+                cancelledOutsideBounds = true
+            }
+            cancelPress()
+        }
+    }
+
+    func cancelPress() {
+        stopRepeatTask()
+        if isPressing {
+            pressCancelled = true
+        }
+    }
+
+    func endPress() {
+        stopRepeatTask()
+        removeLifecycleObservers()
+        guard isPressing else { return }
+        let shouldSuppressRelease = hasRepeated && !consumedReleaseClick && !cancelledOutsideBounds
+        isPressing = false
+        pressCancelled = false
+        cancelledOutsideBounds = false
+        hasRepeated = false
+        consumedReleaseClick = false
+        if shouldSuppressRelease {
+            suppressReleaseUntil = ProcessInfo.processInfo.systemUptime + Self.releaseSuppressWindow
+        }
+    }
+
+    func handleButtonAction() {
+        guard enabled else { return }
+        if isPressing {
+            if hasRepeated {
+                stopRepeatTask()
+                pressCancelled = true
+                consumedReleaseClick = true
+                return
+            }
+            // Short release beat the gesture end callback; stop any pending repeat timer.
+            stopRepeatTask()
+            pressCancelled = true
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        if suppressReleaseUntil > 0 {
+            let suppressed = now <= suppressReleaseUntil
+            suppressReleaseUntil = 0
+            if suppressed { return }
+        }
+        action()
+    }
+
+    func teardown() {
+        stopRepeatTask()
+        removeLifecycleObservers()
+        isPressing = false
+        pressCancelled = false
+        hasRepeated = false
+        consumedReleaseClick = false
+        suppressReleaseUntil = 0
+    }
+
+    private func isOutside(location: CGPoint, boundsSize: CGSize) -> Bool {
+        guard boundsSize.width > 0.5, boundsSize.height > 0.5 else { return false }
+        return location.x < 0 || location.y < 0 || location.x > boundsSize.width || location.y > boundsSize.height
+    }
+
+    private func startRepeatTask() {
+        stopRepeatTask()
+        let gen = generation
+        let delaySec = (delay.isFinite && delay > 0) ? min(delay, 3600.0) : 0.35
+        let intervalSec = (interval.isFinite && interval > 0) ? min(interval, 3600.0) : 0.10
+        let delayNs = UInt64(delaySec * 1_000_000_000.0)
+        let intervalNs = UInt64(intervalSec * 1_000_000_000.0)
+        repeatTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: delayNs)
+            guard let self, !Task.isCancelled, self.generation == gen else { return }
+            guard self.isPressing, !self.pressCancelled, self.enabled, self.repeating else {
+                self.stopRepeatTask()
+                return
+            }
+            self.hasRepeated = true
+            self.action()
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: intervalNs)
+                guard !Task.isCancelled, self.generation == gen else { return }
+                guard self.isPressing, !self.pressCancelled, self.enabled, self.repeating else {
+                    self.stopRepeatTask()
+                    return
+                }
+                self.action()
+            }
+        }
+    }
+
+    private func stopRepeatTask() {
+        generation &+= 1
+        repeatTask?.cancel()
+        repeatTask = nil
+    }
+
+    private func installLifecycleObservers() {
+        removeLifecycleObservers()
+        #if os(macOS)
+        let names: [Notification.Name] = [
+            NSWindow.didResignKeyNotification,
+            NSApplication.didResignActiveNotification,
+        ]
+        #elseif os(iOS)
+        let names: [Notification.Name] = [
+            UIApplication.willResignActiveNotification,
+            UIApplication.didEnterBackgroundNotification,
+        ]
+        #else
+        let names: [Notification.Name] = []
+        #endif
+        guard !names.isEmpty else { return }
+        let center = NotificationCenter.default
+        lifecycleObservers = names.map { name in
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in
+                    self?.cancelPress()
+                }
+            }
+        }
+    }
+
+    private func removeLifecycleObservers() {
+        for observer in lifecycleObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        lifecycleObservers.removeAll()
+    }
+}
+
 /// The pointer events of an element: a double click or tap runs
 /// `doubleTap` while single presses go on to the content, and turns of a
 /// wheel or the two-finger scroll of a trackpad run `wheelUp` and
@@ -13819,6 +14189,7 @@ private final class BernIOSTooltipRegistry {
     static let shared = BernIOSTooltipRegistry()
 
     private let hosts = NSMapTable<UIWindow, BernIOSTooltipWindowHost>.weakToStrongObjects()
+    private let repeatHosts = NSMapTable<UIWindow, BernIOSRepeatWindowHost>.weakToStrongObjects()
 
     private init() {}
 
@@ -13848,11 +14219,399 @@ private final class BernIOSTooltipRegistry {
         host.anchorDidUpdate(anchor)
     }
 
+    func registerRepeat(_ anchor: BernIOSRepeatAnchor, in window: UIWindow) {
+        let host: BernIOSRepeatWindowHost
+        if let existing = repeatHosts.object(forKey: window) {
+            host = existing
+        } else {
+            let created = BernIOSRepeatWindowHost(window: window)
+            repeatHosts.setObject(created, forKey: window)
+            host = created
+        }
+        host.register(anchor)
+    }
+
+    func unregisterRepeat(_ anchor: BernIOSRepeatAnchor, from window: UIWindow) {
+        guard let host = repeatHosts.object(forKey: window) else { return }
+        host.unregister(anchor)
+        if host.isEmpty {
+            host.teardown()
+            repeatHosts.removeObject(forKey: window)
+        }
+    }
+
+    func repeatAnchorDidUpdate(_ anchor: BernIOSRepeatAnchor) {
+        guard let window = anchor.window, let host = repeatHosts.object(forKey: window) else { return }
+        host.anchorDidUpdate(anchor)
+    }
+
+    func isRepeatSuppressed(at point: CGPoint, hitView: UIView, in window: UIWindow) -> Bool {
+        guard let host = repeatHosts.object(forKey: window) else { return false }
+        return host.isSuppressed(at: point, hitView: hitView, in: window)
+    }
+
     func hideAll(animated: Bool) {
         let enumerator = hosts.objectEnumerator()
         while let host = enumerator?.nextObject() as? BernIOSTooltipWindowHost {
             host.hide(animated: animated)
         }
+    }
+}
+
+private struct BernIOSRepeatAnchorView: UIViewRepresentable {
+    let suppressing: Bool
+    let repeatEnabled: Bool
+    let controller: BernRepeatButtonController
+
+    func makeUIView(context: Context) -> BernIOSRepeatAnchor {
+        let view = BernIOSRepeatAnchor()
+        view.update(suppressing: suppressing, repeatEnabled: repeatEnabled, controller: controller)
+        return view
+    }
+
+    func updateUIView(_ uiView: BernIOSRepeatAnchor, context: Context) {
+        uiView.update(suppressing: suppressing, repeatEnabled: repeatEnabled, controller: controller)
+    }
+
+    static func dismantleUIView(_ uiView: BernIOSRepeatAnchor, coordinator: ()) {
+        uiView.teardown()
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: BernIOSRepeatAnchor, context: Context) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions(by: .zero)
+    }
+}
+
+private final class BernIOSRepeatAnchor: UIView {
+    var isSuppressing = false
+    var isRepeatEnabled = false
+    weak var controller: BernRepeatButtonController?
+    private weak var registeredWindow: UIWindow?
+
+    private var needsRegistration: Bool {
+        isSuppressing || isRepeatEnabled || (controller?.isCurrentlyPressing ?? false)
+    }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        backgroundColor = .clear
+        isOpaque = false
+        isAccessibilityElement = false
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        nil
+    }
+
+    override func willMove(toWindow newWindow: UIWindow?) {
+        if let previous = registeredWindow, newWindow !== previous {
+            registeredWindow = nil
+            BernIOSTooltipRegistry.shared.unregisterRepeat(self, from: previous)
+        }
+        super.willMove(toWindow: newWindow)
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        syncRegistration()
+    }
+
+    func update(suppressing: Bool, repeatEnabled: Bool, controller: BernRepeatButtonController) {
+        let changed = isSuppressing != suppressing
+            || isRepeatEnabled != repeatEnabled
+            || self.controller !== controller
+        isSuppressing = suppressing
+        isRepeatEnabled = repeatEnabled
+        self.controller = controller
+        syncRegistration()
+        if changed {
+            BernIOSTooltipRegistry.shared.repeatAnchorDidUpdate(self)
+        }
+    }
+
+    func teardown() {
+        if let previous = registeredWindow {
+            registeredWindow = nil
+            BernIOSTooltipRegistry.shared.unregisterRepeat(self, from: previous)
+        }
+    }
+
+    func syncRegistration() {
+        if let window, needsRegistration {
+            if registeredWindow !== window {
+                if let previous = registeredWindow {
+                    BernIOSTooltipRegistry.shared.unregisterRepeat(self, from: previous)
+                }
+                registeredWindow = window
+                BernIOSTooltipRegistry.shared.registerRepeat(self, in: window)
+            }
+        } else if let previous = registeredWindow {
+            registeredWindow = nil
+            BernIOSTooltipRegistry.shared.unregisterRepeat(self, from: previous)
+        }
+    }
+}
+
+/// Passive touch observer for iOS repeat buttons. Never recognizes, delays,
+/// or cancels touches so `UIScrollView` scrolling and native button pressing
+/// stay completely untouched.
+private final class BernIOSRepeatTouchRecognizer: UIGestureRecognizer, UIGestureRecognizerDelegate {
+    weak var host: BernIOSRepeatWindowHost?
+
+    init(host: BernIOSRepeatWindowHost) {
+        self.host = host
+        super.init(target: nil, action: nil)
+        cancelsTouchesInView = false
+        delaysTouchesBegan = false
+        delaysTouchesEnded = false
+        delegate = self
+    }
+
+    override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool {
+        false
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        host?.handleTouchesBegan(touches, event: event, recognizer: self)
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        host?.handleTouchesMoved(touches, event: event, recognizer: self)
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        host?.handleTouchesEnded(touches, event: event, cancelled: false, recognizer: self)
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+        host?.handleTouchesEnded(touches, event: event, cancelled: true, recognizer: self)
+    }
+
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        true
+    }
+}
+
+@MainActor
+private final class BernIOSRepeatWindowHost {
+    private struct WeakAnchor {
+        weak var value: BernIOSRepeatAnchor?
+    }
+
+    private static let dragThresholdSquared: CGFloat = 100.0
+
+    weak var window: UIWindow?
+    private var anchors: [WeakAnchor] = []
+    private lazy var touchRecognizer = BernIOSRepeatTouchRecognizer(host: self)
+    private weak var trackedTouch: UITouch?
+    private weak var trackedAnchor: BernIOSRepeatAnchor?
+    private weak var trackedHitView: UIView?
+    private var startPoint: CGPoint = .zero
+
+    var isEmpty: Bool {
+        anchors.allSatisfy { $0.value == nil }
+    }
+
+    init(window: UIWindow) {
+        self.window = window
+        window.addGestureRecognizer(touchRecognizer)
+    }
+
+    func register(_ anchor: BernIOSRepeatAnchor) {
+        anchors.removeAll { $0.value == nil || $0.value === anchor }
+        anchors.append(WeakAnchor(value: anchor))
+    }
+
+    func unregister(_ anchor: BernIOSRepeatAnchor) {
+        anchors.removeAll { $0.value == nil || $0.value === anchor }
+        if trackedAnchor === anchor {
+            anchor.controller?.cancelPress()
+            anchor.controller?.endPress()
+            clearTrackedTouch()
+        }
+    }
+
+    func anchorDidUpdate(_ anchor: BernIOSRepeatAnchor) {
+        if trackedAnchor === anchor && !anchor.isRepeatEnabled {
+            anchor.controller?.cancelPress()
+        }
+    }
+
+    func teardown() {
+        if let anchor = trackedAnchor {
+            anchor.controller?.cancelPress()
+            anchor.controller?.endPress()
+        }
+        clearTrackedTouch()
+        touchRecognizer.view?.removeGestureRecognizer(touchRecognizer)
+        anchors.removeAll()
+    }
+
+    func isSuppressed(at point: CGPoint, hitView: UIView, in window: UIWindow) -> Bool {
+        anchors.removeAll { $0.value == nil }
+        for entry in anchors {
+            guard let anchor = entry.value,
+                  anchor.window === window,
+                  anchor.isSuppressing,
+                  let visibleRect = BernIOSTooltipWindowHost.visibleFrameInWindow(for: anchor),
+                  visibleRect.contains(point),
+                  BernIOSTooltipWindowHost.isAnchor(anchor, frame: visibleRect, reachableThrough: hitView, in: window) else {
+                continue
+            }
+            return true
+        }
+        return false
+    }
+
+    func handleTouchesBegan(_ touches: Set<UITouch>, event: UIEvent, recognizer: UIGestureRecognizer) {
+        guard let window else {
+            recognizer.state = .failed
+            return
+        }
+        let activeCount = activeTouchCount(in: event)
+        if trackedTouch != nil || activeCount > 1 {
+            trackedAnchor?.controller?.cancelPress()
+            return
+        }
+        guard let touch = touches.first,
+              touch.type == .direct || touch.type == .pencil || touch.type == .indirectPointer else {
+            recognizer.state = .failed
+            return
+        }
+        let point = touch.location(in: window)
+        guard let resolved = resolveActiveAnchor(at: point, in: window) else {
+            recognizer.state = .failed
+            return
+        }
+        trackedTouch = touch
+        trackedAnchor = resolved.anchor
+        trackedHitView = resolved.hitView
+        startPoint = point
+        bernHideActiveIOSTooltip()
+        resolved.anchor.controller?.beginPress()
+    }
+
+    func handleTouchesMoved(_ touches: Set<UITouch>, event: UIEvent, recognizer: UIGestureRecognizer) {
+        guard let window, let trackedTouch, let anchor = trackedAnchor else { return }
+        if activeTouchCount(in: event) > 1 {
+            anchor.controller?.cancelPress()
+            return
+        }
+        guard touches.contains(trackedTouch) else { return }
+        if !anchor.isRepeatEnabled {
+            anchor.controller?.cancelPress()
+            return
+        }
+        let point = trackedTouch.location(in: window)
+        let dx = point.x - startPoint.x
+        let dy = point.y - startPoint.y
+        if dx * dx + dy * dy > Self.dragThresholdSquared {
+            anchor.controller?.cancelPress()
+            return
+        }
+        if let visibleRect = BernIOSTooltipWindowHost.visibleFrameInWindow(for: anchor) {
+            if !visibleRect.contains(point) {
+                anchor.controller?.cancelPress()
+                return
+            }
+        } else {
+            anchor.controller?.cancelPress()
+            return
+        }
+        if let hitView = trackedHitView, BernIOSTooltipWindowHost.hasActiveScrollDrag(along: hitView) {
+            anchor.controller?.cancelPress()
+        }
+    }
+
+    func handleTouchesEnded(
+        _ touches: Set<UITouch>,
+        event: UIEvent,
+        cancelled: Bool,
+        recognizer: UIGestureRecognizer
+    ) {
+        if let trackedTouch,
+           touches.contains(trackedTouch) || trackedTouch.phase == .ended || trackedTouch.phase == .cancelled {
+            let anchor = trackedAnchor
+            clearTrackedTouch()
+            if cancelled {
+                anchor?.controller?.cancelPress()
+            }
+            anchor?.controller?.endPress()
+            anchor?.syncRegistration()
+        }
+        if activeTouchCount(in: event) == 0 {
+            if let anchor = trackedAnchor {
+                clearTrackedTouch()
+                anchor.controller?.cancelPress()
+                anchor.controller?.endPress()
+                anchor.syncRegistration()
+            }
+            recognizer.state = .failed
+        }
+    }
+
+    private func resolveActiveAnchor(
+        at point: CGPoint,
+        in window: UIWindow
+    ) -> (anchor: BernIOSRepeatAnchor, hitView: UIView)? {
+        guard !window.isHidden, window.alpha > 0.01 else { return nil }
+        anchors.removeAll { $0.value == nil }
+        guard !anchors.isEmpty else { return nil }
+        guard let hitView = window.hitTest(point, with: nil) else { return nil }
+        if BernIOSTooltipWindowHost.hasBlockingContextMenuInteraction(walkingUpFrom: hitView, stopAt: window) {
+            return nil
+        }
+        if BernIOSTooltipWindowHost.hasActiveScrollDrag(along: hitView) {
+            return nil
+        }
+        var candidates: [(anchor: BernIOSRepeatAnchor, rect: CGRect)] = []
+        for entry in anchors {
+            guard let anchor = entry.value,
+                  anchor.window === window,
+                  anchor.isRepeatEnabled,
+                  let visibleRect = BernIOSTooltipWindowHost.visibleFrameInWindow(for: anchor),
+                  visibleRect.contains(point),
+                  !BernIOSTooltipWindowHost.hasBlockingContextMenuInteraction(walkingUpFrom: anchor, stopAt: window),
+                  BernIOSTooltipWindowHost.isAnchor(anchor, frame: visibleRect, reachableThrough: hitView, in: window) else {
+                continue
+            }
+            candidates.append((anchor, visibleRect))
+        }
+        guard !candidates.isEmpty else { return nil }
+        var best = candidates[0]
+        for candidate in candidates.dropFirst() {
+            if BernIOSTooltipWindowHost.isCandidate(
+                candidate.anchor,
+                rect: candidate.rect,
+                preferredOver: best.anchor,
+                bestRect: best.rect,
+                in: window
+            ) {
+                best = candidate
+            }
+        }
+        return (best.anchor, hitView)
+    }
+
+    private func activeTouchCount(in event: UIEvent) -> Int {
+        guard let all = event.allTouches else { return 0 }
+        return all.reduce(into: 0) { count, touch in
+            if touch.phase != .ended && touch.phase != .cancelled {
+                count += 1
+            }
+        }
+    }
+
+    private func clearTrackedTouch() {
+        trackedTouch = nil
+        trackedAnchor = nil
+        trackedHitView = nil
     }
 }
 
@@ -14194,6 +14953,9 @@ private final class BernIOSTooltipWindowHost: NSObject, UIGestureRecognizerDeleg
         if Self.hasActiveScrollDrag(along: hitView) {
             return nil
         }
+        if BernIOSTooltipRegistry.shared.isRepeatSuppressed(at: point, hitView: hitView, in: window) {
+            return nil
+        }
 
         var candidates: [(anchor: BernIOSTooltipAnchor, rect: CGRect)] = []
         for entry in anchors {
@@ -14223,7 +14985,7 @@ private final class BernIOSTooltipWindowHost: NSObject, UIGestureRecognizerDeleg
     /// `UIContextMenuInteraction` (such as SwiftUI `.contextMenu`) along the view
     /// chain, while allowing idle primary-action menu controls (`UIControl` with
     /// `showsMenuAsPrimaryAction == true`).
-    private static func hasBlockingContextMenuInteraction(
+    fileprivate static func hasBlockingContextMenuInteraction(
         walkingUpFrom startView: UIView,
         stopAt window: UIWindow
     ) -> Bool {
@@ -14247,7 +15009,7 @@ private final class BernIOSTooltipWindowHost: NSObject, UIGestureRecognizerDeleg
         return false
     }
 
-    private static func hasActiveScrollDrag(along hitView: UIView) -> Bool {
+    fileprivate static func hasActiveScrollDrag(along hitView: UIView) -> Bool {
         var current: UIView? = hitView
         while let view = current {
             if let scrollView = view as? UIScrollView {
@@ -14263,7 +15025,7 @@ private final class BernIOSTooltipWindowHost: NSObject, UIGestureRecognizerDeleg
 
     /// Computes the view's visible frame in window coordinates, intersecting every
     /// `clipsToBounds` ancestor and returning `nil` if any ancestor is hidden or faded out.
-    private static func visibleFrameInWindow(for view: UIView) -> CGRect? {
+    fileprivate static func visibleFrameInWindow(for view: UIView) -> CGRect? {
         guard let window = view.window else { return nil }
         var rect = view.bounds
         guard rect.width > 0.5, rect.height > 0.5 else { return nil }
@@ -14316,8 +15078,8 @@ private final class BernIOSTooltipWindowHost: NSObject, UIGestureRecognizerDeleg
     /// Verifies that `anchor` is not occluded behind a modal sheet, popover, dimming
     /// scrim, navigation bar, overlay split pane, higher z-order overlay, or foreground
     /// container within the same view controller.
-    private static func isAnchor(
-        _ anchor: BernIOSTooltipAnchor,
+    fileprivate static func isAnchor(
+        _ anchor: UIView,
         frame anchorFrame: CGRect,
         reachableThrough hitView: UIView,
         in window: UIWindow
@@ -14350,6 +15112,16 @@ private final class BernIOSTooltipWindowHost: NSObject, UIGestureRecognizerDeleg
         // than `anchor` (e.g. an in-scene floating panel or `.zIndex` overlay).
         if hasHigherZPosition(hitView, over: anchor, in: window) {
             return false
+        }
+
+        // Because `.background` anchors return `nil` from `hitTest` and SwiftUI
+        // flattens container surfaces (such as a toolbar strip's `_UIGraphicsView`)
+        // into sibling views under `_UIHostingView`, a touch on an unoccluded
+        // control's icon or transparent padding lands on a sibling painted *behind*
+        // `anchor`. Since `window.hitTest` walks strictly front-to-back, hitting a
+        // view behind `anchor` proves no foreground sibling occluded it.
+        if let visualOrder = compareVisualOrder(hitView, anchor, in: window), visualOrder < 0 {
+            return true
         }
 
         // A genuine foreground control owning `.background(anchor)` stays bounded
@@ -14395,10 +15167,10 @@ private final class BernIOSTooltipWindowHost: NSObject, UIGestureRecognizerDeleg
         return frontBranch.layer.zPosition > backBranch.layer.zPosition
     }
 
-    private static func isCandidate(
-        _ candidate: BernIOSTooltipAnchor,
+    fileprivate static func isCandidate(
+        _ candidate: UIView,
         rect candidateRect: CGRect,
-        preferredOver currentBest: BernIOSTooltipAnchor,
+        preferredOver currentBest: UIView,
         bestRect: CGRect,
         in window: UIWindow
     ) -> Bool {
