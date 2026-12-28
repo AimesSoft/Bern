@@ -6739,6 +6739,8 @@ pub fn Menu(p: &Parent, ctx: &Ctx, props: MenuProps, items: Vec<Option<MenuItem>
     place(p, &button);
 }
 
+type DynamicMenuBuilder = Rc<dyn Fn(&Ctx) -> Vec<Option<DynamicMenuEntry>>>;
+
 /// A menu button whose items come from control flow (`if`, `if let`, `match`,
 /// `ForEach`). Lightweight control and shortcut registrations stay reactive
 /// while closed, and `gio::Menu` / `gio::SimpleActionGroup` are rebuilt from
@@ -6750,7 +6752,7 @@ pub fn menu_dynamic(
     items: impl Fn(&Ctx) -> Vec<Option<DynamicMenuEntry>> + 'static,
 ) {
     let (button, label) = menu_button(ctx, &props);
-    let items: Rc<dyn Fn(&Ctx) -> Vec<Option<DynamicMenuEntry>>> = Rc::new(items);
+    let items: DynamicMenuBuilder = Rc::new(items);
 
     {
         let reg_ctx = ctx.clone();
