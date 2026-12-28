@@ -1,8 +1,8 @@
 //! Toolbars, side panels, menus and search.
 
 use super::{Ctx, Generator, Out, Scope};
-use crate::names::{double, float};
-use bern_ir::{Element, Node};
+use crate::names::{double, float, member};
+use bern_ir::{Element, IfNode, Node, Prop};
 
 impl Generator<'_> {
     pub(super) fn toolbar(&self, out: &mut Out, element: &Element, ctx: &Ctx) {
@@ -124,33 +124,7 @@ impl Generator<'_> {
             "BernControl({}, \"menu\", {label}, actions = BernControlActions())",
             self.target(element, ctx)
         ));
-        let items: Vec<&Element> = element
-            .children
-            .iter()
-            .filter_map(|node| match node {
-                Node::Element(item) => Some(item),
-                _ => None,
-            })
-            .collect();
-        for item in items.iter().filter(|item| item.kind == "MenuItem") {
-            let item_label = self.text_prop(item, "label").unwrap_or_default();
-            let (action, file) = self.pressed(item);
-            let checked = item
-                .expr("checked")
-                .map(|expr| {
-                    format!(
-                        ", value = {{ if ({}) \"checked\" else \"unchecked\" }}",
-                        self.expr(expr)
-                    )
-                })
-                .unwrap_or_default();
-            out.line(format!(
-                "BernControl({}, \"button\", {item_label}, {}, BernControlActions(activate = {{ {action} }}{file}{checked}))",
-                self.target(item, ctx),
-                self.enabled(item)
-            ));
-            self.shortcut(out, item, &action);
-        }
+        self.menu_control_walk(out, &element.children, ctx);
         // `style: icon` shows only the icon, a round button with `height`.
         let icon_only = if element.keyword("style") == Some("icon") {
             ", iconOnly = true"
@@ -172,10 +146,13 @@ impl Generator<'_> {
             self.target(element, ctx),
             self.shape_arg(element)
         ));
-        for item in &items {
+        self.nav_walk(out, &element.children, &|out, item| {
             if item.kind == "Divider" {
                 out.line("HorizontalDivider()");
-                continue;
+                return;
+            }
+            if item.kind != "MenuItem" {
+                return;
             }
             let visible = item.expr("enabled").filter(|_| hide_disabled);
             if let Some(visible) = visible {
@@ -196,8 +173,79 @@ impl Generator<'_> {
             if visible.is_some() {
                 out.close("}");
             }
-        }
+        });
         out.close("}");
+    }
+
+    /// Registers a `Menu`'s `MenuItem`s and their shortcuts as controls through
+    /// `if`, `if let`, `match` and `ForEach`, scoping `ForEach` items under
+    /// `LocalBernItemKeys` so repeated targets stay distinct.
+    fn menu_control_walk(&self, out: &mut Out, nodes: &[Node], ctx: &Ctx) {
+        for node in nodes {
+            match node {
+                Node::Element(element) if element.kind == "ForEach" => {
+                    if !has_menu_item(&element.children) {
+                        continue;
+                    }
+                    let (Some(items), Some(template), Some(Prop::Key { name, .. })) = (
+                        element.expr("items"),
+                        &element.template,
+                        element.prop("key"),
+                    ) else {
+                        continue;
+                    };
+                    let var = member(&template.var);
+                    let key = format!("{var}.{}", member(name));
+                    out.open(format!("for ({var} in {}) {{", self.expr(items)));
+                    out.open(format!("key(BernKey.of({key})) {{"));
+                    out.open(format!(
+                        "CompositionLocalProvider(LocalBernItemKeys provides LocalBernItemKeys.current + \"[${{{key}}}]\") {{"
+                    ));
+                    self.menu_control_walk(out, &element.children, ctx);
+                    out.close("}");
+                    out.close("}");
+                    out.close("}");
+                }
+                Node::Element(item) if item.kind == "MenuItem" => {
+                    let item_label = self.text_prop(item, "label").unwrap_or_default();
+                    let (action, file) = self.pressed(item);
+                    let checked = item
+                        .expr("checked")
+                        .map(|expr| {
+                            format!(
+                                ", value = {{ if ({}) \"checked\" else \"unchecked\" }}",
+                                self.expr(expr)
+                            )
+                        })
+                        .unwrap_or_default();
+                    out.line(format!(
+                        "BernControl({}, \"button\", {item_label}, {}, BernControlActions(activate = {{ {action} }}{file}{checked}))",
+                        self.target(item, ctx),
+                        self.enabled(item)
+                    ));
+                    self.shortcut(out, item, &action);
+                }
+                Node::Element(_) | Node::Component(_) => {}
+                Node::If(node) if has_menu_item_in_if(node) => {
+                    self.if_node(out, node, &Ctx::default(), &|out, body| {
+                        self.menu_control_walk(out, body, ctx);
+                    });
+                }
+                Node::IfLet(node)
+                    if has_menu_item(&node.then) || has_menu_item(&node.otherwise) =>
+                {
+                    self.if_let(out, node, &|out, body| {
+                        self.menu_control_walk(out, body, ctx);
+                    });
+                }
+                Node::Match(node) if node.arms.iter().any(|arm| has_menu_item(&arm.body)) => {
+                    self.match_node(out, node, &|out, body| {
+                        self.menu_control_walk(out, body, ctx);
+                    });
+                }
+                Node::If(_) | Node::IfLet(_) | Node::Match(_) => {}
+            }
+        }
     }
 
     /// The items of a `ContextMenu` as controls, reached while it is closed.
@@ -331,4 +379,19 @@ impl Generator<'_> {
             out.close("}");
         }
     }
+}
+
+fn has_menu_item(nodes: &[Node]) -> bool {
+    nodes.iter().any(|node| match node {
+        Node::Element(element) if element.kind == "MenuItem" => true,
+        Node::Element(element) if element.kind == "ForEach" => has_menu_item(&element.children),
+        Node::Element(_) | Node::Component(_) => false,
+        Node::If(node) => has_menu_item_in_if(node),
+        Node::IfLet(node) => has_menu_item(&node.then) || has_menu_item(&node.otherwise),
+        Node::Match(node) => node.arms.iter().any(|arm| has_menu_item(&arm.body)),
+    })
+}
+
+fn has_menu_item_in_if(node: &IfNode) -> bool {
+    node.branches.iter().any(|(_, body)| has_menu_item(body)) || has_menu_item(&node.otherwise)
 }

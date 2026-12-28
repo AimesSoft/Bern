@@ -1477,6 +1477,8 @@ struct MenuItemDef {
     std::optional<Field> paste;
     char const* shortcut = nullptr;
     Str boundShortcut;
+    /// Optional per-item context for entries created inside dynamic `Menu` control flow.
+    std::optional<Ctx> ctx;
 };
 
 struct MenuLook {
@@ -2154,6 +2156,8 @@ void PopoverButton(Parent const& p, Ctx const& c, PopoverButtonProps props, Buil
 void SplitButton(Parent const& p, Ctx const& c, SplitButtonProps props, Build content);
 void Menu(Parent const& p, Ctx const& c, char const* id, Str label, char const* icon,
     MenuLook look, std::vector<std::optional<MenuItemDef>> items);
+void Menu(Parent const& p, Ctx const& c, char const* id, Str label, char const* icon,
+    MenuLook look, std::function<std::vector<std::optional<MenuItemDef>>(Ctx const&)> buildItems);
 
 // --- Events & system hooks ---
 void Drop(Parent const& p, Ctx const& c, DropProps props, Build children);

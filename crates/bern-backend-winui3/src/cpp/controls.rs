@@ -859,30 +859,174 @@ impl Generator<'_> {
         self.shortcut(out, element, "activate");
     }
 
+    /// Whether a `Menu`'s children contain any dynamic control-flow nodes.
+    fn has_dynamic_menu_items(nodes: &[Node]) -> bool {
+        nodes.iter().any(|node| match node {
+            Node::If(_) | Node::IfLet(_) | Node::Match(_) => true,
+            Node::Element(element) => element.kind == "ForEach",
+            Node::Component(_) => false,
+        })
+    }
+
+    /// Statements that append dynamic menu items to `items` in context `c`.
+    fn menu_item_nodes(&self, out: &mut Out, nodes: &[Node]) {
+        for node in nodes {
+            match node {
+                Node::Element(element) => match element.kind.as_str() {
+                    "Divider" => out.line("items.emplace_back(std::nullopt);"),
+                    "MenuItem" => {
+                        out.line(format!(
+                            "items.emplace_back(B::MenuItemDef{});",
+                            self.menu_item_def(element)
+                        ));
+                        out.line("items.back()->ctx = c;");
+                    }
+                    "ForEach" => {
+                        let (Some(items), Some(template)) =
+                            (element.expr("items"), &element.template)
+                        else {
+                            continue;
+                        };
+                        out.open(format!(
+                            "for (auto const& row : R::AsList({})) {{",
+                            self.expr(items)
+                        ));
+                        out.open("[&](Ctx const& c) {");
+                        self.menu_item_nodes(out, &element.children);
+                        let with_local = format!(
+                            "c.WithLocal({}, [row] {{ return row; }})",
+                            string(&template.var)
+                        );
+                        let next_ctx = match element.prop("key") {
+                            Some(Prop::Key { field, .. }) => format!(
+                                "{with_local}.WithKey([k = R::KeyText(R::At(row, {{{field}}}))] {{ return k; }})"
+                            ),
+                            _ => with_local,
+                        };
+                        out.close(format!("}}({next_ctx});"));
+                        out.close("}");
+                    }
+                    _ => {}
+                },
+                Node::If(node) => {
+                    for (index, (condition, body)) in node.branches.iter().enumerate() {
+                        let keyword = if index == 0 { "if" } else { "} else if" };
+                        if index == 0 {
+                            out.open(format!("{keyword} ({}) {{", self.condition(condition)));
+                        } else {
+                            out.indent -= 1;
+                            out.open(format!("{keyword} ({}) {{", self.condition(condition)));
+                        }
+                        self.menu_item_nodes(out, body);
+                    }
+                    if !node.otherwise.is_empty() {
+                        out.indent -= 1;
+                        out.open("} else {");
+                        self.menu_item_nodes(out, &node.otherwise);
+                    }
+                    if !node.branches.is_empty() {
+                        out.close("}");
+                    }
+                }
+                Node::IfLet(node) => {
+                    out.open(format!(
+                        "if (auto value = {}; value.IsSome()) {{",
+                        self.expr(&node.value)
+                    ));
+                    out.open("[&](Ctx const& c) {");
+                    self.menu_item_nodes(out, &node.then);
+                    out.close(format!(
+                        "}}(c.WithLocal({}, [value] {{ return R::Some(value).value_or(Value::Unit()); }}));",
+                        string(&node.var)
+                    ));
+                    if !node.otherwise.is_empty() {
+                        out.indent -= 1;
+                        out.open("} else {");
+                        self.menu_item_nodes(out, &node.otherwise);
+                    }
+                    out.close("}");
+                }
+                Node::Match(node) => {
+                    out.open("{");
+                    out.line(format!("auto value = {};", self.expr(&node.value)));
+                    out.line("auto tag = R::Tag(value);");
+                    let arms = node
+                        .arms
+                        .iter()
+                        .filter(|arm| arm.variant.is_some())
+                        .chain(node.arms.iter().filter(|arm| arm.variant.is_none()));
+                    for (index, arm) in arms.enumerate() {
+                        let test = match arm.variant {
+                            Some(variant) => format!("(tag == {variant}u)"),
+                            None => "(true)".into(),
+                        };
+                        if index == 0 {
+                            out.open(format!("if {test} {{"));
+                        } else {
+                            out.indent -= 1;
+                            out.open(format!("}} else if {test} {{"));
+                        }
+                        let mut inner = "c".to_string();
+                        for binding in &arm.bindings {
+                            inner = format!(
+                                "{inner}.WithLocal({}, [value] {{ return R::Payload(value, {}); }})",
+                                string(&binding.name),
+                                binding.field
+                            );
+                        }
+                        out.open("[&](Ctx const& c) {");
+                        self.menu_item_nodes(out, &arm.body);
+                        out.close(format!("}}({inner});"));
+                    }
+                    if !node.arms.is_empty() {
+                        out.close("}");
+                    }
+                    out.close("}");
+                }
+                Node::Component(_) => {}
+            }
+        }
+    }
+
     /// A menu button and its items; dividers are empty items.
     pub(super) fn menu(&self, out: &mut Out, element: &Element) {
+        let look = designated(&[
+            (
+                "iconOnly",
+                (element.keyword("style") == Some("icon")).then(|| "true".to_string()),
+            ),
+            ("shape", self.shape(element)),
+            (
+                "hideDisabled",
+                (element.keyword("hide_disabled") == Some("true")).then(|| "true".into()),
+            ),
+            ("placement", Self::keyword(element, "placement")),
+            (
+                "bold",
+                (element.keyword("bold") == Some("true")).then(|| "true".into()),
+            ),
+        ])
+        .replacen('{', "B::MenuLook{", 1);
+        if Self::has_dynamic_menu_items(&element.children) {
+            out.open(format!(
+                "B::Menu(p, c, {}, {}, {}, {}, [](Ctx const& c) {{",
+                self.id(element),
+                null(self.text_prop(element, "label")),
+                null(Self::icon(element, "icon")),
+                look,
+            ));
+            out.line("std::vector<std::optional<B::MenuItemDef>> items;");
+            self.menu_item_nodes(out, &element.children);
+            out.line("return items;");
+            out.close("});");
+            return;
+        }
         out.open(format!(
             "B::Menu(p, c, {}, {}, {}, {}, std::vector<std::optional<B::MenuItemDef>>{{",
             self.id(element),
             null(self.text_prop(element, "label")),
             null(Self::icon(element, "icon")),
-            designated(&[
-                (
-                    "iconOnly",
-                    (element.keyword("style") == Some("icon")).then(|| "true".to_string())
-                ),
-                ("shape", self.shape(element)),
-                (
-                    "hideDisabled",
-                    (element.keyword("hide_disabled") == Some("true")).then(|| "true".into()),
-                ),
-                ("placement", Self::keyword(element, "placement")),
-                (
-                    "bold",
-                    (element.keyword("bold") == Some("true")).then(|| "true".into()),
-                ),
-            ])
-            .replacen('{', "B::MenuLook{", 1),
+            look,
         ));
         let mut shortcuts = Vec::new();
         for node in &element.children {

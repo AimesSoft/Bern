@@ -3254,3 +3254,83 @@ pub fn app(app: stage::Client, windows: AppWindows, #[session] draft: RepeatDraf
         );
     }
 }
+
+#[test]
+fn dynamic_menu_items_generate_with_control_flow() {
+    let ui = r#"
+use bern::prelude::*;
+
+#[component]
+pub fn app(app: stage::Client, windows: AppWindows) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Dynamic Menu" }, initial: open) {
+                Column {
+                    Menu(id: plain_menu, label: tr! { "en" => "Static" }) {
+                        MenuItem(id: static_one, label: tr! { "en" => "One" }) => app.add()
+                    }
+                    Menu(id: dyn_menu, label: tr! { "en" => "Actions" }, hide_disabled: true) {
+                        if app.count > 0 {
+                            MenuItem(id: reset_item, label: tr! { "en" => "Reset" }, shortcut: "cmd+r") => app.add()
+                        } else {
+                            Divider
+                        }
+                        if let Some(pin) = app.pinned {
+                            MenuItem(id: pinned_item, label: pin.name) => app.add()
+                        }
+                        match app.mood {
+                            Mood::Calm => {
+                                MenuItem(id: calm_item, label: tr! { "en" => "Calm" }) => app.add()
+                            }
+                            Mood::Busy { task } => {
+                                MenuItem(id: busy_item, label: task) => app.add()
+                            }
+                        }
+                        ForEach(items: app.entries, key: id) |entry| {
+                            MenuItem(id: row_item, label: entry.name) => app.add()
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+"#;
+    let root = workspace();
+    let (config, compiled) = stage_project(&root.join("target/bern-test/gtk-dyn-menu-src"), ui);
+    let app = compiled.app.on_platform("linux");
+    let problems = GtkLinux.check(&app, &linux_target(&config));
+    assert!(problems.is_empty(), "{problems:?}");
+    let output = root.join("target/bern-test/gtk-dyn-menu");
+    let _ = std::fs::remove_dir_all(&output);
+    let context = stage_context(&config, &compiled, &output);
+    let files = GtkLinux.generate(&app, &context).unwrap();
+    let generated = String::from_utf8(
+        files
+            .iter()
+            .find(|f| f.path == Path::new("app/src/ui.rs"))
+            .unwrap()
+            .contents
+            .clone(),
+    )
+    .unwrap();
+    for expected in [
+        "b::Menu(p, c, b::MenuProps { id: \"plain_menu\",",
+        "b::menu_dynamic(p, c, b::MenuProps { id: \"dyn_menu\",",
+        "hide_disabled: true,",
+        "let mut out: Vec<Option<b::DynamicMenuEntry>> = Vec::new();",
+        "Some(b::MenuShortcut::Fixed(\"cmd+r\"))",
+        "out.push(None);",
+        "if let Some(value) = rt::some(",
+        "let tag = rt::tag(&value);",
+        "for row in rt::as_list(",
+        "let key = rt::key_text(&rt::at(row.clone(), &[0]));",
+        ".with_local(\"entry\", Rc::new(move || row.clone())).with_key(Rc::new(move || key.clone()));",
+        "out.push(Some(b::DynamicMenuEntry { ctx: c.clone(), item: b::MenuItem { id: \"row_item\",",
+    ] {
+        assert!(
+            generated.contains(expected),
+            "GTK dynamic Menu generation lacks `{expected}`:\n{generated}"
+        );
+    }
+}

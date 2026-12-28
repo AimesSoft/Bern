@@ -6185,3 +6185,232 @@ pub fn app(app: badges::Client, windows: AppWindows) -> impl View {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn menu_dynamic_items_generate_and_typecheck() {
+    let protocol = r#"
+#[bern::protocol(namespace = "dynmenu", version = 1)]
+pub mod dynmenu {
+    use bern::prelude::*;
+
+    #[value]
+    pub struct Track {
+        pub id: String,
+        #[content]
+        pub title: String,
+        pub selected: bool,
+        pub available: bool,
+    }
+
+    #[value]
+    pub enum Mode {
+        Auto,
+        Custom {
+            #[content]
+            title: String,
+        },
+        Empty,
+    }
+
+    #[state]
+    pub struct State {
+        pub show_extra: bool,
+        pub current: Option<Track>,
+        pub mode: Mode,
+        pub tracks: Vec<Track>,
+    }
+
+    #[commands]
+    pub trait Commands {
+        fn reset(&mut self) -> Result<(), CommandError>;
+        fn clear(&mut self) -> Result<(), CommandError>;
+        fn select(&mut self, id: String) -> Result<(), CommandError>;
+        fn pick_mode(&mut self, name: String) -> Result<(), CommandError>;
+    }
+}
+"#;
+    let ui = r#"
+use bern::prelude::*;
+use dynmenu_protocol::dynmenu::{self, Mode};
+
+#[bern::session]
+pub struct Draft {
+    pub export_path: MediaSource,
+}
+
+#[component]
+pub fn main_view(app: dynmenu::Client, #[session] draft: Draft) -> impl View {
+    ui! {
+        Column(gap: 8) {
+            Menu(id: plain, label: tr! { "en" => "Plain" }) {
+                MenuItem(id: static_reset, label: tr! { "en" => "Reset" }) => app.reset()
+            }
+            Menu(id: tracks_menu, label: tr! { "en" => "Tracks" }, hide_disabled: true) {
+                MenuItem(id: reset, label: tr! { "en" => "Reset" }, shortcut: "cmd+r") => app.reset()
+                if app.show_extra {
+                    Divider
+                    MenuItem(
+                        id: clear,
+                        label: tr! { "en" => "Clear" },
+                        icon: "trash",
+                        role: destructive,
+                        save: draft.export_path
+                    ) => app.clear()
+                } else {
+                    Divider
+                }
+                if let Some(current) = app.current {
+                    MenuItem(
+                        id: current_item,
+                        label: current.title,
+                        checked: current.selected,
+                        enabled: current.available
+                    ) => app.select(current.id)
+                }
+                match app.mode {
+                    Mode::Auto => {
+                        MenuItem(id: auto_item, label: tr! { "en" => "Auto" }) => app.reset()
+                    }
+                    Mode::Custom { title } => {
+                        MenuItem(id: custom_item, label: title) => app.pick_mode(title)
+                    }
+                    Mode::Empty => {}
+                }
+                ForEach(items: app.tracks, key: id) |track| {
+                    MenuItem(
+                        id: track_item,
+                        label: track.title,
+                        checked: track.selected,
+                        enabled: track.available
+                    ) => app.select(track.id)
+                }
+            }
+        }
+    }
+}
+
+#[component]
+pub fn app(app: dynmenu::Client, windows: AppWindows) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Dynamic Menu" }, initial: open) {
+                main_view(app: app)
+            }
+        }
+    }
+}
+"#;
+    let root = workspace();
+    let dir =
+        std::env::temp_dir().join(format!("bern-swiftui-dynamic-menu-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for (package, source) in [
+        ("dynmenu-protocol", protocol),
+        ("dynmenu-ui", ui),
+        ("dynmenu-core", ""),
+    ] {
+        std::fs::create_dir_all(dir.join(package).join("src")).unwrap();
+        std::fs::write(
+            dir.join(package).join("Cargo.toml"),
+            format!("[package]\nname = \"{package}\"\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join(package).join("src/lib.rs"), source).unwrap();
+    }
+    std::fs::write(
+        dir.join("Bern.toml"),
+        "[app]\nid = \"dynmenu\"\nbundle_id = \"dev.bern.dynmenu\"\nversion = \"0.1.0\"\nname = { \"en\" = \"Dynamic Menu\" }\n[languages]\nsupported = [\"en\"]\ndefault = \"en\"\n[protocol]\npackage = \"dynmenu-protocol\"\nsource = \"dynmenu-protocol/src/lib.rs\"\n[engine]\npackage = \"dynmenu-core\"\ntype = \"dynmenu_core::Engine\"\n[ui]\npackage = \"dynmenu-ui\"\nsources = [\"dynmenu-ui/src/lib.rs\"]\nroot = \"app\"\n[targets.macos]\nplatform = \"macos\"\n",
+    )
+    .unwrap();
+    let config = bern_compiler::config::load(&dir.join("Bern.toml")).unwrap();
+    let compiled = bern_compiler::compile(&config).unwrap();
+    let target = config.targets.first().unwrap().clone();
+    let problems = SwiftUiMacos.check(&compiled.app, &target);
+    assert!(problems.is_empty(), "{problems:?}");
+    let output = dir.join("out");
+    let context = BuildContext {
+        project_dir: config.dir.clone(),
+        workspace_dir: root.clone(),
+        output_dir: output.clone(),
+        target,
+        protocol_package: config.protocol_package.name.clone(),
+        protocol_path: config.protocol_package.dir.clone(),
+        protocol_module: compiled.protocol_module.clone(),
+        engine_package: config.engine_package.name.clone(),
+        engine_path: config.engine_package.dir.clone(),
+        engine_type: config.engine_type.clone(),
+        modules: Vec::new(),
+        framework: Framework::Path(root.join("crates")),
+        release: false,
+    };
+    let files = SwiftUiMacos.generate(&compiled.app, &context).unwrap();
+    for file in &files {
+        let path = output.join(&file.path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, &file.contents).unwrap();
+    }
+    let sources = output.join("Sources");
+    let generated = std::fs::read_to_string(sources.join("BernGenerated.swift")).unwrap();
+    for expected in [
+        // Pure static menu keeps direct `.bernControl(...)` chaining.
+        ".bernControl(\"main_view.plain\", role: \"menu\"",
+        ".bernControl(\"main_view.static_reset\", role: \"button\"",
+        // Dynamic menu body emits native SwiftUI control flow and ForEach.
+        "if bernEngine.showExtra {",
+        "SwiftUI.Divider()",
+        "SwiftUI.Button(role: .destructive, action: {",
+        "BernFiles.save(",
+        "if let current = bernEngine.current {",
+        "switch bernEngine.mode {",
+        "case .auto:",
+        "case .custom(let title):",
+        "case .empty:",
+        "SwiftUI.ForEach(bernEngine.tracks, id: \\.id) { track in",
+        "if track.available {",
+        ".bernKeyboardShortcut(",
+        // Dynamic control registration uses non-interactive background anchors with item keys.
+        ".background {",
+        "SwiftUI.ZStack {",
+        "SwiftUI.Color.clear.bernControl(\"main_view.clear\"",
+        "SwiftUI.Color.clear.bernControl(\"main_view.current_item\"",
+        "SwiftUI.Color.clear.bernControl(\"main_view.custom_item\"",
+        "SwiftUI.Color.clear.bernControl(\"main_view.track_item\"",
+        ".bernItemKey(track.id)",
+        ".allowsHitTesting(false)",
+    ] {
+        assert!(
+            generated.contains(expected),
+            "missing `{expected}`:\n{generated}"
+        );
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let result = Command::new("xcrun")
+            .args([
+                "swiftc",
+                "-typecheck",
+                "-swift-version",
+                "6",
+                "-parse-as-library",
+            ])
+            .arg("-target")
+            .arg(format!("arm64-apple-macos{MINIMUM_MACOS}"))
+            .arg("-module-cache-path")
+            .arg(cache::module_cache(&root))
+            .arg("-import-objc-header")
+            .arg(sources.join("bern.h"))
+            .arg(sources.join("BernRuntime.swift"))
+            .arg(sources.join("BernMedia.swift"))
+            .arg(sources.join("BernStyle.swift"))
+            .arg(sources.join("BernAppKit.swift"))
+            .arg(sources.join("BernGenerated.swift"))
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "swiftc rejected generated dynamic menu Swift:\n{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

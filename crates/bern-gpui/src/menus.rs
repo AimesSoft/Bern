@@ -340,6 +340,7 @@ pub(crate) fn default_entry_list(
     let any_checked = entries.iter().any(|entry| {
         matches!(entry, MenuEntry::Item { checked: Some(_), enabled, .. } if !hide_disabled || *enabled)
     });
+    let mut item_idx = 0usize;
     div()
         .id(gpui::ElementId::Name(format!("{target}.entries").into()))
         .flex()
@@ -369,6 +370,7 @@ pub(crate) fn default_entry_list(
                         enabled,
                         press,
                     } => {
+                        item_idx += 1;
                         let ir = bern_surface::controls::menu_item(
                             bern_surface::controls::MenuItemSpec {
                                 label: label.clone(),
@@ -389,7 +391,9 @@ pub(crate) fn default_entry_list(
                         crate::surface::as_box(&ir)
                             .map(|b| crate::surface::apply_box(c, div(), b))
                             .unwrap_or_else(div)
-                            .id(c.element_id(id))
+                            .id(gpui::ElementId::Name(
+                                format!("{target}.item.{item_idx}.{id}").into(),
+                            ))
                             .when(any_checked, |row| {
                                 row.child(
                                     div().size(px(14.0)).flex_none().when(

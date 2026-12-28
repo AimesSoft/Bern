@@ -375,9 +375,16 @@ pub fn parse_file_kinds(text: &str) -> Result<String, String> {
 
 /// Properties every element shown in a layout takes: how it appears and
 /// disappears, how its children make room, and which shared element it is.
-/// Navigation containers whose items may sit in `if`, `if let`, `match`
+/// Containers whose items may sit in `if`, `if let`, `match`
 /// and `ForEach`; each branch and template holds only allowed items.
-pub const DYNAMIC_ITEMS: &[&str] = &["Sidebar", "Tabs", "Toolbar", "CommandMenu", "StatusItem"];
+pub const DYNAMIC_ITEMS: &[&str] = &[
+    "Sidebar",
+    "Tabs",
+    "Toolbar",
+    "CommandMenu",
+    "StatusItem",
+    "Menu",
+];
 
 /// Roles of a `CommandMenu` in the menu bar: the system's menu of that
 /// name takes the items, and the menu shows no title of its own. `about`

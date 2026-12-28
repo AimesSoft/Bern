@@ -6497,10 +6497,21 @@ pub struct MenuProps {
     pub bold: bool,
 }
 
-/// A menu button. Each item is registered on the button, so external
-/// entries reach the items while the menu is closed.
-#[allow(non_snake_case)]
-pub fn Menu(p: &Parent, ctx: &Ctx, props: MenuProps, items: Vec<Option<MenuItem>>) {
+/// Shortcut metadata carried by a dynamic menu entry.
+pub enum MenuShortcut {
+    Fixed(&'static str),
+    Bound(Str),
+}
+
+/// One dynamically evaluated item of a `Menu`, paired with the context
+/// (`ForEach` row locals/keys, `if let`/`match` bindings) it was produced in.
+pub struct DynamicMenuEntry {
+    pub ctx: Ctx,
+    pub item: MenuItem,
+    pub shortcut: Option<MenuShortcut>,
+}
+
+fn menu_button(ctx: &Ctx, props: &MenuProps) -> (gtk::MenuButton, Option<Rc<dyn Fn() -> String>>) {
     let button = gtk::MenuButton::new();
     let label = props.label.as_ref().map(|label| bound_text(ctx, label));
     if props.bold {
@@ -6554,6 +6565,14 @@ pub fn Menu(p: &Parent, ctx: &Ctx, props: MenuProps, items: Vec<Option<MenuItem>
     }
     shape(ctx, button.upcast_ref(), &props.shape);
     button.set_valign(gtk::Align::Center);
+    (button, label)
+}
+
+/// A menu button. Each item is registered on the button, so external
+/// entries reach the items while the menu is closed.
+#[allow(non_snake_case)]
+pub fn Menu(p: &Parent, ctx: &Ctx, props: MenuProps, items: Vec<Option<MenuItem>>) {
+    let (button, label) = menu_button(ctx, &props);
     // Keep lightweight control registration eager so external entries reach
     // items while the menu is closed, but defer `gio::SimpleActionGroup`,
     // `SimpleAction` bindings, and `gio::Menu` construction until first open.
@@ -6698,6 +6717,215 @@ pub fn Menu(p: &Parent, ctx: &Ctx, props: MenuProps, items: Vec<Option<MenuItem>
     }
     let cleanup_btn = button.downgrade();
     crate::reactive::on_cleanup(move || {
+        if let Some(btn) = cleanup_btn.upgrade() {
+            btn.unset_create_popup_func();
+        }
+    });
+    let open = button.clone();
+    controls::register(
+        ctx,
+        props.id,
+        "menu",
+        label,
+        None,
+        Actions {
+            value: Some(Rc::new(move || {
+                Some(if open.is_active() { "open" } else { "closed" }.to_string())
+            })),
+            ..Actions::default()
+        },
+    );
+    keeps_width(&button);
+    place(p, &button);
+}
+
+/// A menu button whose items come from control flow (`if`, `if let`, `match`,
+/// `ForEach`). Lightweight control and shortcut registrations stay reactive
+/// while closed, and `gio::Menu` / `gio::SimpleActionGroup` are rebuilt from
+/// the latest state each time the popup opens.
+pub fn menu_dynamic(
+    p: &Parent,
+    ctx: &Ctx,
+    props: MenuProps,
+    items: impl Fn(&Ctx) -> Vec<Option<DynamicMenuEntry>> + 'static,
+) {
+    let (button, label) = menu_button(ctx, &props);
+    let items: Rc<dyn Fn(&Ctx) -> Vec<Option<DynamicMenuEntry>>> = Rc::new(items);
+
+    {
+        let reg_ctx = ctx.clone();
+        let reg_items = Rc::clone(&items);
+        effect(move || {
+            let entries = reg_items(&reg_ctx);
+            crate::reactive::untrack(|| {
+                for entry in entries.into_iter().flatten() {
+                    let item_ctx = &entry.ctx;
+                    let item = entry.item;
+                    let checked = bound_enabled(item_ctx, &item.checked);
+                    let (run, set_file) = crate::features::picking(
+                        item_ctx,
+                        item.pick.clone(),
+                        bound_action(item_ctx, &item.action),
+                    );
+                    let run = crate::features::pasting(item_ctx, item.paste, run);
+                    let enabled = bound_enabled(item_ctx, &item.enabled);
+                    let item_label = item
+                        .label
+                        .as_ref()
+                        .map(|label| bound_text(item_ctx, label))
+                        .unwrap_or_else(|| Rc::new(String::new));
+                    let value = checked.map(|checked| {
+                        Rc::new(move || {
+                            Some(
+                                if crate::reactive::untrack(&*checked) {
+                                    "checked"
+                                } else {
+                                    "unchecked"
+                                }
+                                .to_string(),
+                            )
+                        }) as Rc<dyn Fn() -> Option<String>>
+                    });
+                    controls::register(
+                        item_ctx,
+                        item.id,
+                        "button",
+                        Some(item_label),
+                        enabled,
+                        Actions {
+                            activate: run,
+                            set_file,
+                            file_kinds: item.pick.map(|pick| pick.kinds),
+                            value,
+                            ..Actions::default()
+                        },
+                    );
+                    if let Some(shortcut) = entry.shortcut {
+                        let id = item.id;
+                        let run = crate::act(move |c| crate::features::activate_target(c, id));
+                        match shortcut {
+                            MenuShortcut::Fixed(keys) => {
+                                crate::features::shortcut(item_ctx, keys, run)
+                            }
+                            MenuShortcut::Bound(keys) => {
+                                crate::features::bound_shortcut(item_ctx, keys, run)
+                            }
+                        }
+                    }
+                    let _ = (item.icon, item.role);
+                }
+            });
+        });
+    }
+
+    let menu_scope = crate::reactive::Scope::new();
+    let popup_scope: Rc<std::cell::RefCell<Option<crate::reactive::Scope>>> =
+        Rc::new(std::cell::RefCell::new(None));
+    let hide_disabled = props.hide_disabled;
+    {
+        let menu_scope = menu_scope.clone();
+        let popup_scope = Rc::clone(&popup_scope);
+        let popup_ctx = ctx.clone();
+        let build_items = Rc::clone(&items);
+        button.set_create_popup_func(move |btn| {
+            if menu_scope.is_disposed() {
+                return;
+            }
+            let previous = popup_scope.borrow_mut().take();
+            if let Some(previous) = previous {
+                previous.dispose();
+            }
+            let run_scope = crate::reactive::Scope::detached();
+            *popup_scope.borrow_mut() = Some(run_scope.clone());
+            let entries = crate::reactive::untrack(|| build_items(&popup_ctx));
+            let btn = btn.clone();
+            run_scope.run(move || {
+                let group = gio::SimpleActionGroup::new();
+                let mut model_entries = Vec::with_capacity(entries.len());
+                for (index, entry) in entries.into_iter().enumerate() {
+                    let Some(entry) = entry else {
+                        model_entries.push(None);
+                        continue;
+                    };
+                    let item_ctx = &entry.ctx;
+                    let item = entry.item;
+                    let name = format!("i{index}");
+                    let checked = bound_enabled(item_ctx, &item.checked);
+                    let (run, _) = crate::features::picking(
+                        item_ctx,
+                        item.pick.clone(),
+                        bound_action(item_ctx, &item.action),
+                    );
+                    let run = crate::features::pasting(item_ctx, item.paste, run);
+                    let enabled = bound_enabled(item_ctx, &item.enabled);
+                    let item_label = item
+                        .label
+                        .as_ref()
+                        .map(|label| bound_text(item_ctx, label))
+                        .unwrap_or_else(|| Rc::new(String::new));
+                    let _ = (item.icon, item.role);
+                    let action = match &checked {
+                        Some(_) => gio::SimpleAction::new_stateful(&name, None, &false.to_variant()),
+                        None => gio::SimpleAction::new(&name, None),
+                    };
+                    if let Some(checked) = checked.clone() {
+                        let shown = action.clone();
+                        let check_after = Rc::clone(&checked);
+                        effect(move || shown.set_state(&checked().to_variant()));
+                        let run_act = run.clone();
+                        action.connect_activate(move |act, _| {
+                            if let Some(run) = &run_act {
+                                run();
+                            }
+                            act.set_state(&crate::reactive::untrack(&*check_after).to_variant());
+                        });
+                    } else if let Some(run) = run.clone() {
+                        action.connect_activate(move |_, _| run());
+                    }
+                    if let Some(enabled) = enabled.clone() {
+                        let shown = action.clone();
+                        effect(move || shown.set_enabled(enabled()));
+                    }
+                    group.add_action(&action);
+                    model_entries.push(Some((format!("menu.{name}"), item_label, enabled)));
+                }
+                btn.insert_action_group("menu", Some(&group));
+                let shown = btn.clone();
+                effect(move || {
+                    let menu = gio::Menu::new();
+                    let mut section = gio::Menu::new();
+                    for entry in &model_entries {
+                        match entry {
+                            Some((action, label, enabled)) => {
+                                if !hide_disabled
+                                    || enabled.as_ref().is_none_or(|enabled| enabled())
+                                {
+                                    section.append(Some(&label()), Some(action));
+                                }
+                            }
+                            None => {
+                                if section.n_items() > 0 {
+                                    menu.append_section(None, &section);
+                                    section = gio::Menu::new();
+                                }
+                            }
+                        }
+                    }
+                    if section.n_items() > 0 {
+                        menu.append_section(None, &section);
+                    }
+                    shown.set_menu_model(Some(&menu));
+                });
+            });
+        });
+    }
+    let cleanup_btn = button.downgrade();
+    let cleanup_popup = Rc::clone(&popup_scope);
+    crate::reactive::on_cleanup(move || {
+        let previous = cleanup_popup.borrow_mut().take();
+        if let Some(previous) = previous {
+            previous.dispose();
+        }
         if let Some(btn) = cleanup_btn.upgrade() {
             btn.unset_create_popup_func();
         }

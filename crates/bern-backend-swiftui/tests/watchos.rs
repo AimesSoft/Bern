@@ -440,6 +440,157 @@ pub fn screen(app: demo::Client, #[session] draft: Draft) -> impl View {
     typecheck(&root, &output);
 }
 
+#[test]
+fn watch_menu_supports_dynamic_items() {
+    let protocol = r#"
+#[bern::protocol(namespace = "watchmenu", version = 1)]
+pub mod watchmenu {
+    use bern::prelude::*;
+
+    #[value]
+    pub struct Track {
+        pub id: String,
+        #[content]
+        pub title: String,
+        pub selected: bool,
+        pub available: bool,
+    }
+
+    #[value]
+    pub enum Mode {
+        Auto,
+        Custom {
+            #[content]
+            title: String,
+        },
+        Empty,
+    }
+
+    #[state]
+    pub struct State {
+        pub show_extra: bool,
+        pub current: Option<Track>,
+        pub mode: Mode,
+        pub tracks: Vec<Track>,
+    }
+
+    #[commands]
+    pub trait Commands {
+        fn reset(&mut self) -> Result<(), CommandError>;
+        fn select(&mut self, id: String) -> Result<(), CommandError>;
+        fn pick_mode(&mut self, name: String) -> Result<(), CommandError>;
+    }
+}
+"#;
+    let ui = r#"
+use bern::prelude::*;
+use watchmenu_protocol::watchmenu::{self, Mode};
+
+#[component]
+pub fn main_view(app: watchmenu::Client) -> impl View {
+    ui! {
+        Column(gap: 6) {
+            Menu(id: tracks_menu, label: tr! { "en" => "Tracks" }, hide_disabled: true) {
+                if app.show_extra {
+                    Divider
+                    MenuItem(id: reset, label: tr! { "en" => "Reset" }, role: destructive) => app.reset()
+                }
+                if let Some(current) = app.current {
+                    MenuItem(
+                        id: current_item,
+                        label: current.title,
+                        checked: current.selected,
+                        enabled: current.available
+                    ) => app.select(current.id)
+                }
+                match app.mode {
+                    Mode::Auto => {
+                        MenuItem(id: auto_item, label: tr! { "en" => "Auto" }) => app.reset()
+                    }
+                    Mode::Custom { title } => {
+                        MenuItem(id: custom_item, label: title) => app.pick_mode(title)
+                    }
+                    Mode::Empty => {}
+                }
+                ForEach(items: app.tracks, key: id) |track| {
+                    MenuItem(
+                        id: track_item,
+                        label: track.title,
+                        checked: track.selected,
+                        enabled: track.available
+                    ) => app.select(track.id)
+                }
+            }
+        }
+    }
+}
+
+#[component]
+pub fn app(app: watchmenu::Client, windows: AppWindows) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Watch Menu" }, initial: open) {
+                main_view(app: app)
+            }
+        }
+    }
+}
+"#;
+    let root = workspace();
+    let dir =
+        std::env::temp_dir().join(format!("bern-watchos-dynamic-menu-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for (package, source) in [
+        ("watchmenu-protocol", protocol),
+        ("watchmenu-ui", ui),
+        ("watchmenu-core", ""),
+    ] {
+        std::fs::create_dir_all(dir.join(package).join("src")).unwrap();
+        std::fs::write(
+            dir.join(package).join("Cargo.toml"),
+            format!("[package]\nname = \"{package}\"\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join(package).join("src/lib.rs"), source).unwrap();
+    }
+    let manifest = dir.join("Bern.toml");
+    std::fs::write(
+        &manifest,
+        "[app]\nid = \"watchmenu\"\nbundle_id = \"dev.bern.watchmenu\"\nversion = \"0.1.0\"\nname = { \"en\" = \"Watch Menu\" }\n[languages]\nsupported = [\"en\"]\ndefault = \"en\"\n[protocol]\npackage = \"watchmenu-protocol\"\nsource = \"watchmenu-protocol/src/lib.rs\"\n[engine]\npackage = \"watchmenu-core\"\ntype = \"watchmenu_core::Engine\"\n[ui]\npackage = \"watchmenu-ui\"\nsources = [\"watchmenu-ui/src/lib.rs\"]\nroot = \"app\"\n[targets.watchos]\nplatform = \"watchos\"\n",
+    )
+    .unwrap();
+    let (config, compiled) = compile(&manifest);
+    let target = config.targets.iter().find(|t| t.name == "watchos").unwrap();
+    let problems = SwiftUiWatchos.check(&compiled.app, target);
+    assert!(problems.is_empty(), "{problems:?}");
+
+    let output = dir.join("out");
+    let context = build_context(&config, &compiled, "watchos", &output);
+    write(
+        &output,
+        &SwiftUiWatchos.generate(&compiled.app, &context).unwrap(),
+    );
+    let generated = std::fs::read_to_string(output.join("Sources/BernGenerated.swift")).unwrap();
+    for expected in [
+        "BernWatchMenu(labelText:",
+        "bernDismissMenu()",
+        "if bernEngine.showExtra {",
+        "if let current = bernEngine.current {",
+        "switch bernEngine.mode {",
+        "case .custom(let title):",
+        "SwiftUI.ForEach(bernEngine.tracks, id: \\.id) { track in",
+        "SwiftUI.Color.clear.bernControl(\"main_view.track_item\"",
+        ".bernItemKey(track.id)",
+    ] {
+        assert!(
+            generated.contains(expected),
+            "watchOS dynamic menu lacks `{expected}`:\n{generated}"
+        );
+    }
+    typecheck(&root, &output);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 fn typecheck(root: &Path, output: &Path) {
     let architecture = if std::env::consts::ARCH == "x86_64" {
         "x86_64"

@@ -3569,46 +3569,47 @@ void PopulateMenu(QMenu* menu, Ctx const& ctx, std::vector<std::optional<MenuIte
             continue;
         }
         auto const& def = *opt;
-        bool enabled = def.enabled ? R::Truthy(def.enabled(ctx)) : true;
+        Ctx const& itemCtx = def.ctx ? *def.ctx : ctx;
+        bool enabled = def.enabled ? R::Truthy(def.enabled(itemCtx)) : true;
         if (hideDisabled && !enabled) continue;
-        QString label = def.label ? def.label(ctx) : QString();
+        QString label = def.label ? def.label(itemCtx) : QString();
         QAction* act = menu->addAction(label);
         act->setEnabled(enabled);
         if (def.checked) {
             act->setCheckable(true);
-            act->setChecked(R::Truthy(def.checked(ctx)));
+            act->setChecked(R::Truthy(def.checked(itemCtx)));
         }
         if (def.icon && *def.icon) {
-            QColor fg = ColorOf(ctx.win, IsDark(ctx.win), Paint("icon.primary"));
+            QColor fg = ColorOf(itemCtx.win, IsDark(itemCtx.win), Paint("icon.primary"));
             QImage img = RenderIconImage(def.icon, fg, 16);
             if (!img.isNull()) act->setIcon(QIcon(QPixmap::fromImage(img)));
         }
         if (def.boundShortcut) {
-            act->setShortcut(ParseShortcut(def.boundShortcut(ctx)));
+            act->setShortcut(ParseShortcut(def.boundShortcut(itemCtx)));
         } else if (def.shortcut && *def.shortcut) {
             act->setShortcut(ParseShortcut(Wide(def.shortcut)));
         }
-        QObject::connect(act, &QAction::triggered, menu, [ctx, def] {
+        QObject::connect(act, &QAction::triggered, menu, [itemCtx, def] {
             if (def.paste) {
                 QString clip = QGuiApplication::clipboard() ? QGuiApplication::clipboard()->text() : QString();
-                ctx.Write(*def.paste, Value::Text(Utf8(clip)));
-                if (def.action) def.action(ctx);
+                itemCtx.Write(*def.paste, Value::Text(Utf8(clip)));
+                if (def.action) def.action(itemCtx);
                 return;
             }
             if (def.pick || def.save) {
-                PickFileForField(ctx, def.pick, def.save, def.suggestedName, def.files, def.action);
+                PickFileForField(itemCtx, def.pick, def.save, def.suggestedName, def.files, def.action);
                 return;
             }
-            if (def.action) def.action(ctx);
+            if (def.action) def.action(itemCtx);
         });
     }
 }
 
-void Menu(Parent const& p, Ctx const& c, char const* id, Str label, char const* icon,
-    MenuLook look, std::vector<std::optional<MenuItemDef>> items) {
+static bool MountMenuButton(Parent const& p, Ctx const& c, char const* id, Str const& label,
+    char const* icon, MenuLook const& look, std::function<void(QPointer<QQuickItem>)> openWithBtn) {
     QQuickItem* btn = CreateQmlItem("qrc:/Bern/BernButton.qml",
         "import QtQuick; import QtQuick.Controls; Button { }");
-    if (!btn) return;
+    if (!btn) return false;
     btn->setProperty("bernOwnWidth", true);
 
     QPointer<QQuickItem> weakBtn(btn);
@@ -3637,16 +3638,8 @@ void Menu(Parent const& p, Ctx const& c, char const* id, Str label, char const* 
         }
     });
 
-    auto openMenu = [weakBtn, c, items, hideDisabled = look.hideDisabled] {
-        QMenu nativeMenu;
-        PopulateMenu(&nativeMenu, c, items, hideDisabled);
-        QPoint pos = QCursor::pos();
-        if (weakBtn && weakBtn->window()) {
-            QPointF scenePt = weakBtn->mapToScene(QPointF(0, weakBtn->height()));
-            pos = weakBtn->window()->mapToGlobal(scenePt.toPoint());
-        }
-        nativeMenu.exec(pos);
-        if (weakBtn) weakBtn->forceActiveFocus();
+    auto openMenu = [weakBtn, openWithBtn = std::move(openWithBtn)] {
+        if (openWithBtn) openWithBtn(weakBtn);
     };
     ConnectQml(btn, SIGNAL(clicked()), btn, openMenu);
     p.Add(btn);
@@ -3658,6 +3651,24 @@ void Menu(Parent const& p, Ctx const& c, char const* id, Str label, char const* 
         Controls::Register(c, id, "menu", [c, label] { return label ? label(c) : QString(); },
             [] { return true; }, std::move(act));
     }
+    return true;
+}
+
+void Menu(Parent const& p, Ctx const& c, char const* id, Str label, char const* icon,
+    MenuLook look, std::vector<std::optional<MenuItemDef>> items) {
+    bool mounted = MountMenuButton(p, c, id, label, icon, look,
+        [c, items, hideDisabled = look.hideDisabled](QPointer<QQuickItem> weakBtn) {
+            QMenu nativeMenu;
+            PopulateMenu(&nativeMenu, c, items, hideDisabled);
+            QPoint pos = QCursor::pos();
+            if (weakBtn && weakBtn->window()) {
+                QPointF scenePt = weakBtn->mapToScene(QPointF(0, weakBtn->height()));
+                pos = weakBtn->window()->mapToGlobal(scenePt.toPoint());
+            }
+            nativeMenu.exec(pos);
+            if (weakBtn) weakBtn->forceActiveFocus();
+        });
+    if (!mounted) return;
 
     // Register individual menu items for CLI `ui.activate`.
     for (auto const& opt : items) {
@@ -3672,6 +3683,60 @@ void Menu(Parent const& p, Ctx const& c, char const* id, Str label, char const* 
             [c, en = def.enabled] { return en ? R::Truthy(en(c)) : true; },
             std::move(iact));
     }
+}
+
+void Menu(Parent const& p, Ctx const& c, char const* id, Str label, char const* icon,
+    MenuLook look, std::function<std::vector<std::optional<MenuItemDef>>(Ctx const&)> buildItems) {
+    auto latestItems = std::make_shared<std::vector<std::optional<MenuItemDef>>>();
+    bool mounted = MountMenuButton(p, c, id, label, icon, look,
+        [c, latestItems, hideDisabled = look.hideDisabled](QPointer<QQuickItem> weakBtn) {
+            QMenu nativeMenu;
+            PopulateMenu(&nativeMenu, c, *latestItems, hideDisabled);
+            QPoint pos = QCursor::pos();
+            if (weakBtn && weakBtn->window()) {
+                QPointF scenePt = weakBtn->mapToScene(QPointF(0, weakBtn->height()));
+                pos = weakBtn->window()->mapToGlobal(scenePt.toPoint());
+            }
+            nativeMenu.exec(pos);
+            if (weakBtn) weakBtn->forceActiveFocus();
+        });
+    if (!mounted) return;
+
+    Reactive::OnCleanup([latestItems] { latestItems->clear(); });
+    Reactive::Run([c, latestItems, buildItems = std::move(buildItems)] {
+        auto items = buildItems ? buildItems(c) : std::vector<std::optional<MenuItemDef>>{};
+        *latestItems = items;
+        Reactive::Untrack([&] {
+            for (auto const& opt : items) {
+                if (!opt || !opt->id || !*opt->id) continue;
+                auto def = *opt;
+                Ctx itemCtx = def.ctx ? *def.ctx : c;
+                Actions iact;
+                iact.activate = [itemCtx, def] {
+                    if (def.paste) {
+                        QString clip = QGuiApplication::clipboard() ? QGuiApplication::clipboard()->text() : QString();
+                        itemCtx.Write(*def.paste, Value::Text(Utf8(clip)));
+                        if (def.action) def.action(itemCtx);
+                        return;
+                    }
+                    if (def.pick || def.save) {
+                        PickFileForField(itemCtx, def.pick, def.save, def.suggestedName, def.files, def.action);
+                        return;
+                    }
+                    if (def.action) def.action(itemCtx);
+                };
+                Controls::Register(itemCtx, def.id, "menu_item",
+                    [itemCtx, lbl = def.label] { return lbl ? lbl(itemCtx) : QString(); },
+                    [itemCtx, en = def.enabled] { return en ? R::Truthy(en(itemCtx)) : true; },
+                    std::move(iact));
+                if (def.boundShortcut) {
+                    Shortcut(itemCtx, def.boundShortcut, def.id, "activate");
+                } else if (def.shortcut && *def.shortcut) {
+                    Shortcut(itemCtx, def.shortcut, def.id, "activate");
+                }
+            }
+        });
+    });
 }
 
 // ---------------------------------------------------------------------------
