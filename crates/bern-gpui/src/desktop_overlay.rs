@@ -303,7 +303,7 @@ fn build_overlay_view(
         );
         view.report_screen_rect(window);
         if !is_layer_shell {
-            cx.observe_window_bounds(window, |view, window, cx| {
+            cx.observe_window_bounds(window, |view: &mut OverlayView, window, cx| {
                 let (sw, sh) = primary_display_size(cx);
                 view.screen_size = (sw, sh);
                 if !view.overlay.locked && view.overlay.place == Place::Free {

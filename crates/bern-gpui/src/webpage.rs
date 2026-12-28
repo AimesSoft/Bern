@@ -403,7 +403,7 @@ impl gpui::RenderOnce for WaylandWebPageElement {
                     bridge.pointer_button(&key_up_m, MouseButton::Middle, false, lx, ly);
                 }
             })
-            .on_scroll_wheel(move |event: &ScrollEvent, _, cx| {
+            .on_scroll(move |event: &ScrollEvent, _, cx| {
                 cx.stop_propagation();
                 if let Some(bridge) = crate::webpage_wayland::WaylandBridge::shared() {
                     let (dx, dy) = match event.delta {
