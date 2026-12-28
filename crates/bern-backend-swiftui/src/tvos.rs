@@ -13,7 +13,7 @@
 //! `Application::on_television`).
 
 use crate::swift::{Generator, Platform};
-use crate::{check_swiftui, component_names, glue, product_name, resources};
+use crate::{check_swiftui, component_names, glue, product_name, resources, swift_build};
 use bern_ir::IR_VERSION;
 use bern_ir::{Application, WindowInitial};
 use bern_target_api::{
@@ -43,13 +43,13 @@ pub(crate) fn simulator_rust_target() -> &'static str {
     architectures().1
 }
 
-/// Swift sources compiled into the app, in order.
-const SOURCES: &[&str] = &[
+/// Static Swift template sources compiled into the app before the split
+/// generated sources under `Sources/Generated/`.
+const TEMPLATE_SOURCES: &[&str] = &[
     "BernRuntime.swift",
     "BernMedia.swift",
     "BernStyle.swift",
     "BernUIKit.swift",
-    "BernGenerated.swift",
 ];
 
 /// The asset catalog with the application icon, outside the bundle.
@@ -248,12 +248,6 @@ impl Target for SwiftUiTvos {
             GeneratedFile::text("Sources/BernStyle.swift", STYLE),
             GeneratedFile::text("Sources/BernUIKit.swift", UIKIT),
             GeneratedFile::text("Sources/bern.h", HEADER),
-            GeneratedFile::text(
-                "Sources/BernGenerated.swift",
-                Generator::new(app, Platform::Tvos)
-                    .with_app_icons(app_icons)
-                    .generate(app.protocol.fingerprint()),
-            ),
             GeneratedFile::text("glue/Cargo.toml", glue::cargo_toml(context, app)),
             GeneratedFile::text(
                 "glue/src/lib.rs",
@@ -266,6 +260,17 @@ impl Target for SwiftUiTvos {
                 resources::info_plist_tvos(app, &product, MINIMUM_TVOS),
             ),
         ];
+        for (rel, content) in Generator::new(app, Platform::Tvos)
+            .with_app_icons(app_icons)
+            .generate_split(app.protocol.fingerprint())
+        {
+            files.push(GeneratedFile::text(
+                PathBuf::from("Sources")
+                    .join(swift_build::GENERATED_DIR)
+                    .join(rel),
+                content,
+            ));
+        }
         let lock = context.workspace_dir.join("Cargo.lock");
         if let Ok(contents) = std::fs::read(&lock) {
             for lock_path in ["glue/Cargo.lock", "tools/Cargo.lock"] {
@@ -340,12 +345,12 @@ impl Target for SwiftUiTvos {
             "target": self.descriptor().id,
             "ui": "swiftui",
             "platform": "tvos",
-            "destination": "simulator",
+            "destination": if context.device { "device" } else { "simulator" },
             "ir_version": app.ir_version,
             "generator": "bern-backend-swiftui",
             "generator_version": env!("CARGO_PKG_VERSION"),
             "minimum_tvos": MINIMUM_TVOS,
-            "architecture": architecture,
+            "architecture": if context.device { "arm64" } else { architecture },
             "profile": if context.release { "release" } else { "debug" },
             "engine_deployment": "in-process",
             "ui_bridge": "c-abi",
@@ -358,7 +363,7 @@ impl Target for SwiftUiTvos {
             "languages": app.languages.supported,
             "media": media,
             "resources": app.resources.iter().map(|resource| &resource.name).collect::<Vec<_>>(),
-            "app_bundle": bundle,
+            "app_bundle": if context.device { PathBuf::from("device").join(&bundle) } else { bundle },
         });
         files.push(GeneratedFile::text(
             "build.json",
@@ -370,24 +375,30 @@ impl Target for SwiftUiTvos {
         Ok(files)
     }
 
+    fn package_requires_plan(&self, _context: &BuildContext) -> bool {
+        false
+    }
+
     fn plan(
         &self,
         app: &Application,
         context: &BuildContext,
     ) -> Result<BuildPlan, Vec<Diagnostic>> {
+        self.plan_with(app, &context.with_agent(None))
+    }
+
+    fn plan_with(
+        &self,
+        app: &Application,
+        context: &bern_target_api::BuildRequest<'_>,
+    ) -> Result<BuildPlan, Vec<Diagnostic>> {
         let app = &bern_target_api::svg::prepare(app, &context.target);
+        let app = &app.on_television();
         let product = product_name(app);
         let output = &context.output_dir;
-        let bundle = output.join(format!("{product}.app"));
-        let (architecture, rust_target, host_target) = architectures();
+        let sources = output.join("Sources");
         let profile = if context.release { "release" } else { "debug" };
         let glue_target = context.workspace_dir.join("target/bern-glue");
-        let rust_output = glue_target.join(rust_target).join(profile);
-        // The command line tools are for the computer that builds and need
-        // no engine, so they build without what the engine links for a device.
-        let tools_target = context.workspace_dir.join("target/bern-tools");
-        let host_output = tools_target.join(host_target).join(profile);
-        let cli = app.app.id.replace('_', "-");
         let path = |path: &std::path::Path| path.display().to_string();
         let cargo = |what: &str, target: &str| {
             let mut args = vec![
@@ -405,18 +416,6 @@ impl Target for SwiftUiTvos {
             }
             args
         };
-        let executable = bundle.join(&product);
-        let swiftc = swiftc(
-            app,
-            &product,
-            context,
-            "appletvsimulator",
-            &format!("{architecture}-apple-tvos{MINIMUM_TVOS}-simulator"),
-            &rust_output,
-            &executable,
-        );
-        let linked_symbols = bundle.join(format!("{product}.dSYM"));
-        let symbols = output.join(format!("{product}.app.dSYM"));
         let run =
             |description: &str, program: &str, args: Vec<String>, env: Vec<(String, String)>| {
                 BuildStep::Run {
@@ -428,7 +427,116 @@ impl Target for SwiftUiTvos {
                 }
             };
 
+        if context.device {
+            let rust_output = glue_target.join(DEVICE_TARGET).join(profile);
+            let device_dir = output.join("device");
+            let bundle = device_dir.join(format!("{product}.app"));
+            let executable = bundle.join(&product);
+            let linked_symbols = bundle.join(format!("{product}.dSYM"));
+            let symbols = device_dir.join(format!("{product}.app.dSYM"));
+            let mut steps = vec![
+                swift_build::prune_generated_step(app, Platform::Tvos, &sources),
+                BuildStep::Run {
+                    description: "Build the Rust engine and bridge for Apple TV".into(),
+                    program: "cargo".into(),
+                    args: crate::listing_native_libs(
+                        &cargo("--lib", DEVICE_TARGET),
+                        &crate::native_libs_file(&rust_output),
+                    ),
+                    cwd: output.join("glue"),
+                    env: vec![(
+                        "TVOS_DEPLOYMENT_TARGET".to_string(),
+                        MINIMUM_TVOS.to_string(),
+                    )],
+                },
+                BuildStep::CreateDir {
+                    path: bundle.clone(),
+                },
+                swift_build::stage_device_bundle_mirror(
+                    app,
+                    context,
+                    &output.join(format!("{product}.app")),
+                    &bundle,
+                ),
+                run(
+                    "Compile the icon and Top Shelf images for devices",
+                    "xcrun",
+                    actool(context, &bundle, "appletvos"),
+                    vec![],
+                ),
+                BuildStep::RemoveIfExists {
+                    path: symbols.clone(),
+                },
+            ];
+            steps.extend(swift_compile_steps(
+                app,
+                &product,
+                context,
+                "appletvos",
+                &format!("arm64-apple-tvos{MINIMUM_TVOS}"),
+                &rust_output,
+                &executable,
+                "Compile the SwiftUI frontend for devices",
+                &format!("appletvos-{profile}"),
+            ));
+            steps.push(run(
+                "Move the debug symbols out of the bundle",
+                "mv",
+                vec![path(&linked_symbols), path(&symbols)],
+                vec![],
+            ));
+            if context.release {
+                steps.push(run(
+                    "Strip the symbols the dSYM keeps from the executable",
+                    "xcrun",
+                    vec!["strip".into(), "-S".into(), "-x".into(), path(&executable)],
+                    vec![],
+                ));
+            }
+            steps.extend([
+                run(
+                    "Mark the app for devices",
+                    "plutil",
+                    vec![
+                        "-replace".into(),
+                        "CFBundleSupportedPlatforms".into(),
+                        "-json".into(),
+                        r#"["AppleTVOS"]"#.into(),
+                        path(&bundle.join("Info.plist")),
+                    ],
+                    vec![],
+                ),
+                run(
+                    "Sign the app ad hoc",
+                    "codesign",
+                    vec!["--force".into(), "--sign".into(), "-".into(), path(&bundle)],
+                    vec![],
+                ),
+            ]);
+            return Ok(BuildPlan {
+                steps,
+                notes: vec![
+                    "the device bundle is signed ad hoc; re-sign with a developer certificate and provisioning profile before installing on Apple TV".into(),
+                ],
+                run: None,
+                products: vec![bundle, symbols],
+            });
+        }
+
+        let bundle = output.join(format!("{product}.app"));
+        let (architecture, rust_target, host_target) = architectures();
+        let rust_output = glue_target.join(rust_target).join(profile);
+        // The command line tools are for the computer that builds and need
+        // no engine, so they build without what the engine links for a device.
+        let tools_target = context.workspace_dir.join("target/bern-tools");
+        let host_output = tools_target.join(host_target).join(profile);
+        let cli = app.app.id.replace('_', "-");
+        let executable = bundle.join(&product);
+        let linked_symbols = bundle.join(format!("{product}.dSYM"));
+        let symbols = output.join(format!("{product}.app.dSYM"));
+
         let mut steps = vec![
+            swift_build::prune_generated_step(app, Platform::Tvos, &sources),
             BuildStep::Run {
                 description: "Build the Rust engine and bridge for the Apple TV simulator".into(),
                 program: "cargo".into(),
@@ -498,7 +606,19 @@ impl Target for SwiftUiTvos {
             BuildStep::RemoveIfExists {
                 path: symbols.clone(),
             },
-            run("Compile the SwiftUI frontend", "xcrun", swiftc, vec![]),
+        ];
+        steps.extend(swift_compile_steps(
+            app,
+            &product,
+            context,
+            "appletvsimulator",
+            &format!("{architecture}-apple-tvos{MINIMUM_TVOS}-simulator"),
+            &rust_output,
+            &executable,
+            "Compile the SwiftUI frontend",
+            &format!("appletvsimulator-{profile}"),
+        ));
+        steps.extend([
             // swiftc writes the dSYM next to the executable, inside the
             // bundle; it goes beside the bundle instead.
             run(
@@ -507,7 +627,7 @@ impl Target for SwiftUiTvos {
                 vec![path(&linked_symbols), path(&symbols)],
                 vec![],
             ),
-        ];
+        ]);
         if context.release {
             steps.push(run(
                 "Strip the symbols the dSYM keeps from the executable",
@@ -595,7 +715,9 @@ impl Target for SwiftUiTvos {
         if context.release {
             cargo.push("--release".into());
         }
+        let sources = output.join("Sources");
         let mut steps = vec![
+            swift_build::prune_generated_step(app, Platform::Tvos, &sources),
             BuildStep::Run {
                 description: "Build the Rust engine and bridge for Apple TV".into(),
                 program: "cargo".into(),
@@ -614,38 +736,35 @@ impl Target for SwiftUiTvos {
             },
             BuildStep::CreateDir { path: dist.clone() },
             BuildStep::RemoveIfExists { path: ipa.clone() },
-            // The simulator's bundle brings the resources, localizations
-            // and Info.plist; what was built for the simulator is replaced.
-            run(
-                "Copy the app",
-                "ditto",
-                vec![path(&output.join(format!("{product}.app"))), path(&staged)],
-            ),
-            BuildStep::RemoveIfExists {
-                path: staged.join("_CodeSignature"),
+            BuildStep::CreateDir {
+                path: staged.clone(),
             },
+            swift_build::stage_device_bundle_mirror(
+                app,
+                context,
+                &output.join(format!("{product}.app")),
+                &staged,
+            ),
             run(
                 "Compile the icon and Top Shelf images for devices",
                 "xcrun",
                 actool(context, &staged, "appletvos"),
             ),
-            run(
-                "Compile the SwiftUI frontend for devices",
-                "xcrun",
-                swiftc(
-                    app,
-                    &product,
-                    context,
-                    "appletvos",
-                    &format!("arm64-apple-tvos{MINIMUM_TVOS}"),
-                    &rust_output,
-                    &executable,
-                ),
-            ),
-            BuildStep::RemoveIfExists {
-                path: staged.join(format!("{product}.dSYM")),
-            },
         ];
+        steps.extend(swift_compile_steps(
+            app,
+            &product,
+            context,
+            "appletvos",
+            &format!("arm64-apple-tvos{MINIMUM_TVOS}"),
+            &rust_output,
+            &executable,
+            "Compile the SwiftUI frontend for devices",
+            &format!("appletvos-{profile}"),
+        ));
+        steps.push(BuildStep::RemoveIfExists {
+            path: staged.join(format!("{product}.dSYM")),
+        });
         if context.release {
             steps.push(run(
                 "Strip the symbols from the executable",
@@ -713,9 +832,10 @@ impl Target for SwiftUiTvos {
     }
 }
 
-/// The `xcrun` arguments that compile the frontend for `sdk`, linked with
-/// the engine in `rust_output`.
-fn swiftc(
+/// Build steps that compile the Apple TV frontend for `sdk`, linked with the
+/// engine in `rust_output`.
+#[allow(clippy::too_many_arguments)]
+fn swift_compile_steps(
     app: &Application,
     product: &str,
     context: &BuildContext,
@@ -723,10 +843,12 @@ fn swiftc(
     triple: &str,
     rust_output: &Path,
     executable: &Path,
-) -> Vec<String> {
+    description: &str,
+    bucket: &str,
+) -> Vec<BuildStep> {
     let path = |path: &Path| path.display().to_string();
     let sources = context.output_dir.join("Sources");
-    let mut args = vec![
+    let base_args = vec![
         "--sdk".to_string(),
         sdk.into(),
         "swiftc".into(),
@@ -757,26 +879,31 @@ fn swiftc(
         "-module-cache-path".into(),
         path(&context.workspace_dir.join("target/bern-swift-module-cache")),
     ];
-    args.extend(if context.release {
-        vec![
-            "-Osize".to_string(),
-            "-whole-module-optimization".into(),
-            "-g".into(),
-            "-Xlinker".into(),
-            "-dead_strip".into(),
-        ]
-    } else {
-        vec!["-Onone".to_string(), "-g".into()]
-    });
-    for file in SOURCES {
-        args.push(path(&sources.join(file)));
-    }
-    for file in crate::native_swift_paths(app, context) {
-        args.push(path(&file));
-    }
-    args.push("-o".into());
-    args.push(path(executable));
-    args
+    let mut swift_files: Vec<PathBuf> = TEMPLATE_SOURCES
+        .iter()
+        .map(|file| sources.join(file))
+        .collect();
+    swift_files.extend(swift_build::generated_swift_paths(
+        app,
+        Platform::Tvos,
+        &sources,
+    ));
+    swift_files.extend(crate::native_swift_paths(app, context));
+    let build_dir = context.output_dir.join("swift-build").join(bucket);
+    swift_build::compile_steps(swift_build::SwiftCompileSpec {
+        description,
+        program: "xcrun",
+        base_args,
+        extra_linker_args: Vec::new(),
+        swift_files,
+        output_path: executable,
+        module_name: product,
+        emit_library: false,
+        release: context.release,
+        build_dir: &build_dir,
+        cwd: &context.output_dir,
+        env: Vec::new(),
+    })
 }
 
 /// The `xcrun` arguments that compile the asset catalog into `bundle` for

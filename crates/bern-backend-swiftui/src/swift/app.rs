@@ -460,6 +460,81 @@ impl Generator<'_> {
         files
     }
 
+    /// Relative Swift source paths produced by [`Self::generate_split`], in the
+    /// exact deterministic order emitted to disk. Used by build plans so
+    /// `swiftc` and stale-file pruning stay strictly in sync without needing to
+    /// re-render full bodies or icon contours.
+    pub fn split_paths(&self) -> Vec<String> {
+        let app = self.app;
+        let mut paths = Vec::new();
+        if !app.types.enums.is_empty() || !app.types.records.is_empty() {
+            paths.push("Models/Values.swift".into());
+        }
+        paths.push("Models/AppState.swift".into());
+        paths.push("Styles/AppStyles.swift".into());
+
+        let mut used_basenames: std::collections::BTreeSet<String> = [
+            "values",
+            "appstate",
+            "appstyles",
+            "nativeviews",
+            "appentry",
+            "bernruntime",
+            "bernmedia",
+            "bernstyle",
+            "bernappkit",
+            "bernuikit",
+            "bernwatchkit",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+        let take_unique = |used: &mut std::collections::BTreeSet<String>, base: String| -> String {
+            let mut candidate = base.clone();
+            let mut suffix = 2usize;
+            while !used.insert(candidate.to_ascii_lowercase()) {
+                candidate = format!("{base}{suffix}");
+                suffix += 1;
+            }
+            candidate
+        };
+
+        for component in &app.components {
+            let stem = take_unique(
+                &mut used_basenames,
+                bern_target_api::eject::pascal_filename(&component.name),
+            );
+            paths.push(format!("Views/{stem}.swift"));
+        }
+
+        for window in &app.windows.windows {
+            let base = format!(
+                "{}Window",
+                bern_target_api::eject::pascal_filename(&window.id)
+            );
+            let stem = if used_basenames.contains(&base.to_ascii_lowercase()) {
+                take_unique(
+                    &mut used_basenames,
+                    format!(
+                        "{}Scene",
+                        bern_target_api::eject::pascal_filename(&window.id)
+                    ),
+                )
+            } else {
+                take_unique(&mut used_basenames, base)
+            };
+            paths.push(format!("Windows/{stem}.swift"));
+        }
+
+        let mut native_out = Out::default();
+        self.native_view_types(&mut native_out);
+        if !native_out.finish().trim().is_empty() {
+            paths.push("App/NativeViews.swift".into());
+        }
+        paths.push("App/AppEntry.swift".into());
+        paths
+    }
+
     pub fn generate(&self, fingerprint: u64) -> String {
         let app = self.app;
         let mut out = Out::default();

@@ -2,6 +2,8 @@
 use bern_backend_swiftui::{Generator, Platform};
 use std::{fs, path::Path};
 
+mod support;
+
 const UI: &str = r#"
 use bern::prelude::*;
 #[bern::value]
@@ -1029,7 +1031,7 @@ platform = "macos"
             .arg(sources.join("BernMedia.swift"))
             .arg(sources.join("BernStyle.swift"))
             .arg(sources.join("BernAppKit.swift"))
-            .arg(sources.join("BernGenerated.swift"))
+            .args(support::generated_swift_files(&sources))
             .output()
             .expect("swiftc typecheck");
         assert!(

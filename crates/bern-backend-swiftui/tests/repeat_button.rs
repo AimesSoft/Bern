@@ -272,6 +272,7 @@ fn typecheck(root: &Path, output: &Path, sdk: &str, triple: String, files: &[&st
     for file in files {
         command.arg(sources.join(file));
     }
+    command.args(support::generated_swift_files(&sources));
     let result = command.output().unwrap();
     assert!(
         result.status.success(),
@@ -311,11 +312,8 @@ fn repeat_buttons_compile_for_both_ios_frontends_and_suppress_long_press_tooltip
         &context.output_dir,
         &SwiftUiIos.generate(&app, &context).unwrap(),
     );
-    for path in [
-        "Sources/BernGenerated.swift",
-        "Sources17/BernGenerated.swift",
-    ] {
-        let generated = std::fs::read_to_string(context.output_dir.join(path)).unwrap();
+    for sources in ["Sources", "Sources17"] {
+        let generated = support::read_generated_swift(&context.output_dir.join(sources));
         assert_repeat_codegen(&generated);
     }
     for path in ["Sources/BernStyle.swift", "Sources17/BernStyle.swift"] {
@@ -362,9 +360,9 @@ fn repeat_buttons_type_check_for_macos_tvos_and_watchos() {
         &macos_ctx.output_dir,
         &SwiftUiMacos.generate(&macos_app, &macos_ctx).unwrap(),
     );
-    assert_repeat_codegen(
-        &std::fs::read_to_string(macos_ctx.output_dir.join("Sources/BernGenerated.swift")).unwrap(),
-    );
+    assert_repeat_codegen(&support::read_generated_swift(
+        &macos_ctx.output_dir.join("Sources"),
+    ));
     typecheck(
         &root,
         &macos_ctx.output_dir,
@@ -375,7 +373,6 @@ fn repeat_buttons_type_check_for_macos_tvos_and_watchos() {
             "BernMedia.swift",
             "BernStyle.swift",
             "BernAppKit.swift",
-            "BernGenerated.swift",
         ],
     );
 
@@ -397,9 +394,9 @@ fn repeat_buttons_type_check_for_macos_tvos_and_watchos() {
         &tvos_ctx.output_dir,
         &SwiftUiTvos.generate(&tvos_app, &tvos_ctx).unwrap(),
     );
-    assert_repeat_codegen(
-        &std::fs::read_to_string(tvos_ctx.output_dir.join("Sources/BernGenerated.swift")).unwrap(),
-    );
+    assert_repeat_codegen(&support::read_generated_swift(
+        &tvos_ctx.output_dir.join("Sources"),
+    ));
     typecheck(
         &root,
         &tvos_ctx.output_dir,
@@ -410,7 +407,6 @@ fn repeat_buttons_type_check_for_macos_tvos_and_watchos() {
             "BernMedia.swift",
             "BernStyle.swift",
             "BernUIKit.swift",
-            "BernGenerated.swift",
         ],
     );
 
@@ -432,10 +428,9 @@ fn repeat_buttons_type_check_for_macos_tvos_and_watchos() {
         &watchos_ctx.output_dir,
         &SwiftUiWatchos.generate(&watchos_app, &watchos_ctx).unwrap(),
     );
-    assert_repeat_codegen(
-        &std::fs::read_to_string(watchos_ctx.output_dir.join("Sources/BernGenerated.swift"))
-            .unwrap(),
-    );
+    assert_repeat_codegen(&support::read_generated_swift(
+        &watchos_ctx.output_dir.join("Sources"),
+    ));
     typecheck(
         &root,
         &watchos_ctx.output_dir,
@@ -449,7 +444,6 @@ fn repeat_buttons_type_check_for_macos_tvos_and_watchos() {
             "BernMedia.swift",
             "BernStyle.swift",
             "BernWatchKit.swift",
-            "BernGenerated.swift",
         ],
     );
 }

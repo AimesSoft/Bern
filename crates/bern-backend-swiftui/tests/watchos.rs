@@ -11,8 +11,7 @@ use bern_target_api::{
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-#[path = "support/cache.rs"]
-mod cache;
+mod support;
 
 fn workspace() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -194,7 +193,7 @@ fn watch_example_generates_and_typechecks_for_the_apple_watch_simulator() {
             .any(|p| p.file_name().unwrap() == "WearDemo-0.1.0-watchos.ipa")
     );
 
-    let generated = std::fs::read_to_string(output.join("Sources/BernGenerated.swift")).unwrap();
+    let generated = support::read_generated_swift(&output.join("Sources"));
     for expected in [
         "import WatchKit",
         "BernVirtualHost(initial: [])",
@@ -428,7 +427,7 @@ pub fn screen(app: demo::Client, #[session] draft: Draft) -> impl View {
         &output,
         &SwiftUiWatchos.generate(&compiled.app, &context).unwrap(),
     );
-    let generated = std::fs::read_to_string(output.join("Sources/BernGenerated.swift")).unwrap();
+    let generated = support::read_generated_swift(&output.join("Sources"));
     assert!(!generated.contains("pick_c") && !generated.contains("pick_other"));
     assert!(!generated.contains(".contextMenu {"));
     assert!(generated.contains("BernWatchContextMenu("));
@@ -570,7 +569,7 @@ pub fn app(app: watchmenu::Client, windows: AppWindows) -> impl View {
         &output,
         &SwiftUiWatchos.generate(&compiled.app, &context).unwrap(),
     );
-    let generated = std::fs::read_to_string(output.join("Sources/BernGenerated.swift")).unwrap();
+    let generated = support::read_generated_swift(&output.join("Sources"));
     for expected in [
         "BernWatchMenu(labelText:",
         "bernDismissMenu()",
@@ -623,14 +622,14 @@ fn typecheck(root: &Path, output: &Path) {
             "{architecture}-apple-watchos{MINIMUM_WATCHOS}-simulator"
         ))
         .arg("-module-cache-path")
-        .arg(cache::module_cache(root))
+        .arg(support::cache::module_cache(root))
         .arg("-import-objc-header")
         .arg(sources.join("bern.h"))
         .arg(sources.join("BernRuntime.swift"))
         .arg(sources.join("BernMedia.swift"))
         .arg(sources.join("BernStyle.swift"))
         .arg(sources.join("BernWatchKit.swift"))
-        .arg(sources.join("BernGenerated.swift"))
+        .args(support::generated_swift_files(&sources))
         .output()
         .unwrap();
     assert!(

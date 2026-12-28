@@ -32,7 +32,7 @@ Usage:
   bern new <path> [--bundle-id ID] [--languages LIST] [--bern-path DIR]
   bern new --module <id> [--manifest PATH]
   bern run    [--manifest PATH] [--target NAME] [--release] [--port PORT] [--trace RULES]
-  bern build  [--manifest PATH] [--target NAME] [--release]
+  bern build  [--manifest PATH] [--target NAME] [--release] [--device]
   bern package [--manifest PATH] [--target NAME]
   bern eject  [--manifest PATH] [--target NAME] [--out DIR] [--engine source|prebuilt] [--release] [--with-cli] [--force]
   bern check  [--manifest PATH] [--target NAME]
@@ -70,6 +70,8 @@ Options:
   --force      Overwrite a non-empty `--out` directory in `bern eject`
   --exclude-module  Omit module ids from compilation (comma-separated; repeatable)
   --release    Optimized build
+  --device     Build directly for a physical Apple device (ios/tvos/watchos)
+               instead of a simulator, enabling fast incremental device builds
   --port       Local HTTP port, 1–65535, for browser app runs;
                omitted: choose a free port (a fixed port preserves browser storage)
   --trace      Start the app with performance tracing, such as engine,ui,slow:16ms
@@ -80,10 +82,13 @@ Options:
   --bern-path  Bern checkout the project builds with (default: the checkout this
                bern was built from, else the Git repository)
 
-Signing (bern package, plus optional local macOS signing for bern build/run):
+Signing (bern package, plus optional local macOS/iOS signing for bern build/run):
   BERN_MACOS_DEV_SIGNING_IDENTITY    Keychain identity for local macOS build/run (avoids repeated Keychain prompts)
   BERN_MACOS_SIGNING_IDENTITY        Developer ID Application identity in the keychain
   BERN_MACOS_NOTARY_PROFILE          notarytool keychain profile, to notarize the .dmg
+  BERN_IOS_SIGNING_IDENTITY          Apple Development keychain identity for `bern build --target ios --device`
+  BERN_IOS_PROVISIONING_PROFILE      Path to a `.mobileprovision` file for `bern build --target ios --device`
+  BERN_IOS_BUNDLE_ID                 Optional CFBundleIdentifier override matching the provisioning profile
   BERN_WINDOWS_CERTIFICATE           SHA-1 thumbprint of a certificate in the user's store, or a .pfx
   BERN_WINDOWS_CERTIFICATE_PASSWORD  password of the .pfx
 ";
@@ -96,6 +101,7 @@ struct Options {
     manifest: Option<PathBuf>,
     target: Option<String>,
     release: bool,
+    device: bool,
     port: Option<u16>,
     /// `bern run --trace`: trace rules for the started app.
     trace: Option<String>,
@@ -144,7 +150,13 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, String>
             "--trace",
             "--exclude-module",
         ],
-        "build" => &["--manifest", "--target", "--release", "--exclude-module"],
+        "build" => &[
+            "--manifest",
+            "--target",
+            "--release",
+            "--device",
+            "--exclude-module",
+        ],
         "package" => &["--manifest", "--target", "--exclude-module"],
         "eject" => &[
             "--manifest",
@@ -188,6 +200,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, String>
             "--manifest" => options.manifest = Some(value()?.into()),
             "--target" => options.target = Some(value()?),
             "--release" => options.release = true,
+            "--device" => options.device = true,
             "--port" => {
                 options.port = Some(
                     value()?
@@ -1089,7 +1102,15 @@ fn build(options: &Options) -> ExitCode {
                 Err(code) => return code,
             }
         }
-        let request = settings.request(&context);
+        if options.device && !matches!(target_config.platform.as_str(), "ios" | "tvos" | "watchos")
+        {
+            eprintln!(
+                "error: `--device` is only supported for iOS, tvOS, and watchOS targets (got `{}`)",
+                target_config.platform
+            );
+            return ExitCode::FAILURE;
+        }
+        let request = settings.request(&context).with_device(options.device);
         let files = match target.generate_with(&app, &request) {
             Ok(files) => files,
             Err(errors) => {
@@ -1135,28 +1156,34 @@ fn build(options: &Options) -> ExitCode {
             files.len(),
             context.output_dir.display()
         );
-        let mut plan = match target.plan_with(&app, &request) {
-            Ok(plan) => plan,
-            Err(errors) => {
-                report(&errors);
+        let run_plan = options.command != "package" || target.package_requires_plan(&context);
+        let plan = if run_plan {
+            let mut plan = match target.plan_with(&app, &request) {
+                Ok(plan) => plan,
+                Err(errors) => {
+                    report(&errors);
+                    return ExitCode::FAILURE;
+                }
+            };
+            if options.command == "run"
+                && let Some(run) = &plan.run
+                && let Err(message) = run::validate_port(run, options.port)
+            {
+                eprintln!("error: {message}");
                 return ExitCode::FAILURE;
             }
+            modules::environment(&mut plan.steps, &config);
+            if !run_steps(&plan.steps) {
+                return ExitCode::FAILURE;
+            }
+            for product in &plan.products {
+                eprintln!("   \x1b[1;32mFinished\x1b[0m {}", product.display());
+            }
+            print_notes(&plan.notes);
+            Some(plan)
+        } else {
+            None
         };
-        if options.command == "run"
-            && let Some(run) = &plan.run
-            && let Err(message) = run::validate_port(run, options.port)
-        {
-            eprintln!("error: {message}");
-            return ExitCode::FAILURE;
-        }
-        modules::environment(&mut plan.steps, &config);
-        if !run_steps(&plan.steps) {
-            return ExitCode::FAILURE;
-        }
-        for product in &plan.products {
-            eprintln!("   \x1b[1;32mFinished\x1b[0m {}", product.display());
-        }
-        print_notes(&plan.notes);
         if options.command == "package" {
             let mut packages = match target.package_with(&app, &request, &signing) {
                 Ok(packages) => packages,
@@ -1175,7 +1202,7 @@ fn build(options: &Options) -> ExitCode {
             print_notes(&packages.notes);
         }
         if options.command == "run" {
-            let Some(run) = &plan.run else {
+            let Some(run) = plan.as_ref().and_then(|plan| plan.run.as_ref()) else {
                 eprintln!("error: `{}` builds nothing to start", descriptor.id);
                 return ExitCode::FAILURE;
             };
@@ -1558,6 +1585,26 @@ mod tests {
                 .unwrap_err()
                 .contains("does not take `--trace`")
         );
+    }
+
+    #[test]
+    fn device_flag_is_accepted_by_build_and_rejected_by_other_commands() {
+        let build = parsed(&["build", "--target", "ios", "--device"]).unwrap();
+        assert_eq!(build.command, "build");
+        assert_eq!(build.target.as_deref(), Some("ios"));
+        assert!(build.device);
+
+        let default_build = parsed(&["build", "--target", "ios"]).unwrap();
+        assert!(!default_build.device);
+
+        for command in ["package", "check", "run", "doctor"] {
+            assert!(
+                parsed(&[command, "--device"])
+                    .unwrap_err()
+                    .contains("does not take `--device`"),
+                "`bern {command} --device` should be rejected"
+            );
+        }
     }
 }
 

@@ -953,13 +953,25 @@ pub(crate) fn eject_apple(
 
     // 2. Split generated Swift sources (`fingerprint = 0` relaxes protocol check).
     let app_icons = crate::app_icon_contours(app, context)?;
-    for (rel, content) in Generator::new(app, platform)
+    let split_sources = Generator::new(app, platform)
         .with_app_icons(app_icons)
-        .generate_split(0)
-    {
+        .generate_split(0);
+    let (engine_fields, has_engine) = if use_ios16 {
+        ios16::engine_fields_from_sources(split_sources.iter().map(|(_, s)| s.as_str()))
+    } else {
+        (Vec::new(), false)
+    };
+    let rewrite_with_engine = |src: String| -> String {
+        if use_ios16 {
+            ios16::rewrite_with_engine_fields(&src, &engine_fields, has_engine)
+        } else {
+            src
+        }
+    };
+    for (rel, content) in split_sources {
         let path = PathBuf::from("Sources").join(rel);
         swift_files.push(path.clone());
-        files.push(GeneratedFile::text(path, rewrite(content)));
+        files.push(GeneratedFile::text(path, rewrite_with_engine(content)));
     }
 
     // 3. Copy co-located `NativeView` Swift files (and any companion `.swift`
@@ -1017,7 +1029,7 @@ pub(crate) fn eject_apple(
                 .to_ascii_lowercase();
             if emitted_swift_paths.insert(key) {
                 swift_files.push(path.clone());
-                files.push(GeneratedFile::text(path, rewrite(content)));
+                files.push(GeneratedFile::text(path, rewrite_with_engine(content)));
             }
         } else {
             let root = PathBuf::from(format!("Sources/Native/{stem}"));
@@ -1034,7 +1046,10 @@ pub(crate) fn eject_apple(
                     .to_ascii_lowercase();
                 if emitted_swift_paths.insert(key) {
                     swift_files.push(entry_path.clone());
-                    files.push(GeneratedFile::text(entry_path, rewrite(content)));
+                    files.push(GeneratedFile::text(
+                        entry_path,
+                        rewrite_with_engine(content),
+                    ));
                 }
             }
             for comp in swift_companions {
@@ -1055,7 +1070,10 @@ pub(crate) fn eject_apple(
                     let comp_content =
                         std::fs::read_to_string(&comp_disk).unwrap_or_else(|_| comp.source.clone());
                     swift_files.push(comp_path.clone());
-                    files.push(GeneratedFile::text(comp_path, rewrite(comp_content)));
+                    files.push(GeneratedFile::text(
+                        comp_path,
+                        rewrite_with_engine(comp_content),
+                    ));
                 }
             }
         }

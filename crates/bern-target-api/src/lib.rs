@@ -961,6 +961,16 @@ pub struct BuildRequest<'a> {
     pub prefer_gl_renderer: bool,
     /// Optional GPUI UI kit selected via `[targets.<name>].kit` and `[kits.<name>]`.
     pub kit: Option<&'a KitConfig>,
+    /// Build directly for a physical Apple device (e.g. `iphoneos`, `appletvos`,
+    /// `watchos`) instead of a simulator when supported by the target.
+    pub device: bool,
+}
+
+impl<'a> BuildRequest<'a> {
+    pub fn with_device(mut self, device: bool) -> Self {
+        self.device = device;
+        self
+    }
 }
 
 impl BuildContext {
@@ -974,6 +984,7 @@ impl BuildContext {
             progressive_tooltips: false,
             prefer_gl_renderer: false,
             kit: None,
+            device: false,
         }
     }
 }
@@ -1068,6 +1079,15 @@ pub trait Target: Send + Sync {
     /// Steps that turn generated files into the final product.
     fn plan(&self, app: &Application, context: &BuildContext)
     -> Result<BuildPlan, Vec<Diagnostic>>;
+
+    /// Whether `bern package` requires running `plan` first. Targets whose
+    /// package step wraps the `plan` output (desktop, browser, Android) keep
+    /// the default `true`; Apple simulator/device targets whose package builds
+    /// device binaries independently override this to `false` to skip redundant
+    /// simulator builds.
+    fn package_requires_plan(&self, _context: &BuildContext) -> bool {
+        true
+    }
 
     /// Steps that turn a release build, which `plan` has made, into the
     /// packages people install, in [`dist_dir`], carrying the same options

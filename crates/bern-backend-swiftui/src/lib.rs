@@ -14,6 +14,7 @@ mod names;
 mod resources;
 mod style;
 mod swift;
+mod swift_build;
 pub mod tvos;
 pub mod watchos;
 mod xcode;
@@ -265,13 +266,13 @@ pub(crate) const MEDIA: &str = include_str!("../templates/BernMedia.swift");
 pub(crate) const STYLE: &str = include_str!("../templates/BernStyle.swift");
 pub(crate) const APPKIT: &str = include_str!("../templates/BernAppKit.swift");
 
-/// Swift sources compiled into the app, in order.
-const SOURCES: &[&str] = &[
+/// Static Swift template sources compiled into the app before the split
+/// generated sources under `Sources/Generated/`.
+const TEMPLATE_SOURCES: &[&str] = &[
     "BernRuntime.swift",
     "BernMedia.swift",
     "BernStyle.swift",
     "BernAppKit.swift",
-    "BernGenerated.swift",
 ];
 pub(crate) const HEADER: &str = include_str!("../templates/bern.h");
 
@@ -495,12 +496,6 @@ impl Target for SwiftUiMacos {
             GeneratedFile::text("Sources/BernStyle.swift", STYLE),
             GeneratedFile::text("Sources/BernAppKit.swift", APPKIT),
             GeneratedFile::text("Sources/bern.h", HEADER),
-            GeneratedFile::text(
-                "Sources/BernGenerated.swift",
-                Generator::new(app, Platform::Macos)
-                    .with_app_icons(app_icons)
-                    .generate(app.protocol.fingerprint()),
-            ),
             GeneratedFile::text("glue/Cargo.toml", glue::cargo_toml(context, app)),
             GeneratedFile::text(
                 "glue/src/lib.rs",
@@ -519,6 +514,17 @@ impl Target for SwiftUiMacos {
                 ),
             ),
         ];
+        for (rel, content) in Generator::new(app, Platform::Macos)
+            .with_app_icons(app_icons)
+            .generate_split(app.protocol.fingerprint())
+        {
+            files.push(GeneratedFile::text(
+                PathBuf::from("Sources")
+                    .join(swift_build::GENERATED_DIR)
+                    .join(rel),
+                content,
+            ));
+        }
         let lock = context.workspace_dir.join("Cargo.lock");
         if let Ok(contents) = std::fs::read(&lock) {
             for lock_path in ["glue/Cargo.lock", "tools/Cargo.lock"] {
@@ -693,7 +699,7 @@ impl Target for SwiftUiMacos {
             tools_cargo.push("--release".into());
         }
         let sources = output.join("Sources");
-        let mut swiftc = vec![
+        let swiftc_base = vec![
             "swiftc".to_string(),
             "-swift-version".into(),
             "6".into(),
@@ -726,28 +732,17 @@ impl Target for SwiftUiMacos {
                 .display()
                 .to_string(),
         ];
-        // Both profiles keep debug symbols, in a dSYM outside the bundle;
-        // release builds also drop unreferenced code.
-        swiftc.extend(if context.release {
-            vec![
-                "-Osize".to_string(),
-                "-whole-module-optimization".into(),
-                "-g".into(),
-                "-Xlinker".into(),
-                "-dead_strip".into(),
-            ]
-        } else {
-            vec!["-Onone".to_string(), "-g".into()]
-        });
-        for file in SOURCES {
-            swiftc.push(sources.join(file).display().to_string());
-        }
-        for file in native_swift_paths(app, context) {
-            swiftc.push(file.display().to_string());
-        }
+        let mut swift_files: Vec<PathBuf> = TEMPLATE_SOURCES
+            .iter()
+            .map(|file| sources.join(file))
+            .collect();
+        swift_files.extend(swift_build::generated_swift_paths(
+            app,
+            Platform::Macos,
+            &sources,
+        ));
+        swift_files.extend(native_swift_paths(app, context));
         let executable = bundle.join("Contents/MacOS").join(&product);
-        swiftc.push("-o".into());
-        swiftc.push(executable.display().to_string());
         // swiftc writes the dSYM next to the executable, inside the bundle;
         // it ships beside the bundle instead, where lldb and crash report
         // symbolication find it.
@@ -759,6 +754,7 @@ impl Target for SwiftUiMacos {
         let alternates = alternate_icons(app, "macos", &context.project_dir)?;
         let native_libs = listing_native_libs(&cargo, &native_libs_file(&rust_output));
         let mut steps = vec![
+            swift_build::prune_generated_step(app, Platform::Macos, &sources),
             BuildStep::Run {
                 description: "Build the Rust engine and bridge".into(),
                 program: "cargo".into(),
@@ -823,24 +819,32 @@ impl Target for SwiftUiMacos {
             BuildStep::RemoveIfExists {
                 path: symbols.clone(),
             },
-            BuildStep::Run {
-                description: "Compile the SwiftUI frontend".into(),
-                program: "xcrun".into(),
-                args: swiftc,
-                cwd: output.clone(),
-                env,
-            },
-            BuildStep::Run {
-                description: "Move the debug symbols out of the bundle".into(),
-                program: "mv".into(),
-                args: vec![
-                    linked_symbols.display().to_string(),
-                    symbols.display().to_string(),
-                ],
-                cwd: output.clone(),
-                env: vec![],
-            },
         ];
+        let swift_build_dir = output.join("swift-build").join(format!("macos-{profile}"));
+        steps.extend(swift_build::compile_steps(swift_build::SwiftCompileSpec {
+            description: "Compile the SwiftUI frontend",
+            program: "xcrun",
+            base_args: swiftc_base,
+            extra_linker_args: Vec::new(),
+            swift_files,
+            output_path: &executable,
+            module_name: &product,
+            emit_library: false,
+            release: context.release,
+            build_dir: &swift_build_dir,
+            cwd: output,
+            env,
+        }));
+        steps.push(BuildStep::Run {
+            description: "Move the debug symbols out of the bundle".into(),
+            program: "mv".into(),
+            args: vec![
+                linked_symbols.display().to_string(),
+                symbols.display().to_string(),
+            ],
+            cwd: output.clone(),
+            env: vec![],
+        });
         // Icon Composer documents, the primary icon's and the alternates':
         // Liquid Glass layers in Assets.car for macOS 26, and an .icns drawn
         // from the primary for earlier systems.

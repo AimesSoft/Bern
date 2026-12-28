@@ -234,18 +234,14 @@ fn scroll_page_wheel_and_drag_generate_and_typecheck_across_apple_targets() {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, &file.contents).unwrap();
         }
-        let generated: Vec<_> = files
-            .iter()
-            .filter(|f| {
-                f.path
-                    .file_name()
-                    .is_some_and(|n| n == "BernGenerated.swift")
-            })
-            .collect();
-        assert_eq!(generated.len(), if platform == "ios" { 2 } else { 1 });
+        let source_dirs: &[&str] = if platform == "ios" {
+            &["Sources", "Sources17"]
+        } else {
+            &["Sources"]
+        };
 
-        for file in generated {
-            let swift = std::str::from_utf8(&file.contents).unwrap();
+        for sources_dir in source_dirs {
+            let swift = support::collect_generated_swift(&files, sources_dir);
             // Paging without position and paging with position.
             assert!(
                 swift.contains(
@@ -327,11 +323,12 @@ fn scroll_page_wheel_and_drag_generate_and_typecheck_across_apple_targets() {
     #[cfg(target_os = "macos")]
     {
         let mac_sources = output.join("macos/Sources");
-        let swift_files: Vec<PathBuf> = std::fs::read_dir(&mac_sources)
+        let mut swift_files: Vec<PathBuf> = std::fs::read_dir(&mac_sources)
             .unwrap()
             .filter_map(|e| e.ok().map(|e| e.path()))
             .filter(|p| p.extension().is_some_and(|ext| ext == "swift"))
             .collect();
+        swift_files.extend(support::generated_swift_files(&mac_sources));
         let header = mac_sources.join("bern.h");
         let cache = target_dir().join("bern-swift-module-cache");
         std::fs::create_dir_all(&cache).unwrap();
@@ -656,13 +653,14 @@ platform = "ios"
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, &file.contents).unwrap();
         }
-        for file in files.iter().filter(|f| {
-            f.path
-                .file_name()
-                .is_some_and(|n| n == "BernGenerated.swift")
-        }) {
-            let swift = std::str::from_utf8(&file.contents).unwrap();
-            let is_ios16 = platform == "ios" && file.path.starts_with("Sources/");
+        let source_dirs: &[&str] = if platform == "ios" {
+            &["Sources", "Sources17"]
+        } else {
+            &["Sources"]
+        };
+        for sources_dir in source_dirs {
+            let swift = support::collect_generated_swift(&files, sources_dir);
+            let is_ios16 = platform == "ios" && *sources_dir == "Sources";
             // ClippedHorizontal & ClippedVertical emit `.clipped()` and never `.scrollClipDisabled()`.
             assert_eq!(
                 swift.matches(".clipped()").count(),
@@ -697,11 +695,12 @@ platform = "ios"
     #[cfg(target_os = "macos")]
     {
         let mac_sources = output.join("macos/Sources");
-        let swift_files: Vec<PathBuf> = std::fs::read_dir(&mac_sources)
+        let mut swift_files: Vec<PathBuf> = std::fs::read_dir(&mac_sources)
             .unwrap()
             .filter_map(|e| e.ok().map(|e| e.path()))
             .filter(|p| p.extension().is_some_and(|ext| ext == "swift"))
             .collect();
+        swift_files.extend(support::generated_swift_files(&mac_sources));
         let header = mac_sources.join("bern.h");
         let cache = target_dir().join("bern-swift-module-cache");
         std::fs::create_dir_all(&cache).unwrap();

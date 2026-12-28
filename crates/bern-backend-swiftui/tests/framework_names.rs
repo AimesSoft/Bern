@@ -16,8 +16,7 @@ use bern_target_api::{BuildContext, Framework, Target};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-#[path = "support/cache.rs"]
-mod cache;
+mod support;
 
 fn workspace() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -78,7 +77,7 @@ fn generate(platform: &str, target: &dyn Target) -> PathBuf {
 /// The value types and sessions are declared and used under their `App_`
 /// names only, components under their `AppView_` names.
 fn check_names(output: &Path) {
-    let swift = std::fs::read_to_string(output.join("Sources/BernGenerated.swift")).unwrap();
+    let swift = support::read_generated_swift(&output.join("Sources"));
     for expected in [
         "enum App_Layout: Hashable, Sendable, BernCodable, CaseIterable {",
         "extension App_Layout: BernLabeled {",
@@ -195,14 +194,14 @@ fn typecheck(output: &Path, system: Apple) {
         .arg("-target")
         .arg(target)
         .arg("-module-cache-path")
-        .arg(cache::module_cache(&workspace()))
+        .arg(support::cache::module_cache(&workspace()))
         .arg("-import-objc-header")
         .arg(sources.join("bern.h"))
         .arg(sources.join("BernRuntime.swift"))
         .arg(sources.join("BernMedia.swift"))
         .arg(sources.join("BernStyle.swift"))
         .arg(sources.join(platform))
-        .arg(sources.join("BernGenerated.swift"))
+        .args(support::generated_swift_files(&sources))
         .output()
         .unwrap();
     assert!(

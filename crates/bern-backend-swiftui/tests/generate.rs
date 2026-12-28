@@ -130,11 +130,7 @@ fn conditional_progress_rails_keep_the_posters_overlay_layout() {
     let output = workspace().join("target/bern-test/conditional-rail");
     let context = context(&config, &compiled, "macos", &output);
     let files = SwiftUiMacos.generate(&compiled.app, &context).unwrap();
-    let generated = files
-        .iter()
-        .find(|f| f.path == Path::new("Sources/BernGenerated.swift"))
-        .unwrap();
-    let source = String::from_utf8_lossy(&generated.contents);
+    let source = support::collect_generated_swift(&files, "Sources");
     assert!(
         source.contains("BernLayers(alignment: .center) {"),
         "{source}"
@@ -216,11 +212,7 @@ fn rows_give_items_their_widths_and_sized_stacks_start_them() {
     let output = workspace().join("target/bern-test/row-widths");
     let context = context(&config, &compiled, "macos", &output);
     let files = SwiftUiMacos.generate(&compiled.app, &context).unwrap();
-    let generated = files
-        .iter()
-        .find(|f| f.path == Path::new("Sources/BernGenerated.swift"))
-        .unwrap();
-    let source = String::from_utf8_lossy(&generated.contents);
+    let source = support::collect_generated_swift(&files, "Sources");
     assert!(
         source.contains("BernRow(alignment: .center, spacing: 10.0) {"),
         "{source}"
@@ -273,11 +265,7 @@ fn rows_give_items_their_widths_and_sized_stacks_start_them() {
         ],
     );
     let files = SwiftUiMacos.generate(&compiled.app, &context).unwrap();
-    let generated = files
-        .iter()
-        .find(|f| f.path == Path::new("Sources/BernGenerated.swift"))
-        .unwrap();
-    let source = String::from_utf8_lossy(&generated.contents);
+    let source = support::collect_generated_swift(&files, "Sources");
     let start = source
         .find("BernRow(alignment: .center, spacing: 12.0) {")
         .unwrap();
@@ -367,11 +355,7 @@ fn centered_row_keeps_both_spacers() {
         let output = workspace().join("target/bern-test/centered-row");
         let context = context(&config, &compiled, "macos", &output);
         let files = SwiftUiMacos.generate(&compiled.app, &context).unwrap();
-        let generated = files
-            .iter()
-            .find(|file| file.path == Path::new("Sources/BernGenerated.swift"))
-            .unwrap();
-        let source = String::from_utf8_lossy(&generated.contents);
+        let source = support::collect_generated_swift(&files, "Sources");
         let start = source
             .find("BernRow(alignment: .center, spacing: 7.0) {")
             .unwrap();
@@ -397,11 +381,7 @@ fn macos_menu_pickers_take_no_accent() {
     let output = workspace().join("target/bern-test/menu-picker");
     let context = context(&config, &compiled, "macos", &output);
     let files = SwiftUiMacos.generate(&compiled.app, &context).unwrap();
-    let generated = files
-        .iter()
-        .find(|f| f.path == Path::new("Sources/BernGenerated.swift"))
-        .unwrap();
-    let source = String::from_utf8_lossy(&generated.contents);
+    let source = support::collect_generated_swift(&files, "Sources");
     let density = source
         .find("controls_page.density")
         .expect("the density picker");
@@ -423,11 +403,7 @@ fn chip_pickers_are_items_of_their_flow() {
     let output = workspace().join("target/bern-test/chips");
     let context = context(&config, &compiled, "macos", &output);
     let files = SwiftUiMacos.generate(&compiled.app, &context).unwrap();
-    let generated = files
-        .iter()
-        .find(|f| f.path == Path::new("Sources/BernGenerated.swift"))
-        .unwrap();
-    let source = String::from_utf8_lossy(&generated.contents);
+    let source = support::collect_generated_swift(&files, "Sources");
     let start = source
         .find("BernFlow(gap: 10.0) {")
         .expect("the tool strip");
@@ -486,7 +462,7 @@ fn pictures_with_a_dark_one_follow_the_appearance() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, &file.contents).unwrap();
     }
-    let generated = std::fs::read_to_string(output.join("Sources/BernGenerated.swift")).unwrap();
+    let generated = support::read_generated_swift(&output.join("Sources"));
     assert!(
         generated.contains(r#"BernImage(name: "images/bern.png", darkName: "images/hdr-pq.png", label: nil, width: 24.0, height: 24.0, fit: .contain, aspect: nil, oneSize: true)"#),
         "{generated}"
@@ -519,7 +495,7 @@ fn pictures_with_a_dark_one_follow_the_appearance() {
         .arg(sources.join("BernMedia.swift"))
         .arg(sources.join("BernStyle.swift"))
         .arg(sources.join("BernAppKit.swift"))
-        .arg(sources.join("BernGenerated.swift"))
+        .args(support::generated_swift_files(&sources))
         .output()
         .unwrap();
     assert!(
@@ -562,7 +538,7 @@ fn showcase_generates_swift_that_type_checks() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, &file.contents).unwrap();
     }
-    let swift = std::fs::read_to_string(output.join("Sources/BernGenerated.swift")).unwrap();
+    let swift = support::read_generated_swift(&output.join("Sources"));
     assert!(swift.contains("BernSkeletonHost("), "{swift}");
     assert!(swift.contains("BernSkeleton("), "{swift}");
     // The engine learns the declared names; the plan ships them into the
@@ -593,7 +569,9 @@ fn showcase_generates_swift_that_type_checks() {
     let mirror = plan
         .steps
         .iter()
-        .position(|step| matches!(step, BuildStep::Mirror { .. }))
+        .position(
+            |step| matches!(step, BuildStep::Mirror { dir, .. } if dir.ends_with("Resources")),
+        )
         .expect("a mirror step");
     let sign = plan
         .steps
@@ -739,7 +717,7 @@ fn showcase_generates_swift_that_type_checks() {
     assert!(swiftc.contains(&format!("@{native_libs}")));
 
     // The showcase declares no style overrides, so it keeps the system look.
-    let generated = std::fs::read_to_string(output.join("Sources/BernGenerated.swift")).unwrap();
+    let generated = support::read_generated_swift(&output.join("Sources"));
     for forbidden in [
         "Color(",
         ".background(",
@@ -780,7 +758,7 @@ fn showcase_generates_swift_that_type_checks() {
         .arg(sources.join("BernMedia.swift"))
         .arg(sources.join("BernStyle.swift"))
         .arg(sources.join("BernAppKit.swift"))
-        .arg(sources.join("BernGenerated.swift"))
+        .args(support::generated_swift_files(&sources))
         .output()
         .unwrap();
     assert!(
@@ -878,22 +856,17 @@ fn sidebar_title_headers_do_not_repeat_the_native_window_title() {
             }
             let app = compiled.app.on_platform(name);
             let files = target.generate(&app, &context).unwrap();
-            let generated: Vec<_> = files
-                .iter()
-                .filter(|file| {
-                    file.path
-                        .file_name()
-                        .is_some_and(|name| name == "BernGenerated.swift")
-                })
-                .collect();
-            assert_eq!(generated.len(), if name == "ios" { 2 } else { 1 });
-            for file in generated {
-                let swift = std::str::from_utf8(&file.contents).unwrap();
+            let source_dirs: &[&str] = if name == "ios" {
+                &["Sources", "Sources17"]
+            } else {
+                &["Sources"]
+            };
+            for sources_dir in source_dirs {
+                let swift = support::collect_generated_swift(&files, sources_dir);
                 assert_eq!(
                     swift.contains(".navigationTitle(bernWindow.title)"),
                     name != "macos" && role != Some("title"),
-                    "{name} {role:?}: {}",
-                    file.path.display()
+                    "{name} {role:?}: {sources_dir}"
                 );
                 if role.is_some() {
                     assert!(swift.contains(".safeAreaInset(edge: .top, spacing: 0)"));
@@ -958,7 +931,7 @@ fn showcase_generates_ios_swift_that_type_checks() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, &file.contents).unwrap();
     }
-    let swift = std::fs::read_to_string(output.join("Sources/BernGenerated.swift")).unwrap();
+    let swift = support::read_generated_swift(&output.join("Sources"));
     assert!(swift.contains("BernSkeletonHost("), "{swift}");
     assert!(swift.contains("BernSkeleton("), "{swift}");
     // Windows are virtual; the channel listens only where `bern run` names
@@ -1047,7 +1020,7 @@ fn showcase_generates_ios_swift_that_type_checks() {
         Some(bern_target_api::Run::Simulator { bundle_id, .. }) if bundle_id == "dev.bern.showcase"
     ));
 
-    let generated = std::fs::read_to_string(output.join("Sources/BernGenerated.swift")).unwrap();
+    let generated = support::read_generated_swift(&output.join("Sources"));
     for expected in [
         "import UIKit",
         r#"id: "main", for: String.self) { _ in"#,
@@ -1090,7 +1063,7 @@ fn both_ios_front_ends_compile_from_one_source() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, &file.contents).unwrap();
     }
-    let swift = std::fs::read_to_string(output.join("Sources/BernGenerated.swift")).unwrap();
+    let swift = support::read_generated_swift(&output.join("Sources"));
     assert!(swift.contains("BernSkeletonHost("), "{swift}");
     assert!(swift.contains("BernSkeleton("), "{swift}");
     let plist = std::fs::read_to_string(output.join("Showcase.app/Info.plist")).unwrap();
@@ -1364,7 +1337,7 @@ platform = "ios"
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, &file.contents).unwrap();
     }
-    let generated = std::fs::read_to_string(output.join("Sources/BernGenerated.swift")).unwrap();
+    let generated = support::read_generated_swift(&output.join("Sources"));
     // The Mac's list selects styled rows too, so the click that brings the
     // window forward picks one, as in the system's sidebars.
     assert!(
@@ -1421,8 +1394,7 @@ platform = "ios"
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, &file.contents).unwrap();
         }
-        let ios_generated =
-            std::fs::read_to_string(ios_output.join("Sources/BernGenerated.swift")).unwrap();
+        let ios_generated = support::read_generated_swift(&ios_output.join("Sources"));
         assert!(
             !ios_generated.contains("SwiftUI.List(selection:"),
             "{ios_generated}"
@@ -1473,7 +1445,7 @@ platform = "ios"
         .arg(sources.join("BernMedia.swift"))
         .arg(sources.join("BernStyle.swift"))
         .arg(sources.join("BernAppKit.swift"))
-        .arg(sources.join("BernGenerated.swift"))
+        .args(support::generated_swift_files(&sources))
         .output()
         .unwrap();
     assert!(
@@ -1600,7 +1572,7 @@ platform = "ios"
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, &file.contents).unwrap();
     }
-    let generated = std::fs::read_to_string(output.join("Sources/BernGenerated.swift")).unwrap();
+    let generated = support::read_generated_swift(&output.join("Sources"));
     assert!(generated.contains("BernSearchPaletteHost {"));
     assert!(generated.contains("BernSearchPalette(text:"));
     assert!(generated.contains("BernSearchItem(target:"));
@@ -1637,8 +1609,7 @@ platform = "ios"
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, &file.contents).unwrap();
     }
-    let ios_generated =
-        std::fs::read_to_string(ios_output.join("Sources/BernGenerated.swift")).unwrap();
+    let ios_generated = support::read_generated_swift(&ios_output.join("Sources"));
     assert!(ios_generated.contains("BernSearchPaletteHost {"));
     assert!(ios_generated.contains("BernSearchPalette(text:"));
     support::check_ios(&root, &ios_output);
@@ -1670,7 +1641,7 @@ platform = "ios"
         .arg(sources.join("BernMedia.swift"))
         .arg(sources.join("BernStyle.swift"))
         .arg(sources.join("BernAppKit.swift"))
-        .arg(sources.join("BernGenerated.swift"))
+        .args(support::generated_swift_files(&sources))
         .output()
         .unwrap();
     assert!(
@@ -1993,7 +1964,7 @@ fn alternate_icons_compile_beside_the_primary_and_switch_at_run_time() {
     let mac = SwiftUiMacos.generate(&compiled.app, &mac_context).unwrap();
     assert!(has(&mac, "AppIcon-crimson.icon/icon.json"));
     assert!(
-        text(&mac, "Sources/BernGenerated.swift")
+        support::collect_generated_swift(&mac, "Sources")
             .contains(r#"BernIconChoice(icon: (["Crimson": "AppIcon-crimson""#)
     );
     // The record in the about window turns.
@@ -2110,11 +2081,7 @@ fn scene_layers_bleed_and_window_buttons_keep_the_traffic_lights_room() {
     let output = workspace().join("target/bern-test/scene-bleed");
     let context = context(&config, &compiled, "macos", &output);
     let files = SwiftUiMacos.generate(&compiled.app, &context).unwrap();
-    let generated = files
-        .iter()
-        .find(|f| f.path == Path::new("Sources/BernGenerated.swift"))
-        .unwrap();
-    let source = String::from_utf8_lossy(&generated.contents);
+    let source = support::collect_generated_swift(&files, "Sources");
     assert!(
         source.contains(
             ".modifier(BernBleedingLayer(x: 0.0, y: 0.0, width: 1280.0, height: 800.0, bleed: true))"
@@ -2176,11 +2143,7 @@ fn a_bleeding_canvas_passes_the_safe_area_on_a_phone() {
     );
     compiled.app.components[0].body = element("ScrollView", vec![], vec![canvas]);
     let source = |files: Vec<bern_target_api::GeneratedFile>| {
-        let generated = files
-            .iter()
-            .find(|f| f.path == Path::new("Sources/BernGenerated.swift"))
-            .unwrap();
-        String::from_utf8_lossy(&generated.contents).into_owned()
+        support::collect_generated_swift(&files, "Sources")
     };
     let output = workspace().join("target/bern-test/canvas-bleed");
     let phone = source(
@@ -2402,8 +2365,7 @@ fn a_style_variant_in_a_window_is_defined() {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, &file.contents).unwrap();
         }
-        let generated =
-            std::fs::read_to_string(output.join("Sources/BernGenerated.swift")).unwrap();
+        let generated = support::read_generated_swift(&output.join("Sources"));
         let defined = generated
             .find("enum BernStyles {\n    static let buttonStage = BernStyle(")
             .unwrap_or_else(|| panic!("{name}: `buttonStage` is not defined:\n{generated}"));
@@ -2441,7 +2403,7 @@ fn a_style_variant_in_a_window_is_defined() {
         .arg(sources.join("BernMedia.swift"))
         .arg(sources.join("BernStyle.swift"))
         .arg(sources.join("BernAppKit.swift"))
-        .arg(sources.join("BernGenerated.swift"))
+        .args(support::generated_swift_files(&sources))
         .output()
         .unwrap();
     assert!(
@@ -2521,8 +2483,7 @@ fn content_in_a_window_starts_at_its_top_leading_corner() {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, &file.contents).unwrap();
         }
-        let generated =
-            std::fs::read_to_string(output.join("Sources/BernGenerated.swift")).unwrap();
+        let generated = support::read_generated_swift(&output.join("Sources"));
         let style = std::fs::read_to_string(output.join("Sources/BernStyle.swift")).unwrap();
         // The window places its content at its top leading corner.
         assert!(
@@ -2599,7 +2560,7 @@ fn content_in_a_window_starts_at_its_top_leading_corner() {
         .arg(sources.join("BernMedia.swift"))
         .arg(sources.join("BernStyle.swift"))
         .arg(sources.join("BernAppKit.swift"))
-        .arg(sources.join("BernGenerated.swift"))
+        .args(support::generated_swift_files(&sources))
         .output()
         .unwrap();
     assert!(
@@ -2807,7 +2768,7 @@ platform = "macos"
             .arg(sources.join("BernMedia.swift"))
             .arg(sources.join("BernStyle.swift"))
             .arg(sources.join("BernAppKit.swift"))
-            .arg(sources.join("BernGenerated.swift"))
+            .args(support::generated_swift_files(&sources))
             .output()
             .unwrap();
         assert!(
@@ -2952,7 +2913,7 @@ pub fn app(app: controls::Client, windows: AppWindows) -> impl View {
         std::fs::write(&path, &file.contents).unwrap();
     }
     let sources = output.join("Sources");
-    let generated = std::fs::read_to_string(sources.join("BernGenerated.swift")).unwrap();
+    let generated = support::read_generated_swift(&sources);
     for expected in [
         "BernSplitView(collapsed: SwiftUI.Binding(get: { session_Draft.collapsed }, set: { session_Draft.collapsed = $0 }), selectionID: AnyHashable(session_Draft.tab))",
         "SwiftUI.Toggle(isOn: SwiftUI.Binding(",
@@ -2995,7 +2956,7 @@ pub fn app(app: controls::Client, windows: AppWindows) -> impl View {
             .arg(sources.join("BernMedia.swift"))
             .arg(sources.join("BernStyle.swift"))
             .arg(sources.join("BernAppKit.swift"))
-            .arg(sources.join("BernGenerated.swift"))
+            .args(support::generated_swift_files(&sources))
             .output()
             .unwrap();
         assert!(
@@ -3152,7 +3113,7 @@ pub fn app(app: nav_footer::Client, windows: AppWindows) -> impl View {
         std::fs::write(&path, &file.contents).unwrap();
     }
     let sources = output.join("Sources");
-    let generated = std::fs::read_to_string(sources.join("BernGenerated.swift")).unwrap();
+    let generated = support::read_generated_swift(&sources);
     for expected in [
         "BernDetailContent {",
         "} footer: {",
@@ -3194,7 +3155,7 @@ pub fn app(app: nav_footer::Client, windows: AppWindows) -> impl View {
             .arg(sources.join("BernMedia.swift"))
             .arg(sources.join("BernStyle.swift"))
             .arg(sources.join("BernAppKit.swift"))
-            .arg(sources.join("BernGenerated.swift"))
+            .args(support::generated_swift_files(&sources))
             .output()
             .unwrap();
         assert!(
@@ -3341,7 +3302,7 @@ pub fn app(app: tab_wrap::Client, windows: AppWindows) -> impl View {
             std::fs::write(&path, &file.contents).unwrap();
         }
         let sources = output.join("Sources");
-        let generated = std::fs::read_to_string(sources.join("BernGenerated.swift")).unwrap();
+        let generated = support::read_generated_swift(&sources);
         let tab_view_start = generated
             .find("SwiftUI.TabView(selection:")
             .unwrap_or_else(|| panic!("{platform}: missing SwiftUI.TabView:\n{generated}"));
@@ -3379,7 +3340,7 @@ pub fn app(app: tab_wrap::Client, windows: AppWindows) -> impl View {
                 .arg(sources.join("BernMedia.swift"))
                 .arg(sources.join("BernStyle.swift"))
                 .arg(sources.join("BernAppKit.swift"))
-                .arg(sources.join("BernGenerated.swift"))
+                .args(support::generated_swift_files(&sources))
                 .output()
                 .unwrap();
             assert!(
@@ -3624,7 +3585,7 @@ struct CanvasNativeView: View {
         std::fs::write(&path, &file.contents).unwrap();
     }
     let sources = output.join("Sources");
-    let generated = std::fs::read_to_string(sources.join("BernGenerated.swift")).unwrap();
+    let generated = support::read_generated_swift(&sources);
     for expected in [
         "enum BernAppIconCatalog {",
         "BernAppIcons.install(BernAppIconCatalog.path)",
@@ -3669,10 +3630,11 @@ struct CanvasNativeView: View {
         .arg(sources.join("BernMedia.swift"))
         .arg(sources.join("BernStyle.swift"))
         .arg(sources.join("BernAppKit.swift"))
-        .arg(sources.join("BernGenerated.swift"));
+        .args(support::generated_swift_files(&sources));
         cmd.arg(dir.join("player-ui/src/canvas.swift"));
         for file in &files {
             if file.path.extension().and_then(|e| e.to_str()) == Some("swift")
+                && !file.path.starts_with("Sources/Generated")
                 && !matches!(
                     file.path.file_name().and_then(|n| n.to_str()),
                     Some(
@@ -3680,7 +3642,6 @@ struct CanvasNativeView: View {
                             | "BernMedia.swift"
                             | "BernStyle.swift"
                             | "BernAppKit.swift"
-                            | "BernGenerated.swift"
                     )
                 )
             {
@@ -3861,7 +3822,7 @@ pub fn app(app: opt_proto::Client, windows: AppWindows, #[session] draft: Draft)
         std::fs::write(&path, &file.contents).unwrap();
     }
     let sources = output.join("Sources");
-    let generated = std::fs::read_to_string(sources.join("BernGenerated.swift")).unwrap();
+    let generated = support::read_generated_swift(&sources);
     assert!(
         generated
             .contains("width: 120.0, height: 80.0, fit: .cover, aspect: nil, oneSize: true) {"),
@@ -3923,7 +3884,7 @@ pub fn app(app: opt_proto::Client, windows: AppWindows, #[session] draft: Draft)
             .arg(sources.join("BernMedia.swift"))
             .arg(sources.join("BernStyle.swift"))
             .arg(sources.join("BernAppKit.swift"))
-            .arg(sources.join("BernGenerated.swift"))
+            .args(support::generated_swift_files(&sources))
             .output()
             .unwrap();
         assert!(
@@ -4056,7 +4017,7 @@ struct PreviewNativeView: View {
         std::fs::write(&path, &file.contents).unwrap();
     }
     let sources = output.join("Sources");
-    let generated = std::fs::read_to_string(sources.join("BernGenerated.swift")).unwrap();
+    let generated = support::read_generated_swift(&sources);
     assert!(
         generated.contains("func role(_ name: String) -> Color { BernColor.role(name).color }"),
         "expected BernNativeTheme.role:\n{generated}"
@@ -4086,7 +4047,7 @@ struct PreviewNativeView: View {
         .arg(sources.join("BernMedia.swift"))
         .arg(sources.join("BernStyle.swift"))
         .arg(sources.join("BernAppKit.swift"))
-        .arg(sources.join("BernGenerated.swift"))
+        .args(support::generated_swift_files(&sources))
         .arg(dir.join("palette-ui/src/preview.swift"));
         let result = cmd.output().unwrap();
         assert!(
@@ -4234,7 +4195,7 @@ pub fn app(app: tooltip_demo::Client, windows: AppWindows) -> impl View {
     }
 
     let sources = output.join("Sources");
-    let generated = std::fs::read_to_string(sources.join("BernGenerated.swift")).unwrap();
+    let generated = support::read_generated_swift(&sources);
     let style_swift = std::fs::read_to_string(sources.join("BernStyle.swift")).unwrap();
 
     assert_eq!(
@@ -4300,7 +4261,7 @@ pub fn app(app: tooltip_demo::Client, windows: AppWindows) -> impl View {
         .arg(sources.join("BernMedia.swift"))
         .arg(sources.join("BernStyle.swift"))
         .arg(sources.join("BernAppKit.swift"))
-        .arg(sources.join("BernGenerated.swift"));
+        .args(support::generated_swift_files(&sources));
         let result = cmd.output().unwrap();
         assert!(
             result.status.success(),
@@ -4510,7 +4471,7 @@ pub fn app(app: modal_perf::Client, windows: AppWindows, #[session] draft: Draft
         .arg(sources.join("BernMedia.swift"))
         .arg(sources.join("BernStyle.swift"))
         .arg(sources.join("BernAppKit.swift"))
-        .arg(sources.join("BernGenerated.swift"));
+        .args(support::generated_swift_files(&sources));
         let result = cmd.output().unwrap();
         assert!(
             result.status.success(),
@@ -4851,7 +4812,7 @@ pub fn app(app: tooltip_detail::Client, windows: AppWindows) -> impl View {
     }
 
     let sources = output.join("Sources");
-    let generated = std::fs::read_to_string(sources.join("BernGenerated.swift")).unwrap();
+    let generated = support::read_generated_swift(&sources);
     let style_swift = std::fs::read_to_string(sources.join("BernStyle.swift")).unwrap();
 
     assert!(
@@ -4956,7 +4917,7 @@ pub fn app(app: tooltip_detail::Client, windows: AppWindows) -> impl View {
         .arg(sources.join("BernMedia.swift"))
         .arg(sources.join("BernStyle.swift"))
         .arg(sources.join("BernAppKit.swift"))
-        .arg(sources.join("BernGenerated.swift"));
+        .args(support::generated_swift_files(&sources));
         let result = cmd.output().unwrap();
         assert!(
             result.status.success(),
@@ -5113,7 +5074,7 @@ pub fn app(app: layout_align::Client, windows: AppWindows) -> impl View {
         std::fs::write(&path, &file.contents).unwrap();
     }
     let sources = output.join("Sources");
-    let generated = std::fs::read_to_string(sources.join("BernGenerated.swift")).unwrap();
+    let generated = support::read_generated_swift(&sources);
     for expected in [
         ".multilineTextAlignment(.leading)",
         ".multilineTextAlignment(.center)",
@@ -5160,7 +5121,7 @@ pub fn app(app: layout_align::Client, windows: AppWindows) -> impl View {
         .arg(sources.join("BernMedia.swift"))
         .arg(sources.join("BernStyle.swift"))
         .arg(sources.join("BernAppKit.swift"))
-        .arg(sources.join("BernGenerated.swift"));
+        .args(support::generated_swift_files(&sources));
         let result = cmd.output().unwrap();
         assert!(
             result.status.success(),
@@ -5362,16 +5323,13 @@ platform = "watchos"
             std::fs::write(&path, &file.contents).unwrap();
         }
 
-        let generated_paths: Vec<PathBuf> = if platform == "ios" {
-            vec![
-                platform_out.join("Sources/BernGenerated.swift"),
-                platform_out.join("Sources17/BernGenerated.swift"),
-            ]
+        let source_dirs: Vec<PathBuf> = if platform == "ios" {
+            vec![platform_out.join("Sources"), platform_out.join("Sources17")]
         } else {
-            vec![platform_out.join("Sources/BernGenerated.swift")]
+            vec![platform_out.join("Sources")]
         };
-        for path in generated_paths {
-            let generated = std::fs::read_to_string(&path).unwrap();
+        for path in source_dirs {
+            let generated = support::read_generated_swift(&path);
             assert!(
                 generated.contains(
                     ".bernScrollRestore(session_Draft.restoreId, axis: .vertical, hasPosition: false)"
@@ -5451,7 +5409,7 @@ platform = "watchos"
             .arg(sources.join("BernMedia.swift"))
             .arg(sources.join("BernStyle.swift"))
             .arg(sources.join("BernAppKit.swift"))
-            .arg(sources.join("BernGenerated.swift"))
+            .args(support::generated_swift_files(&sources))
             .output()
             .unwrap();
         assert!(
@@ -5579,14 +5537,7 @@ pub fn root(app: detail_proto::Client, windows: AppWindows, #[session] draft: Dr
         release: false,
     };
     let files = SwiftUiMacos.generate(&compiled.app, &context).unwrap();
-    let generated = std::str::from_utf8(
-        &files
-            .iter()
-            .find(|f| f.path == Path::new("Sources/BernGenerated.swift"))
-            .expect("BernGenerated.swift")
-            .contents,
-    )
-    .unwrap();
+    let generated = support::collect_generated_swift(&files, "Sources");
     let style = std::str::from_utf8(
         &files
             .iter()
@@ -5630,7 +5581,7 @@ pub fn root(app: detail_proto::Client, windows: AppWindows, #[session] draft: Dr
             .arg(sources.join("BernMedia.swift"))
             .arg(sources.join("BernStyle.swift"))
             .arg(sources.join("BernAppKit.swift"))
-            .arg(sources.join("BernGenerated.swift"))
+            .args(support::generated_swift_files(&sources))
             .output()
             .unwrap();
         assert!(
@@ -5728,14 +5679,7 @@ pub fn root(app: sample::Client) -> impl View {
         release: false,
     };
     let files = SwiftUiMacos.generate(&compiled.app, &context).unwrap();
-    let generated = std::str::from_utf8(
-        &files
-            .iter()
-            .find(|f| f.path == Path::new("Sources/BernGenerated.swift"))
-            .expect("BernGenerated.swift")
-            .contents,
-    )
-    .unwrap();
+    let generated = support::collect_generated_swift(&files, "Sources");
     assert!(
         generated.contains("BernStreamText(content:"),
         "Text(streaming:) must emit BernStreamText:\n{generated}"
@@ -5771,7 +5715,7 @@ pub fn root(app: sample::Client) -> impl View {
             .arg(sources.join("BernMedia.swift"))
             .arg(sources.join("BernStyle.swift"))
             .arg(sources.join("BernAppKit.swift"))
-            .arg(sources.join("BernGenerated.swift"))
+            .args(support::generated_swift_files(&sources))
             .output()
             .unwrap();
         assert!(
@@ -5994,7 +5938,7 @@ pub fn app(app: banner::Client, windows: AppWindows) -> impl View {
         std::fs::write(&path, &file.contents).unwrap();
     }
     let sources = output.join("Sources");
-    let generated = std::fs::read_to_string(sources.join("BernGenerated.swift")).unwrap();
+    let generated = support::read_generated_swift(&sources);
     for expected in [
         "BernMarquee(duration: 8.0, phase: 0.0, paused: false, opacity: 1.0) {",
         ", mode: .overflow, align: .center, resetKey: String(describing: ",
@@ -6024,7 +5968,7 @@ pub fn app(app: banner::Client, windows: AppWindows) -> impl View {
             .arg(sources.join("BernMedia.swift"))
             .arg(sources.join("BernStyle.swift"))
             .arg(sources.join("BernAppKit.swift"))
-            .arg(sources.join("BernGenerated.swift"))
+            .args(support::generated_swift_files(&sources))
             .output()
             .unwrap();
         assert!(
@@ -6142,7 +6086,7 @@ pub fn app(app: badges::Client, windows: AppWindows) -> impl View {
         std::fs::write(&path, &file.contents).unwrap();
     }
     let sources = output.join("Sources");
-    let generated = std::fs::read_to_string(sources.join("BernGenerated.swift")).unwrap();
+    let generated = support::read_generated_swift(&sources);
     for expected in [
         "BernIconLabel(title: BernText.string(\"main_view.0.0.title\"), icon: \"icons/badge.svg\")",
         "BernIconLabel(title: BernText.string(\"main_view.0.1.title\"), icon: \"icons/badge.svg\", iconFontSize: 8.5)",
@@ -6174,7 +6118,7 @@ pub fn app(app: badges::Client, windows: AppWindows) -> impl View {
             .arg(sources.join("BernMedia.swift"))
             .arg(sources.join("BernStyle.swift"))
             .arg(sources.join("BernAppKit.swift"))
-            .arg(sources.join("BernGenerated.swift"))
+            .args(support::generated_swift_files(&sources))
             .output()
             .unwrap();
         assert!(
@@ -6350,7 +6294,7 @@ pub fn app(app: dynmenu::Client, windows: AppWindows) -> impl View {
         std::fs::write(&path, &file.contents).unwrap();
     }
     let sources = output.join("Sources");
-    let generated = std::fs::read_to_string(sources.join("BernGenerated.swift")).unwrap();
+    let generated = support::read_generated_swift(&sources);
     for expected in [
         // Pure static menu keeps direct `.bernControl(...)` chaining.
         ".bernControl(\"main_view.plain\", role: \"menu\"",
@@ -6403,7 +6347,7 @@ pub fn app(app: dynmenu::Client, windows: AppWindows) -> impl View {
             .arg(sources.join("BernMedia.swift"))
             .arg(sources.join("BernStyle.swift"))
             .arg(sources.join("BernAppKit.swift"))
-            .arg(sources.join("BernGenerated.swift"))
+            .args(support::generated_swift_files(&sources))
             .output()
             .unwrap();
         assert!(

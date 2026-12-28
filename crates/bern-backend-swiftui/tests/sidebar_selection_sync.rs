@@ -272,6 +272,7 @@ fn typecheck(root: &Path, output: &Path, sdk: &str, triple: String, files: &[&st
     for file in files {
         command.arg(sources.join(file));
     }
+    command.args(support::generated_swift_files(&sources));
     let result = command.output().unwrap();
     assert!(
         result.status.success(),
@@ -361,8 +362,7 @@ fn sidebar_selection_sync_macos_codegen_and_typecheck() {
         &context.output_dir,
         &SwiftUiMacos.generate(&app, &context).unwrap(),
     );
-    let source =
-        std::fs::read_to_string(context.output_dir.join("Sources/BernGenerated.swift")).unwrap();
+    let source = support::read_generated_swift(&context.output_dir.join("Sources"));
     assert_common_sync_codegen(&source, true);
     let style =
         std::fs::read_to_string(context.output_dir.join("Sources/BernStyle.swift")).unwrap();
@@ -391,7 +391,6 @@ fn sidebar_selection_sync_macos_codegen_and_typecheck() {
             "BernMedia.swift",
             "BernStyle.swift",
             "BernAppKit.swift",
-            "BernGenerated.swift",
         ],
     );
 }
@@ -419,8 +418,7 @@ fn sidebar_selection_sync_ios_codegen_and_typecheck() {
         &context.output_dir,
         &SwiftUiIos.generate(&app, &context).unwrap(),
     );
-    let source17 =
-        std::fs::read_to_string(context.output_dir.join("Sources17/BernGenerated.swift")).unwrap();
+    let source17 = support::read_generated_swift(&context.output_dir.join("Sources17"));
     assert_common_sync_codegen(&source17, false);
     assert!(!source17.contains("SwiftUI.List(selection:"), "{source17}");
     assert!(source17.contains(".bernSidebarNavigation("), "{source17}");
@@ -450,8 +448,7 @@ fn sidebar_selection_sync_tvos_codegen_and_typecheck() {
         &context.output_dir,
         &SwiftUiTvos.generate(&app, &context).unwrap(),
     );
-    let source =
-        std::fs::read_to_string(context.output_dir.join("Sources/BernGenerated.swift")).unwrap();
+    let source = support::read_generated_swift(&context.output_dir.join("Sources"));
     assert_common_sync_codegen(&source, false);
     typecheck(
         &root,
@@ -463,7 +460,6 @@ fn sidebar_selection_sync_tvos_codegen_and_typecheck() {
             "BernMedia.swift",
             "BernStyle.swift",
             "BernUIKit.swift",
-            "BernGenerated.swift",
         ],
     );
 }
@@ -491,8 +487,7 @@ fn sidebar_selection_sync_watchos_codegen_and_typecheck() {
         &context.output_dir,
         &SwiftUiWatchos.generate(&app, &context).unwrap(),
     );
-    let source =
-        std::fs::read_to_string(context.output_dir.join("Sources/BernGenerated.swift")).unwrap();
+    let source = support::read_generated_swift(&context.output_dir.join("Sources"));
     assert_common_sync_codegen(&source, false);
     typecheck(
         &root,
@@ -507,7 +502,6 @@ fn sidebar_selection_sync_watchos_codegen_and_typecheck() {
             "BernMedia.swift",
             "BernStyle.swift",
             "BernWatchKit.swift",
-            "BernGenerated.swift",
         ],
     );
 }

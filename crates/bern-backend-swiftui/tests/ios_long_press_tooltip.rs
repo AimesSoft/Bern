@@ -183,11 +183,8 @@ fn ios_long_press_tooltips_compile_for_both_ios_frontends() {
     }
     let read = |path: &str| std::fs::read_to_string(output.join(path)).unwrap();
 
-    for path in [
-        "Sources/BernGenerated.swift",
-        "Sources17/BernGenerated.swift",
-    ] {
-        let generated = read(path);
+    for sources in ["Sources", "Sources17"] {
+        let generated = support::read_generated_swift(&output.join(sources));
         assert_eq!(
             generated.matches(".bernTooltip(").count(),
             2,

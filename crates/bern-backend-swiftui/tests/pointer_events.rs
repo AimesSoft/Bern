@@ -195,9 +195,9 @@ fn write(output: &Path, files: &[GeneratedFile]) {
     }
 }
 
-/// The generated `Sources/BernGenerated.swift`.
+/// The generated split Swift sources under `Sources/Generated`.
 fn generated(output: &Path) -> String {
-    std::fs::read_to_string(output.join("Sources/BernGenerated.swift")).unwrap()
+    support::read_generated_swift(&output.join("Sources"))
 }
 
 /// What every front end makes of the declarations.
@@ -273,6 +273,7 @@ fn typecheck(root: &Path, output: &Path, sdk: &str, triple: String, files: &[&st
     for file in files {
         command.arg(sources.join(file));
     }
+    command.args(support::generated_swift_files(&sources));
     let result = command.output().unwrap();
     assert!(
         result.status.success(),
@@ -314,14 +315,9 @@ fn pointer_events_compile_for_both_ios_frontends() {
         &SwiftUiIos.generate(&app, &context).unwrap(),
     );
     assert_pointer_events(&generated(&context.output_dir), true);
-    assert_pointer_events(
-        &std::fs::read_to_string(context.output_dir.join("Sources17/BernGenerated.swift")).unwrap(),
-        true,
-    );
-    for source in [
-        generated(&context.output_dir),
-        std::fs::read_to_string(context.output_dir.join("Sources17/BernGenerated.swift")).unwrap(),
-    ] {
+    let generated17 = support::read_generated_swift(&context.output_dir.join("Sources17"));
+    assert_pointer_events(&generated17, true);
+    for source in [generated(&context.output_dir), generated17] {
         assert!(
             source.contains(".bernSliderHover(SwiftUI.Binding("),
             "{source}"
@@ -373,7 +369,6 @@ fn pointer_events_type_check_for_macos() {
             "BernMedia.swift",
             "BernStyle.swift",
             "BernAppKit.swift",
-            "BernGenerated.swift",
         ],
     );
 }
@@ -418,7 +413,6 @@ fn pointer_events_type_check_for_tvos() {
             "BernMedia.swift",
             "BernStyle.swift",
             "BernUIKit.swift",
-            "BernGenerated.swift",
         ],
     );
 }
@@ -471,7 +465,6 @@ fn pointer_events_type_check_for_watchos() {
             "BernMedia.swift",
             "BernStyle.swift",
             "BernWatchKit.swift",
-            "BernGenerated.swift",
         ],
     );
 }
@@ -636,7 +629,6 @@ platform = "ios"
             "BernMedia.swift",
             "BernStyle.swift",
             "BernAppKit.swift",
-            "BernGenerated.swift",
         ],
     );
 

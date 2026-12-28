@@ -6,6 +6,8 @@ use bern_target_api::{BuildContext, Framework, Target};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+mod support;
+
 fn workspace() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
@@ -181,17 +183,13 @@ fn browsing_probes_are_inside_content_for_nested_and_multi_root_scrolls() {
         };
         let app = compiled.app.on_platform(platform);
         let files = backend.generate(&app, &context).unwrap();
-        let generated: Vec<_> = files
-            .iter()
-            .filter(|file| {
-                file.path
-                    .file_name()
-                    .is_some_and(|n| n == "BernGenerated.swift")
-            })
-            .collect();
-        assert_eq!(generated.len(), if platform == "ios" { 2 } else { 1 });
-        for file in generated {
-            let swift = std::str::from_utf8(&file.contents).unwrap();
+        let source_dirs: &[&str] = if platform == "ios" {
+            &["Sources", "Sources17"]
+        } else {
+            &["Sources"]
+        };
+        for sources_dir in source_dirs {
+            let swift = support::collect_generated_swift(&files, sources_dir);
             assert_eq!(
                 swift.matches(".bernScrollBrowsingContent()").count(),
                 5,

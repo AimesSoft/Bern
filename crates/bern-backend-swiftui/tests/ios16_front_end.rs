@@ -182,7 +182,7 @@ fn ios_16_opens_scroll_views_at_their_anchor_and_has_the_largest_size_it_can() {
     let read = |path: &str| std::fs::read_to_string(output.join(path)).unwrap();
 
     // From iOS 17 the system opens the scroll view where it is anchored.
-    let current = read("Sources17/BernGenerated.swift");
+    let current = support::read_generated_swift(&output.join("Sources17"));
     for expected in [
         ".bernOpenAt(UnitPoint(x: 0.5, y: 0))",
         ".bernOpenAt(UnitPoint(x: 0, y: 0.3))",
@@ -194,7 +194,7 @@ fn ios_16_opens_scroll_views_at_their_anchor_and_has_the_largest_size_it_can() {
     assert!(!current.contains("BernOpenAt16"), "{current}");
 
     // On iOS 16 what each scroll view scrolls opens it there.
-    let older = read("Sources/BernGenerated.swift");
+    let older = support::read_generated_swift(&output.join("Sources"));
     for expected in [
         "SwiftUI.ScrollView(.horizontal) { BernOpenAt16(anchor: UnitPoint(x: 0.5, y: 0)) {",
         "SwiftUI.ScrollView(.vertical) { BernOpenAt16(anchor: UnitPoint(x: 0, y: 0.3)) {",
