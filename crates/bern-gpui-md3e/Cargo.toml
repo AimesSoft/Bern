@@ -42,6 +42,9 @@ macos = ["bern-gpui/macos"]
 linux = ["bern-gpui/linux"]
 windows = ["bern-gpui/windows"]
 
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
 [patch.crates-io]
 gpui-pre = { path = "../bern-gpui/vendor/gpui-pre" }
 gpui-pre-apple = { path = "../bern-gpui/vendor/gpui-pre-apple" }

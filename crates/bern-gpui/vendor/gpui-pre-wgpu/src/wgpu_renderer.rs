@@ -16,7 +16,12 @@ use std::cell::RefCell;
 use std::num::NonZeroU64;
 use std::ops::Range;
 use std::rc::Rc;
+#[cfg(not(target_family = "wasm"))]
+use std::collections::VecDeque;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(not(target_family = "wasm"))]
+use std::sync::{Condvar, Mutex, OnceLock};
 
 const MAX_INSTANCE_BUFFER_SIZE: u64 = 256 * 1024 * 1024;
 
@@ -313,7 +318,7 @@ struct WgpuRendererCore {
 enum RendererState {
     /// Frames can be drawn.
     Ready {
-        surface: wgpu::Surface<'static>,
+        surface: Arc<wgpu::Surface<'static>>,
         core: WgpuRendererCore,
     },
     /// The native surface is gone (Android `TerminateWindow`, browser context loss) but
@@ -322,6 +327,340 @@ enum RendererState {
     Unconfigured { core: WgpuRendererCore },
     /// Released by `destroy`, or dropped for a device recovery that has not succeeded yet.
     Released,
+}
+
+#[cfg(not(target_family = "wasm"))]
+struct AsyncPresentSlot {
+    texture: Arc<wgpu::Texture>,
+    view: wgpu::TextureView,
+    size: Size<DevicePixels>,
+}
+
+#[cfg(not(target_family = "wasm"))]
+struct PresentJob {
+    slot: usize,
+    texture: Arc<wgpu::Texture>,
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum AsyncPresentStatus {
+    /// Recoverable swapchain transition (`Suboptimal`, `Outdated`, `Lost`, or
+    /// size mismatch): the UI thread must shut down the presenter, reconfigure
+    /// the surface, and may restart async presentation once synchronous draw
+    /// succeeds.
+    NeedsReconfigure(String),
+    /// Non-recoverable presenter/validation error: permanently disable async
+    /// presentation for this renderer instance.
+    Fatal(String),
+}
+
+#[cfg(not(target_family = "wasm"))]
+enum SlotWaitResult {
+    Slot(usize),
+    Status(AsyncPresentStatus),
+    Exited,
+    TimedOut,
+}
+
+#[cfg(not(target_family = "wasm"))]
+enum AsyncDrawOutcome {
+    Presented,
+    FallbackSync,
+}
+
+#[cfg(not(target_family = "wasm"))]
+struct AsyncPresenterQueueState {
+    free_slots: Vec<usize>,
+    pending_jobs: VecDeque<PresentJob>,
+    status: Option<AsyncPresentStatus>,
+    exited: bool,
+}
+
+#[cfg(not(target_family = "wasm"))]
+struct AsyncPresenterShared {
+    cancelled: AtomicBool,
+    state: Mutex<AsyncPresenterQueueState>,
+    cv: Condvar,
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl AsyncPresenterShared {
+    fn new(slot_count: usize) -> Self {
+        Self {
+            cancelled: AtomicBool::new(false),
+            state: Mutex::new(AsyncPresenterQueueState {
+                free_slots: (0..slot_count).rev().collect(),
+                pending_jobs: VecDeque::with_capacity(slot_count),
+                status: None,
+                exited: false,
+            }),
+            cv: Condvar::new(),
+        }
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+    }
+
+    fn set_status(&self, status: AsyncPresentStatus) {
+        if let Ok(mut state) = self.state.lock() {
+            if state.status.is_none() {
+                state.status = Some(status);
+            }
+            self.cv.notify_all();
+        }
+    }
+
+    fn return_slot(&self, slot: usize) {
+        if let Ok(mut state) = self.state.lock() {
+            if !state.free_slots.contains(&slot) {
+                state.free_slots.push(slot);
+            }
+            self.cv.notify_all();
+        }
+    }
+
+    fn mark_exited(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.exited = true;
+            state.pending_jobs.clear();
+            self.cv.notify_all();
+        }
+    }
+
+    fn take_status(&self) -> (Option<AsyncPresentStatus>, bool) {
+        match self.state.lock() {
+            Ok(mut state) => (state.status.take(), state.exited),
+            Err(_) => (
+                Some(AsyncPresentStatus::Fatal(
+                    "async presenter state lock poisoned".to_string(),
+                )),
+                true,
+            ),
+        }
+    }
+
+    fn wait_for_free_slot(&self, timeout: std::time::Duration) -> SlotWaitResult {
+        let deadline = std::time::Instant::now() + timeout;
+        let Ok(mut state) = self.state.lock() else {
+            return SlotWaitResult::Status(AsyncPresentStatus::Fatal(
+                "async presenter state lock poisoned".to_string(),
+            ));
+        };
+        loop {
+            if let Some(status) = state.status.take() {
+                return SlotWaitResult::Status(status);
+            }
+            if state.exited || self.is_cancelled() {
+                return SlotWaitResult::Exited;
+            }
+            if let Some(slot) = state.free_slots.pop() {
+                return SlotWaitResult::Slot(slot);
+            }
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                return SlotWaitResult::TimedOut;
+            }
+            match self.cv.wait_timeout(state, remaining) {
+                Ok((guard, _)) => state = guard,
+                Err(_) => {
+                    return SlotWaitResult::Status(AsyncPresentStatus::Fatal(
+                        "async presenter condvar poisoned".to_string(),
+                    ));
+                }
+            }
+        }
+    }
+
+    fn push_job(&self, job: PresentJob) -> Result<(), Option<AsyncPresentStatus>> {
+        let Ok(mut state) = self.state.lock() else {
+            return Err(Some(AsyncPresentStatus::Fatal(
+                "async presenter state lock poisoned".to_string(),
+            )));
+        };
+        if let Some(status) = state.status.take() {
+            return Err(Some(status));
+        }
+        if state.exited || self.is_cancelled() {
+            return Err(None);
+        }
+        state.pending_jobs.push_back(job);
+        self.cv.notify_all();
+        Ok(())
+    }
+
+    fn pop_next_job(&self) -> Option<PresentJob> {
+        let Ok(mut state) = self.state.lock() else {
+            return None;
+        };
+        loop {
+            if self.is_cancelled() {
+                return None;
+            }
+            if let Some(job) = state.pending_jobs.pop_front() {
+                return Some(job);
+            }
+            match self.cv.wait(state) {
+                Ok(guard) => state = guard,
+                Err(_) => return None,
+            }
+        }
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+struct AsyncPresenter {
+    shared: Arc<AsyncPresenterShared>,
+    join: Option<std::thread::JoinHandle<()>>,
+    slots: Vec<AsyncPresentSlot>,
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl AsyncPresenter {
+    fn shutdown(&mut self) {
+        self.shared.cancelled.store(true, Ordering::Release);
+        if let Ok(mut state) = self.shared.state.lock() {
+            state.pending_jobs.clear();
+        }
+        self.shared.cv.notify_all();
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl Drop for AsyncPresenter {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+static DEFAULT_ASYNC_PRESENT: AtomicBool = AtomicBool::new(false);
+
+/// Set the process-wide default for asynchronous offscreen wgpu presentation
+/// when `BERN_WGPU_ASYNC_PRESENT` is not explicitly set in the environment.
+pub fn set_default_async_present(enabled: bool) {
+    DEFAULT_ASYNC_PRESENT.store(enabled, Ordering::Release);
+}
+
+/// Return the currently configured process-wide default for asynchronous
+/// offscreen wgpu presentation.
+pub fn default_async_present() -> bool {
+    DEFAULT_ASYNC_PRESENT.load(Ordering::Acquire)
+}
+
+#[cfg(not(target_family = "wasm"))]
+static ASYNC_PRESENTER_THREAD_INIT: OnceLock<fn()> = OnceLock::new();
+
+/// Register a one-time initializer run at the start of every spawned
+/// `bern-wgpu-present` thread (for example, to restore the process's original
+/// CPU affinity mask when the UI main thread is pinned to performance cores).
+#[allow(unused_variables)]
+pub fn set_async_presenter_thread_init(init: fn()) {
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let _ = ASYNC_PRESENTER_THREAD_INIT.set(init);
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn run_async_presenter_thread_init() {
+    if let Some(init) = ASYNC_PRESENTER_THREAD_INIT.get() {
+        init();
+    }
+}
+
+#[cfg(any(not(target_family = "wasm"), test))]
+fn parse_env_bool(value: &str) -> bool {
+    !matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "" | "0" | "false" | "off" | "no"
+    )
+}
+
+#[cfg(any(not(target_family = "wasm"), test))]
+fn resolve_async_present_enabled(env_override: Option<&str>, kit_default: bool) -> bool {
+    match env_override {
+        Some(value) => parse_env_bool(value),
+        None => kit_default,
+    }
+}
+
+fn async_present_enabled() -> bool {
+    #[cfg(target_family = "wasm")]
+    {
+        false
+    }
+    #[cfg(not(target_family = "wasm"))]
+    {
+        resolve_async_present_enabled(
+            std::env::var("BERN_WGPU_ASYNC_PRESENT").ok().as_deref(),
+            default_async_present(),
+        )
+    }
+}
+
+fn parse_frame_latency(raw: Option<&str>) -> u32 {
+    raw.and_then(|value| value.trim().parse::<u32>().ok())
+        .map_or(2, |value| value.max(1))
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn wgpu_timing_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        std::env::var("BERN_WGPU_TIMING")
+            .ok()
+            .is_some_and(|value| parse_env_bool(&value))
+    })
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn wgpu_info_enabled() -> bool {
+    std::env::var("BERN_WGPU_INFO")
+        .ok()
+        .is_some_and(|value| parse_env_bool(&value))
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn record_wgpu_timing(
+    acquire: std::time::Duration,
+    render: std::time::Duration,
+    present: std::time::Duration,
+    total: std::time::Duration,
+) {
+    use std::sync::atomic::AtomicU64;
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    static ACQUIRE_NS: AtomicU64 = AtomicU64::new(0);
+    static RENDER_NS: AtomicU64 = AtomicU64::new(0);
+    static PRESENT_NS: AtomicU64 = AtomicU64::new(0);
+    static TOTAL_NS: AtomicU64 = AtomicU64::new(0);
+    let n = COUNT.fetch_add(1, Ordering::Relaxed) + 1;
+    let acquire_ns = ACQUIRE_NS.fetch_add(acquire.as_nanos() as u64, Ordering::Relaxed)
+        + acquire.as_nanos() as u64;
+    let render_ns =
+        RENDER_NS.fetch_add(render.as_nanos() as u64, Ordering::Relaxed) + render.as_nanos() as u64;
+    let present_ns = PRESENT_NS.fetch_add(present.as_nanos() as u64, Ordering::Relaxed)
+        + present.as_nanos() as u64;
+    let total_ns =
+        TOTAL_NS.fetch_add(total.as_nanos() as u64, Ordering::Relaxed) + total.as_nanos() as u64;
+    if n >= 120 {
+        eprintln!(
+            "[BERN_WGPU_TIMING] frames={} acquire_us={:.2} render_us={:.2} present_us={:.2} total_us={:.2}",
+            n,
+            acquire_ns as f64 / n as f64 / 1000.0,
+            render_ns as f64 / n as f64 / 1000.0,
+            present_ns as f64 / n as f64 / 1000.0,
+            total_ns as f64 / n as f64 / 1000.0,
+        );
+        COUNT.store(0, Ordering::Relaxed);
+        ACQUIRE_NS.store(0, Ordering::Relaxed);
+        RENDER_NS.store(0, Ordering::Relaxed);
+        PRESENT_NS.store(0, Ordering::Relaxed);
+        TOTAL_NS.store(0, Ordering::Relaxed);
+    }
 }
 
 pub struct WgpuRenderer {
@@ -344,6 +683,12 @@ pub struct WgpuRenderer {
     observed_error_generation: u64,
     last_surface_error: Option<String>,
     needs_redraw: bool,
+    #[cfg(not(target_family = "wasm"))]
+    backend: wgpu::Backend,
+    #[cfg(not(target_family = "wasm"))]
+    async_presenter: Option<AsyncPresenter>,
+    #[cfg(not(target_family = "wasm"))]
+    async_presenter_failed: bool,
 }
 
 impl WgpuRenderer {
@@ -545,23 +890,68 @@ impl WgpuRenderer {
         let surface_supports_copy_src = surface_caps
             .usages
             .contains(wgpu::TextureUsages::COPY_SRC);
-        let surface_usage = if surface_supports_copy_src {
+        let mut surface_usage = if surface_supports_copy_src {
             wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC
         } else {
             wgpu::TextureUsages::RENDER_ATTACHMENT
         };
+        if async_present_enabled()
+            && adapter.get_info().backend != wgpu::Backend::Gl
+            && surface_caps.usages.contains(wgpu::TextureUsages::COPY_DST)
+        {
+            surface_usage |= wgpu::TextureUsages::COPY_DST;
+        }
 
+        let requested_present_modes = std::env::var("BERN_WGPU_PRESENT_MODE")
+            .ok()
+            .map(|raw| {
+                raw.split(',')
+                    .filter_map(|name| match name.trim().to_ascii_lowercase().as_str() {
+                        "immediate" => Some(wgpu::PresentMode::Immediate),
+                        "mailbox" => Some(wgpu::PresentMode::Mailbox),
+                        "fifo_relaxed" | "fifo-relaxed" | "fiforelaxed" => {
+                            Some(wgpu::PresentMode::FifoRelaxed)
+                        }
+                        "fifo" => Some(wgpu::PresentMode::Fifo),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .filter(|modes| !modes.is_empty());
+        let present_mode = requested_present_modes
+            .as_deref()
+            .and_then(|modes| {
+                modes
+                    .iter()
+                    .copied()
+                    .find(|mode| surface_caps.present_modes.contains(mode))
+            })
+            .or_else(|| {
+                config
+                    .preferred_present_mode
+                    .filter(|mode| surface_caps.present_modes.contains(mode))
+            })
+            .unwrap_or(wgpu::PresentMode::Fifo);
+        let desired_maximum_frame_latency =
+            parse_frame_latency(std::env::var("BERN_WGPU_FRAME_LATENCY").ok().as_deref());
+        #[cfg(not(target_family = "wasm"))]
+        if wgpu_info_enabled() {
+            eprintln!(
+                "[BERN_WGPU_INFO] caps={:?} requested={:?} chosen={:?} frame_latency={}",
+                surface_caps.present_modes,
+                requested_present_modes,
+                present_mode,
+                desired_maximum_frame_latency
+            );
+        }
         let surface_config = wgpu::SurfaceConfiguration {
             usage: surface_usage,
             format: surface_format,
             color_space: wgpu::SurfaceColorSpace::Auto,
             width: clamped_width.max(1),
             height: clamped_height.max(1),
-            present_mode: config
-                .preferred_present_mode
-                .filter(|mode| surface_caps.present_modes.contains(mode))
-                .unwrap_or(wgpu::PresentMode::Fifo),
-            desired_maximum_frame_latency: 2,
+            present_mode,
+            desired_maximum_frame_latency,
             alpha_mode,
             view_formats: vec![],
         };
@@ -569,6 +959,7 @@ impl WgpuRenderer {
         Ok((surface_config, transparent_alpha_mode, opaque_alpha_mode))
     }
 
+    #[cfg_attr(target_family = "wasm", allow(clippy::arc_with_non_send_sync))]
     fn new_internal(
         gpu_context: Option<GpuContext>,
         context: &WgpuContext,
@@ -592,12 +983,18 @@ impl WgpuRenderer {
             .usage
             .contains(wgpu::TextureUsages::COPY_SRC);
         let max_texture_size = context.device.limits().max_texture_dimension_2d;
+        #[cfg(not(target_family = "wasm"))]
+        let backend = context.adapter.get_info().backend;
         let core = WgpuRendererCore::new(context, atlas.clone(), surface_format, alpha_mode);
 
-        Ok(Self {
+        #[cfg_attr(target_family = "wasm", allow(unused_mut))]
+        let mut renderer = Self {
             context: gpu_context,
             compositor_gpu,
-            state: RendererState::Ready { surface, core },
+            state: RendererState::Ready {
+                surface: Arc::new(surface),
+                core,
+            },
             surface_config,
             surface_supports_copy_src,
             atlas,
@@ -610,7 +1007,16 @@ impl WgpuRenderer {
             observed_error_generation: 0,
             last_surface_error: None,
             needs_redraw: false,
-        })
+            #[cfg(not(target_family = "wasm"))]
+            backend,
+            #[cfg(not(target_family = "wasm"))]
+            async_presenter: None,
+            #[cfg(not(target_family = "wasm"))]
+            async_presenter_failed: false,
+        };
+        #[cfg(not(target_family = "wasm"))]
+        renderer.maybe_start_async_presenter();
+        Ok(renderer)
     }
 }
 
@@ -1239,6 +1645,9 @@ impl WgpuRenderer {
             return;
         }
 
+        #[cfg(not(target_family = "wasm"))]
+        self.shutdown_async_presenter();
+
         let clamped_width = width.min(self.max_texture_size);
         let clamped_height = height.min(self.max_texture_size);
         if clamped_width != width || clamped_height != height {
@@ -1255,6 +1664,8 @@ impl WgpuRenderer {
             core.resources.invalidate_blur_textures();
             surface.configure(&core.resources.device, &self.surface_config);
         }
+        #[cfg(not(target_family = "wasm"))]
+        self.maybe_start_async_presenter();
     }
 
     pub fn set_subpixel_layout(&mut self, is_bgr: bool) {
@@ -1276,6 +1687,9 @@ impl WgpuRenderer {
         self.surface_config.alpha_mode = new_alpha_mode;
         let format = self.surface_config.format;
 
+        #[cfg(not(target_family = "wasm"))]
+        self.shutdown_async_presenter();
+
         let Some(core) = self.core_mut() else {
             return;
         };
@@ -1285,6 +1699,8 @@ impl WgpuRenderer {
             core.resources.invalidate_blur_textures();
             surface.configure(&core.resources.device, &self.surface_config);
         }
+        #[cfg(not(target_family = "wasm"))]
+        self.maybe_start_async_presenter();
     }
 
     #[allow(dead_code)]
@@ -1319,6 +1735,326 @@ impl WgpuRenderer {
         self.max_texture_size
     }
 
+    #[cfg(not(target_family = "wasm"))]
+    fn shutdown_async_presenter(&mut self) {
+        if let Some(mut presenter) = self.async_presenter.take() {
+            presenter.shutdown();
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn handle_async_present_status(&mut self, status: AsyncPresentStatus) {
+        match status {
+            AsyncPresentStatus::NeedsReconfigure(reason) => {
+                log::warn!(
+                    "Async GPU present requested surface reconfigure ({reason}); \
+                     reconfiguring and falling back synchronously for this frame"
+                );
+                self.shutdown_async_presenter();
+                if let RendererState::Ready { surface, core } = &self.state {
+                    surface.configure(&core.resources.device, &self.surface_config);
+                }
+            }
+            AsyncPresentStatus::Fatal(reason) => {
+                log::error!(
+                    "Async GPU present failed ({reason}); falling back to synchronous presentation"
+                );
+                self.async_presenter_failed = true;
+                self.shutdown_async_presenter();
+                if let RendererState::Ready { surface, core } = &self.state {
+                    surface.configure(&core.resources.device, &self.surface_config);
+                }
+            }
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn maybe_start_async_presenter(&mut self) {
+        // OpenGL/EGL contexts are thread-affine and cannot safely present from a
+        // separate thread.
+        if self.async_presenter_failed
+            || self.async_presenter.is_some()
+            || !async_present_enabled()
+            || self.backend == wgpu::Backend::Gl
+        {
+            return;
+        }
+        if !self
+            .surface_config
+            .usage
+            .contains(wgpu::TextureUsages::COPY_DST)
+        {
+            return;
+        }
+        let RendererState::Ready { surface, core } = &self.state else {
+            return;
+        };
+        let width = self.surface_config.width.max(1);
+        let height = self.surface_config.height.max(1);
+        let format = self.surface_config.format;
+        let slot_count = 2usize;
+        let mut slots = Vec::with_capacity(slot_count);
+        for _ in 0..slot_count {
+            let texture = core
+                .resources
+                .device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some("bern_async_present_slot"),
+                    size: wgpu::Extent3d {
+                        width,
+                        height,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                    view_formats: &[],
+                });
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            slots.push(AsyncPresentSlot {
+                texture: Arc::new(texture),
+                view,
+                size: Size {
+                    width: DevicePixels(width as i32),
+                    height: DevicePixels(height as i32),
+                },
+            });
+        }
+
+        let shared = Arc::new(AsyncPresenterShared::new(slot_count));
+        let shared_thread = Arc::clone(&shared);
+        let surface_thread = Arc::clone(surface);
+        let device = Arc::clone(&core.resources.device);
+        let queue = Arc::clone(&core.resources.queue);
+        let join = std::thread::Builder::new()
+            .name("bern-wgpu-present".to_string())
+            .spawn(move || {
+                run_async_presenter_thread_init();
+                while let Some(job) = shared_thread.pop_next_job() {
+                    if shared_thread.is_cancelled() {
+                        shared_thread.return_slot(job.slot);
+                        break;
+                    }
+                    let frame = match surface_thread.get_current_texture() {
+                        wgpu::CurrentSurfaceTexture::Success(frame) => frame,
+                        wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
+                            drop(frame);
+                            shared_thread.set_status(AsyncPresentStatus::NeedsReconfigure(
+                                "surface suboptimal".to_string(),
+                            ));
+                            shared_thread.return_slot(job.slot);
+                            break;
+                        }
+                        wgpu::CurrentSurfaceTexture::Lost => {
+                            shared_thread.set_status(AsyncPresentStatus::NeedsReconfigure(
+                                "surface lost".to_string(),
+                            ));
+                            shared_thread.return_slot(job.slot);
+                            break;
+                        }
+                        wgpu::CurrentSurfaceTexture::Outdated => {
+                            shared_thread.set_status(AsyncPresentStatus::NeedsReconfigure(
+                                "surface outdated".to_string(),
+                            ));
+                            shared_thread.return_slot(job.slot);
+                            break;
+                        }
+                        wgpu::CurrentSurfaceTexture::Timeout
+                        | wgpu::CurrentSurfaceTexture::Occluded => {
+                            shared_thread.return_slot(job.slot);
+                            continue;
+                        }
+                        wgpu::CurrentSurfaceTexture::Validation => {
+                            shared_thread.set_status(AsyncPresentStatus::Fatal(
+                                "surface texture validation error".to_string(),
+                            ));
+                            shared_thread.return_slot(job.slot);
+                            break;
+                        }
+                    };
+                    if shared_thread.is_cancelled() {
+                        drop(frame);
+                        shared_thread.return_slot(job.slot);
+                        break;
+                    }
+                    if frame.texture.width() != job.texture.width()
+                        || frame.texture.height() != job.texture.height()
+                    {
+                        let message = format!(
+                            "surface size mismatch: frame {}x{} != offscreen {}x{}",
+                            frame.texture.width(),
+                            frame.texture.height(),
+                            job.texture.width(),
+                            job.texture.height()
+                        );
+                        drop(frame);
+                        shared_thread.set_status(AsyncPresentStatus::NeedsReconfigure(message));
+                        shared_thread.return_slot(job.slot);
+                        break;
+                    }
+                    let mut encoder =
+                        device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                            label: Some("bern_async_present_copy"),
+                        });
+                    encoder.copy_texture_to_texture(
+                        wgpu::TexelCopyTextureInfo {
+                            texture: &job.texture,
+                            mip_level: 0,
+                            origin: wgpu::Origin3d::ZERO,
+                            aspect: wgpu::TextureAspect::All,
+                        },
+                        wgpu::TexelCopyTextureInfo {
+                            texture: &frame.texture,
+                            mip_level: 0,
+                            origin: wgpu::Origin3d::ZERO,
+                            aspect: wgpu::TextureAspect::All,
+                        },
+                        wgpu::Extent3d {
+                            width: frame.texture.width(),
+                            height: frame.texture.height(),
+                            depth_or_array_layers: 1,
+                        },
+                    );
+                    queue.submit(std::iter::once(encoder.finish()));
+                    // The offscreen slot can be reused as soon as the ordered copy
+                    // submission has been queued; `present` below may block for
+                    // the compositor without stalling the render thread.
+                    shared_thread.return_slot(job.slot);
+                    queue.present(frame);
+                }
+                shared_thread.mark_exited();
+            });
+        match join {
+            Ok(join) => {
+                self.async_presenter = Some(AsyncPresenter {
+                    shared,
+                    join: Some(join),
+                    slots,
+                });
+            }
+            Err(error) => {
+                log::warn!("Failed to start async GPU presenter: {error}");
+            }
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn draw_async(&mut self, scene: &Scene) -> AsyncDrawOutcome {
+        let Some(presenter) = self.async_presenter.as_ref() else {
+            return AsyncDrawOutcome::FallbackSync;
+        };
+        let (status, exited) = presenter.shared.take_status();
+        if let Some(status) = status {
+            self.handle_async_present_status(status);
+            return AsyncDrawOutcome::FallbackSync;
+        }
+        if exited {
+            self.shutdown_async_presenter();
+            return AsyncDrawOutcome::FallbackSync;
+        }
+
+        let wait_result = presenter
+            .shared
+            .wait_for_free_slot(std::time::Duration::from_millis(100));
+        let slot_index = match wait_result {
+            SlotWaitResult::Slot(slot_index) => slot_index,
+            SlotWaitResult::Status(status) => {
+                self.handle_async_present_status(status);
+                return AsyncDrawOutcome::FallbackSync;
+            }
+            SlotWaitResult::Exited => {
+                self.shutdown_async_presenter();
+                return AsyncDrawOutcome::FallbackSync;
+            }
+            SlotWaitResult::TimedOut => {
+                // Transient backpressure (for example while minimized or occluded):
+                // shut down cleanly and render this frame synchronously without
+                // permanently disabling async presentation.
+                log::debug!(
+                    "Async GPU present slot wait timed out; falling back synchronously for this frame"
+                );
+                self.shutdown_async_presenter();
+                return AsyncDrawOutcome::FallbackSync;
+            }
+        };
+
+        let (texture, render_result) = {
+            let Self {
+                state,
+                async_presenter,
+                ..
+            } = self;
+            let RendererState::Ready { core, .. } = state else {
+                if let Some(presenter) = async_presenter.as_ref() {
+                    presenter.shared.return_slot(slot_index);
+                }
+                return AsyncDrawOutcome::FallbackSync;
+            };
+            let Some(presenter) = async_presenter.as_ref() else {
+                return AsyncDrawOutcome::FallbackSync;
+            };
+            let Some(slot) = presenter.slots.get(slot_index) else {
+                presenter.shared.return_slot(slot_index);
+                self.handle_async_present_status(AsyncPresentStatus::Fatal(format!(
+                    "async presenter returned invalid slot {slot_index}"
+                )));
+                return AsyncDrawOutcome::FallbackSync;
+            };
+            let result = core.render_frame(
+                scene,
+                Some(&slot.texture),
+                &slot.view,
+                slot.size,
+                wgpu::Color::TRANSPARENT,
+                None,
+            );
+            (Arc::clone(&slot.texture), result)
+        };
+
+        if let Err(error) = render_result {
+            if let Some(presenter) = self.async_presenter.as_ref() {
+                presenter.shared.return_slot(slot_index);
+            }
+            self.handle_async_present_status(AsyncPresentStatus::Fatal(format!(
+                "async render failed: {error:#}"
+            )));
+            return AsyncDrawOutcome::FallbackSync;
+        }
+
+        let push_result = self.async_presenter.as_ref().map(|presenter| {
+            presenter.shared.push_job(PresentJob {
+                slot: slot_index,
+                texture,
+            })
+        });
+        match push_result {
+            Some(Ok(())) => {
+                if let RendererState::Ready { core, .. } = &mut self.state
+                    && core.atlas.take_dropped_textures()
+                {
+                    core.atlas.schedule_reclaim_poll();
+                }
+                AsyncDrawOutcome::Presented
+            }
+            Some(Err(Some(status))) => {
+                if let Some(presenter) = self.async_presenter.as_ref() {
+                    presenter.shared.return_slot(slot_index);
+                }
+                self.handle_async_present_status(status);
+                AsyncDrawOutcome::FallbackSync
+            }
+            Some(Err(None)) | None => {
+                if let Some(presenter) = self.async_presenter.as_ref() {
+                    presenter.shared.return_slot(slot_index);
+                }
+                self.shutdown_async_presenter();
+                AsyncDrawOutcome::FallbackSync
+            }
+        }
+    }
+
     pub fn draw(&mut self, scene: &Scene) -> bool {
         #[cfg(target_family = "wasm")]
         if self.device_lost() {
@@ -1331,13 +2067,12 @@ impl WgpuRenderer {
             return false;
         }
 
-        // Bail out early if the surface has been unconfigured (e.g. during
-        // Android background/rotation transitions).  Attempting to acquire
-        // a texture from an unconfigured surface can block indefinitely on
-        // some drivers (Adreno).
-        let RendererState::Ready { surface, core } = &mut self.state else {
+        // Bail out early if the surface has been unconfigured or released (e.g.
+        // during Android background/rotation transitions) before mutating error
+        // counters or invoking async presentation.
+        if !matches!(self.state, RendererState::Ready { .. }) {
             return false;
-        };
+        }
 
         if let Some(error) = self.last_surface_error.take().or_else(|| {
             self.device_errors
@@ -1362,6 +2097,26 @@ impl WgpuRenderer {
             self.failed_frame_count = 0;
         }
 
+        #[cfg(not(target_family = "wasm"))]
+        if self.async_presenter.is_some() {
+            match self.draw_async(scene) {
+                AsyncDrawOutcome::Presented => return true,
+                AsyncDrawOutcome::FallbackSync => {}
+            }
+        }
+
+        // Bail out early if the surface has been unconfigured (e.g. during
+        // Android background/rotation transitions).  Attempting to acquire
+        // a texture from an unconfigured surface can block indefinitely on
+        // some drivers (Adreno).
+        let RendererState::Ready { surface, core } = &mut self.state else {
+            return false;
+        };
+
+        #[cfg(not(target_family = "wasm"))]
+        let timing = wgpu_timing_enabled();
+        #[cfg(not(target_family = "wasm"))]
+        let timing_start = timing.then(std::time::Instant::now);
         let frame = match surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame) => frame,
             wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
@@ -1392,6 +2147,8 @@ impl WgpuRenderer {
         let frame_view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
+        #[cfg(not(target_family = "wasm"))]
+        let timing_acquired = timing.then(std::time::Instant::now);
         let copy_src_texture = self.surface_supports_copy_src.then_some(&frame.texture);
         if let Err(error) = core.render_frame(
             scene,
@@ -1404,11 +2161,35 @@ impl WgpuRenderer {
             log::error!("{error:#}");
             return false;
         }
+        #[cfg(not(target_family = "wasm"))]
+        let timing_rendered = timing.then(std::time::Instant::now);
 
         core.resources.queue.present(frame);
         #[cfg(not(target_family = "wasm"))]
+        {
+            let timing_presented = timing.then(std::time::Instant::now);
+            if let (Some(start), Some(acquired), Some(rendered), Some(presented)) = (
+                timing_start,
+                timing_acquired,
+                timing_rendered,
+                timing_presented,
+            ) {
+                record_wgpu_timing(
+                    acquired - start,
+                    rendered - acquired,
+                    presented - rendered,
+                    presented - start,
+                );
+            }
+        }
+        #[cfg(not(target_family = "wasm"))]
         if core.atlas.take_dropped_textures() {
             core.atlas.schedule_reclaim_poll();
+        }
+        #[cfg(not(target_family = "wasm"))]
+        if !self.async_presenter_failed && self.async_presenter.is_none() && async_present_enabled()
+        {
+            self.maybe_start_async_presenter();
         }
         true
     }
@@ -3047,6 +3828,8 @@ impl WgpuRenderer {
     /// (e.g. Android `TerminateWindow`) but you intend to re-create the
     /// surface later without losing cached atlas textures.
     pub fn unconfigure_surface(&mut self) {
+        #[cfg(not(target_family = "wasm"))]
+        self.shutdown_async_presenter();
         self.state = match std::mem::replace(&mut self.state, RendererState::Released) {
             RendererState::Ready { core, surface } => {
                 drop(surface);
@@ -3071,6 +3854,8 @@ impl WgpuRenderer {
         config: WgpuSurfaceConfig,
         instance: &wgpu::Instance,
     ) -> anyhow::Result<()> {
+        #[cfg(not(target_family = "wasm"))]
+        self.shutdown_async_presenter();
         let window_handle = window
             .window_handle()
             .map_err(|e| anyhow::anyhow!("Failed to get window handle: {e}"))?;
@@ -3111,12 +3896,18 @@ impl WgpuRenderer {
             core.rebuild_pipelines(self.surface_config.format, alpha_mode);
         }
         surface.configure(&core.resources.device, &self.surface_config);
+        #[cfg_attr(target_family = "wasm", allow(clippy::arc_with_non_send_sync))]
+        let surface = Arc::new(surface);
         self.state = RendererState::Ready { surface, core };
+        #[cfg(not(target_family = "wasm"))]
+        self.maybe_start_async_presenter();
 
         Ok(())
     }
 
     pub fn destroy(&mut self) {
+        #[cfg(not(target_family = "wasm"))]
+        self.shutdown_async_presenter();
         // Release surface-bound GPU resources eagerly so the underlying native
         // window can be destroyed before the renderer itself is dropped.
         self.state = RendererState::Released;
@@ -3133,6 +3924,18 @@ impl WgpuRenderer {
         std::mem::take(&mut self.needs_redraw)
     }
 
+    /// Whether the non-blocking offscreen presenter is currently active.
+    pub fn has_async_presenter(&self) -> bool {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.async_presenter.is_some()
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            false
+        }
+    }
+
     /// Recovers from a lost GPU device by recreating the renderer with a new context.
     ///
     /// Call this after detecting `device_lost()` returns true.
@@ -3145,6 +3948,8 @@ impl WgpuRenderer {
     where
         W: HasWindowHandle + HasDisplayHandle + std::fmt::Debug + Send + Sync + Clone + 'static,
     {
+        #[cfg(not(target_family = "wasm"))]
+        self.shutdown_async_presenter();
         let gpu_context = self.context.as_ref().expect("recover requires gpu_context");
 
         // Check if another window already recovered the context
@@ -3216,6 +4021,13 @@ impl WgpuRenderer {
 
         log::info!("GPU recovery complete");
         Ok(())
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl Drop for WgpuRenderer {
+    fn drop(&mut self) {
+        self.shutdown_async_presenter();
     }
 }
 
@@ -4313,5 +5125,81 @@ mod tests {
                 33.0_f32.to_bits(),
             ]
         );
+    }
+
+    #[test]
+    fn env_bool_and_frame_latency_parsing() {
+        assert!(!parse_env_bool(""));
+        assert!(!parse_env_bool("0"));
+        assert!(!parse_env_bool("false"));
+        assert!(!parse_env_bool("FALSE"));
+        assert!(!parse_env_bool("off"));
+        assert!(!parse_env_bool(" no "));
+        assert!(parse_env_bool("1"));
+        assert!(parse_env_bool("true"));
+        assert!(parse_env_bool("yes"));
+
+        assert!(!resolve_async_present_enabled(None, false));
+        assert!(resolve_async_present_enabled(None, true));
+        assert!(!resolve_async_present_enabled(Some("0"), true));
+        assert!(!resolve_async_present_enabled(Some("false"), true));
+        assert!(resolve_async_present_enabled(Some("1"), false));
+
+        assert_eq!(parse_frame_latency(None), 2);
+        assert_eq!(parse_frame_latency(Some("0")), 1);
+        assert_eq!(parse_frame_latency(Some(" 3 ")), 3);
+        assert_eq!(parse_frame_latency(Some("invalid")), 2);
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn async_presenter_shared_cancellation_and_recoverable_status() {
+        let shared = Arc::new(AsyncPresenterShared::new(2));
+        match shared.wait_for_free_slot(std::time::Duration::from_millis(50)) {
+            SlotWaitResult::Slot(slot) => assert_eq!(slot, 0),
+            _ => panic!("expected first free slot"),
+        }
+        match shared.wait_for_free_slot(std::time::Duration::from_millis(50)) {
+            SlotWaitResult::Slot(slot) => assert_eq!(slot, 1),
+            _ => panic!("expected second free slot"),
+        }
+        // All slots busy -> transient timeout without poisoning state.
+        assert!(matches!(
+            shared.wait_for_free_slot(std::time::Duration::from_millis(5)),
+            SlotWaitResult::TimedOut
+        ));
+
+        // Returning a slot unblocks waiting callers.
+        shared.return_slot(1);
+        assert!(matches!(
+            shared.wait_for_free_slot(std::time::Duration::from_millis(50)),
+            SlotWaitResult::Slot(1)
+        ));
+
+        // Recoverable status is surfaced cleanly before exit.
+        shared.set_status(AsyncPresentStatus::NeedsReconfigure(
+            "surface outdated".to_string(),
+        ));
+        match shared.wait_for_free_slot(std::time::Duration::from_millis(50)) {
+            SlotWaitResult::Status(AsyncPresentStatus::NeedsReconfigure(reason)) => {
+                assert_eq!(reason, "surface outdated");
+            }
+            _ => panic!("expected NeedsReconfigure status"),
+        }
+
+        // Cancellation wakes blocked consumer thread cleanly.
+        let consumer_shared = Arc::clone(&shared);
+        let handle = std::thread::spawn(move || {
+            let job = consumer_shared.pop_next_job();
+            consumer_shared.mark_exited();
+            job.is_none()
+        });
+        shared.cancelled.store(true, Ordering::Release);
+        shared.cv.notify_all();
+        assert!(handle.join().expect("presenter consumer exited cleanly"));
+        assert!(matches!(
+            shared.wait_for_free_slot(std::time::Duration::from_millis(50)),
+            SlotWaitResult::Exited
+        ));
     }
 }

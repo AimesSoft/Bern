@@ -2,6 +2,15 @@
 mod linux;
 
 pub use linux::{current_platform, linux_platform};
+#[cfg(feature = "wayland")]
+pub use linux::set_default_refresh_aware_pacing;
+#[cfg(not(feature = "wayland"))]
+pub fn set_default_refresh_aware_pacing(_enabled: bool) {}
+#[cfg(any(feature = "wayland", feature = "x11"))]
+pub use gpui_wgpu::{
+    WgpuBackendPreference, set_async_presenter_thread_init, set_default_async_present,
+    set_default_wgpu_backend_preference,
+};
 
 #[cfg(all(test, feature = "test-support"))]
 mod tablet_tool_tests {

@@ -556,6 +556,55 @@ pub trait GpuiKit:
     + 'static
 {
     fn descriptor(&self) -> KitDescriptor;
+
+    /// Called by the Bern GPUI host immediately before creating the platform
+    /// backend when running an application (never called by `Default::default()`
+    /// or unit tests). Kits may configure process-wide runtime defaults here.
+    fn configure_runtime(&self) {}
+
+    /// Called by the Bern GPUI host on the UI main thread after the main event
+    /// loop is running and initial engine/GPU/background threads have been
+    /// spawned (never called by `Default::default()` or unit tests).
+    fn on_main_loop_ready(&self) {}
+}
+
+/// Preferred wgpu backend selection policy that a [`GpuiKit`] can request as
+/// its process-wide default before the GPU context is created. Explicit
+/// environment variables (`BERN_WGPU_BACKEND`) always take precedence.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WgpuBackendPolicy {
+    #[default]
+    Auto,
+    Gl,
+    Vulkan,
+    VulkanFirst,
+}
+
+/// Configure Linux GPUI/wgpu process-wide defaults without mutating process
+/// environment variables. Explicit environment variables always override these
+/// defaults. No-op on non-Linux targets or when the `linux` feature is disabled.
+#[allow(unused_variables)]
+pub fn configure_linux_runtime_defaults(
+    backend: WgpuBackendPolicy,
+    async_present: bool,
+    refresh_aware_frame_pacing: bool,
+    async_presenter_thread_init: Option<fn()>,
+) {
+    #[cfg(all(any(target_os = "linux", target_os = "freebsd"), feature = "linux"))]
+    {
+        let pref = match backend {
+            WgpuBackendPolicy::Auto => gpui_linux::WgpuBackendPreference::Auto,
+            WgpuBackendPolicy::Gl => gpui_linux::WgpuBackendPreference::Gl,
+            WgpuBackendPolicy::Vulkan => gpui_linux::WgpuBackendPreference::Vulkan,
+            WgpuBackendPolicy::VulkanFirst => gpui_linux::WgpuBackendPreference::VulkanFirst,
+        };
+        gpui_linux::set_default_wgpu_backend_preference(pref);
+        gpui_linux::set_default_async_present(async_present);
+        gpui_linux::set_default_refresh_aware_pacing(refresh_aware_frame_pacing);
+        if let Some(hook) = async_presenter_thread_init {
+            gpui_linux::set_async_presenter_thread_init(hook);
+        }
+    }
 }
 
 /// Bern's built-in visual specification backed by `bern-surface`.

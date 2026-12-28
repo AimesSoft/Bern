@@ -107,6 +107,14 @@ Useful debugging environment variables:
 | `BERN_MEDIA_LOG=1` | Logs video-to-kernel media handoff diagnostics. |
 | `BERN_TRACE=<rules>` | Enables performance tracing (or use `bern run --trace ...`). |
 | `BERN_GPUI_UNCAPPED=0\|1` | Overrides Wayland uncapped frame pacing on Linux (defaults to enabled on `niri` for active, visible, non-resizing windows; set `0` to force standard `wl_surface::frame` callback pacing or `1` to enable on other Wayland compositors). |
+| `BERN_GPUI_FRAME_PACING=0\|1` | Overrides refresh-interval-aware Wayland `calloop` timer pacing when uncapped mode is active (off by default for `ui = "gpui"`, on by default for `ui = "gpui-md3e"` on Linux). |
+| `BERN_GPUI_UNCAPPED_PIN=0\|1` | Controls pinning the UI main thread to performance cores on hybrid Linux CPUs for `ui = "gpui-md3e"` (set `0`/`false`/`off`/`no` to disable). |
+| `BERN_GPUI_PROFILE=0\|1` | Prints periodic 120-draw GPUI layout/prepaint/paint/input/present stage averages to stderr. |
+| `BERN_WGPU_BACKEND=auto\|gl\|vulkan\|vulkan-first` | Overrides wgpu backend selection on Linux (targets using `gpui-pre-wgpu`; `ui = "gpui-md3e"` defaults to `vulkan-first` on Linux while keeping hardware GPUs above software renderers). |
+| `BERN_WGPU_ASYNC_PRESENT=0\|1` | Enables or disables asynchronous offscreen wgpu presentation on non-GL backends (`ui = "gpui-md3e"` defaults to `1` on Linux). |
+| `BERN_WGPU_PRESENT_MODE=<list>` | Comma-separated wgpu present-mode preference (`immediate`, `mailbox`, `fifo_relaxed`, `fifo`). |
+| `BERN_WGPU_FRAME_LATENCY=<n>` | Overrides `desired_maximum_frame_latency` for wgpu surfaces (clamped to at least `1`, defaults to `2`). |
+| `BERN_WGPU_TIMING=0\|1` / `BERN_WGPU_INFO=0\|1` | Logs periodic 120-frame synchronous wgpu acquire/render/present timings or initial surface present-mode capabilities to stderr. |
 
 ## Platform behavior and adaptations
 

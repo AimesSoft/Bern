@@ -1,13 +1,14 @@
 use std::{
     cell::{Cell, Ref, RefCell, RefMut},
+    collections::VecDeque,
     ffi::c_void,
     ptr::NonNull,
     rc::Rc,
     sync::Arc,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
-use calloop::ping::Ping;
+use calloop::{RegistrationToken, ping::Ping};
 use futures::channel::oneshot::Receiver;
 use gpui_util::collections::FxHashMap;
 
@@ -33,7 +34,9 @@ use wayland_protocols_plasma::blur::client::org_kde_kwin_blur;
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1;
 
 use crate::linux::wayland::{
-    display::WaylandDisplay, frame_pacing::uncapped_frame_pacing, serial::SerialKind,
+    display::WaylandDisplay,
+    frame_pacing::{refresh_aware_frame_pacing, uncapped_frame_pacing},
+    serial::SerialKind,
 };
 use crate::linux::{Globals, Output, PendingActivation, WaylandClientStatePtr, get_window};
 use gpui::{
@@ -139,6 +142,11 @@ pub struct WaylandWindowState {
     drew_in_frame: bool,
     presentation: PresentationState,
     pending_frame_callback: Option<wl_callback::WlCallback>,
+    presentation_fps: PresentationFpsTracker,
+    presentation_feedback_pending: u32,
+    presentation_feedback_armed: bool,
+    presentation_refresh_interval: Option<Duration>,
+    frame_turn_started: Option<Instant>,
     in_progress_configure: Option<InProgressConfigure>,
     resizing: bool,
     resize_throttle: bool,
@@ -552,6 +560,88 @@ impl WaylandSurfaceState {
     }
 }
 
+const MIN_PRESENTATION_REFRESH_INTERVAL: Duration = Duration::from_millis(1);
+const MAX_PRESENTATION_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
+const PRESENTATION_IDLE_GAP: Duration = Duration::from_secs(1);
+const PRESENTATION_WINDOW: Duration = Duration::from_secs(1);
+const PRESENTATION_MIN_SAMPLE_SPAN: Duration = Duration::from_millis(250);
+
+/// Convert `wp_presentation_feedback::Event::Presented.refresh` (protocol unit:
+/// nanoseconds) into a validated refresh interval, rejecting zero (VRR/unknown)
+/// and out-of-range values outside `1ms..=1s`.
+fn presentation_refresh_interval_from_ns(refresh_ns: u32) -> Option<Duration> {
+    if refresh_ns == 0 {
+        return None;
+    }
+    let duration = Duration::from_nanos(u64::from(refresh_ns));
+    (MIN_PRESENTATION_REFRESH_INTERVAL..=MAX_PRESENTATION_REFRESH_INTERVAL)
+        .contains(&duration)
+        .then_some(duration)
+}
+
+#[derive(Default)]
+struct PresentationFpsTracker {
+    timestamps_ns: VecDeque<u128>,
+    last_received: Option<Instant>,
+    cached_fps: Option<f64>,
+}
+
+impl PresentationFpsTracker {
+    fn record_presented(&mut self, presented_at_ns: u128, now: Instant) {
+        let idle_wall_gap = self
+            .last_received
+            .is_some_and(|prev| now.saturating_duration_since(prev) > PRESENTATION_IDLE_GAP);
+        if !idle_wall_gap && self.timestamps_ns.back() == Some(&presented_at_ns) {
+            // Multiple presentation feedback callbacks can report the same
+            // hardware scanout timestamp when commits coalesce onto one vblank;
+            // keep the active window and refresh liveness instead of resetting.
+            self.last_received = Some(now);
+            return;
+        }
+        let hw_gap_or_reset = self.timestamps_ns.back().is_some_and(|&prev| {
+            presented_at_ns < prev || presented_at_ns - prev > PRESENTATION_IDLE_GAP.as_nanos()
+        });
+        if idle_wall_gap || hw_gap_or_reset {
+            self.timestamps_ns.clear();
+            self.cached_fps = None;
+        }
+
+        self.timestamps_ns.push_back(presented_at_ns);
+        self.last_received = Some(now);
+
+        let window_ns = PRESENTATION_WINDOW.as_nanos();
+        while self.timestamps_ns.len() > 1
+            && self
+                .timestamps_ns
+                .front()
+                .is_some_and(|&oldest| presented_at_ns.saturating_sub(oldest) > window_ns)
+        {
+            self.timestamps_ns.pop_front();
+        }
+
+        if self.timestamps_ns.len() >= 2
+            && let Some(&oldest) = self.timestamps_ns.front()
+        {
+            let span_ns = presented_at_ns.saturating_sub(oldest);
+            if span_ns >= PRESENTATION_MIN_SAMPLE_SPAN.as_nanos() {
+                let intervals = (self.timestamps_ns.len() - 1) as f64;
+                let fps = intervals / (span_ns as f64 / 1_000_000_000.0);
+                if fps.is_finite() && fps > 0.0 {
+                    self.cached_fps = Some(fps);
+                }
+            }
+        }
+    }
+
+    fn current_fps(&self, now: Instant) -> Option<f64> {
+        let last = self.last_received?;
+        if now.saturating_duration_since(last) > PRESENTATION_IDLE_GAP {
+            return None;
+        }
+        self.cached_fps
+    }
+}
+
 #[derive(Clone)]
 pub struct WaylandWindowStatePtr {
     state: Rc<RefCell<WaylandWindowState>>,
@@ -648,6 +738,11 @@ impl WaylandWindowState {
             drew_in_frame: false,
             presentation: PresentationState::Unpresented,
             pending_frame_callback: None,
+            presentation_fps: PresentationFpsTracker::default(),
+            presentation_feedback_pending: 0,
+            presentation_feedback_armed: false,
+            presentation_refresh_interval: None,
+            frame_turn_started: None,
             in_progress_window_controls: None,
             window_controls: WindowControls::default(),
             client_inset: None,
@@ -783,6 +878,7 @@ enum FrameLoop {
     PresentationFailed,
     AwaitingCallback,
     Scheduled,
+    Paced(RegistrationToken),
     RetryScheduled,
     Parked,
 }
@@ -1119,16 +1215,16 @@ pub enum ImeInput {
 
 impl Drop for WaylandWindow {
     fn drop(&mut self) {
+        let mut state = self.0.state.borrow_mut();
+        let client = state.client.clone();
+        self.0.cancel_paced_timer_with_client(&client);
         self.0.frame_loop.set(FrameLoop::Parked);
 
-        let mut state = self.0.state.borrow_mut();
         let surface_id = state.surface.id();
 
         if let Some(parent) = state.parent.as_ref() {
             parent.state.borrow_mut().children.remove(&surface_id);
         }
-
-        let client = state.client.clone();
 
         state.renderer.take();
 
@@ -1289,9 +1385,25 @@ impl WaylandWindowStatePtr {
         state.children.values().any(|&blocking| blocking)
     }
 
+    fn cancel_paced_timer_with_client(&self, client: &WaylandClientStatePtr) {
+        if let FrameLoop::Paced(token) = self.frame_loop.get() {
+            self.frame_loop.set(FrameLoop::Parked);
+            client.cancel_timer(token);
+        }
+    }
+
+    fn cancel_paced_timer(&self) {
+        if matches!(self.frame_loop.get(), FrameLoop::Paced(_)) {
+            let client = self.state.borrow().client.clone();
+            self.cancel_paced_timer_with_client(&client);
+        }
+    }
+
     pub fn frame(&self, signal_at: Option<Instant>, signal_source: FrameRequestSource) {
+        self.cancel_paced_timer();
         self.frame_loop.set(FrameLoop::Ticking);
         let mut state = self.state.borrow_mut();
+        state.frame_turn_started = Some(Instant::now());
         state.resize_throttle = false;
         state.drew_in_frame = false;
         // GPUI may throttle this tick without calling draw, so leave the request
@@ -1329,6 +1441,7 @@ impl WaylandWindowStatePtr {
             uncapped,
             did_draw,
         );
+
         match action {
             FrameCompletion::WaitForCallback => {}
             FrameCompletion::PresentFailureAwaitCallback => {
@@ -1336,10 +1449,41 @@ impl WaylandWindowStatePtr {
                     let callback = state.surface.frame(&state.globals.qh, state.surface.id());
                     state.pending_frame_callback = Some(callback);
                 }
+                if std::mem::take(&mut state.presentation_feedback_armed) {
+                    state.presentation_feedback_pending =
+                        state.presentation_feedback_pending.saturating_add(1);
+                }
                 state.surface.commit();
                 self.frame_loop.set(FrameLoop::AwaitingCallback);
             }
             FrameCompletion::RescheduleViaPing => {
+                let pace_delay = if uncapped && did_draw && refresh_aware_frame_pacing() {
+                    let interval = state
+                        .display
+                        .as_ref()
+                        .and_then(|(_, output)| output.refresh_interval)
+                        .or(state.presentation_refresh_interval);
+                    interval.and_then(|interval| {
+                        let start = state.frame_turn_started?;
+                        let deadline = start + interval;
+                        let remaining = deadline.checked_duration_since(Instant::now())?;
+                        (remaining > Duration::from_micros(120)).then_some(remaining)
+                    })
+                } else {
+                    None
+                };
+                if let Some(delay) = pace_delay {
+                    let surface_id = state.surface.id();
+                    let client = state.client.clone();
+                    drop(state);
+                    if let Some(token) = client.schedule_paced_frame(&surface_id, delay) {
+                        self.frame_loop.set(FrameLoop::Paced(token));
+                        return;
+                    }
+                    self.frame_loop.set(FrameLoop::Scheduled);
+                    self.frame_ping.ping();
+                    return;
+                }
                 self.frame_loop.set(FrameLoop::Scheduled);
                 let frame_ping = self.frame_ping.clone();
                 // Drop the state borrow before pinging: the event loop may
@@ -1357,6 +1501,32 @@ impl WaylandWindowStatePtr {
             FrameCompletion::Park => {
                 self.frame_loop.set(FrameLoop::Parked);
             }
+        }
+    }
+
+    pub fn presentation_feedback_fired(&self, presented_at_ns: Option<u128>, refresh_ns: u32) {
+        let now = Instant::now();
+        let mut state = self.state.borrow_mut();
+        state.presentation_feedback_pending = state.presentation_feedback_pending.saturating_sub(1);
+        if let Some(interval) = presentation_refresh_interval_from_ns(refresh_ns) {
+            state.presentation_refresh_interval = Some(interval);
+        }
+        if let Some(presented_at_ns) = presented_at_ns {
+            state
+                .presentation_fps
+                .record_presented(presented_at_ns, now);
+        }
+    }
+
+    pub fn paced_timer_fired(&self, signal_at: Instant) {
+        if matches!(self.frame_loop.get(), FrameLoop::Paced(_)) {
+            // The calloop timer is returning `TimeoutAction::Drop`, so clear
+            // the paced token before entering `frame()`.
+            self.frame_loop.set(FrameLoop::Scheduled);
+            self.frame(
+                PlatformFrameSignal::capture(|| signal_at),
+                FrameRequestSource::LocalSchedule,
+            );
         }
     }
 
@@ -1978,6 +2148,9 @@ impl WaylandWindowStatePtr {
 
     pub fn set_focused(&self, focus: bool) {
         self.state.borrow_mut().active = focus;
+        if !focus {
+            self.cancel_paced_timer();
+        }
         let callback = self.callbacks.borrow_mut().active_status_change.take();
         if let Some(mut fun) = callback {
             fun(focus);
@@ -2020,6 +2193,9 @@ impl WaylandWindowStatePtr {
     }
 
     fn report_visibility(&self, visibility: WindowVisibility) {
+        if visibility == WindowVisibility::Hidden {
+            self.cancel_paced_timer();
+        }
         let callback = self.callbacks.borrow_mut().visibility_change.take();
         if let Some(mut callback) = callback {
             callback(visibility);
@@ -2415,8 +2591,19 @@ impl PlatformWindow for WaylandWindow {
             let callback = state.surface.frame(&state.globals.qh, state.surface.id());
             state.pending_frame_callback = Some(callback);
         }
+        if !state.presentation_feedback_armed
+            && state.presentation_feedback_pending < 8
+            && let Some(presentation) = state.globals.presentation.as_ref()
+        {
+            let _ = presentation.feedback(&state.surface, &state.globals.qh, state.surface.id());
+            state.presentation_feedback_armed = true;
+        }
         state.drew_in_frame = true;
         if renderer.draw(scene) {
+            if std::mem::take(&mut state.presentation_feedback_armed) {
+                state.presentation_feedback_pending =
+                    state.presentation_feedback_pending.saturating_add(1);
+            }
             state.presentation = PresentationState::Presented;
             if !uncapped {
                 self.0.frame_loop.set(FrameLoop::AwaitingCallback);
@@ -2433,6 +2620,10 @@ impl PlatformWindow for WaylandWindow {
 
     fn schedule_frame(&self) {
         self.0.schedule_frame();
+    }
+
+    fn presented_fps(&self) -> Option<f64> {
+        self.borrow().presentation_fps.current_fps(Instant::now())
     }
 
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
@@ -3143,5 +3334,90 @@ mod window_geometry_tests {
                 size: size(800, 600),
             }
         );
+    }
+
+    #[test]
+    fn presentation_refresh_interval_converts_nanoseconds_for_common_rates() {
+        use super::presentation_refresh_interval_from_ns;
+        use std::time::Duration;
+
+        // 60 Hz ≈ 16,666,667 ns
+        assert_eq!(
+            presentation_refresh_interval_from_ns(16_666_667),
+            Some(Duration::from_nanos(16_666_667))
+        );
+        // 120 Hz ≈ 8,333,333 ns
+        assert_eq!(
+            presentation_refresh_interval_from_ns(8_333_333),
+            Some(Duration::from_nanos(8_333_333))
+        );
+        // 360 Hz ≈ 2,777,778 ns
+        assert_eq!(
+            presentation_refresh_interval_from_ns(2_777_778),
+            Some(Duration::from_nanos(2_777_778))
+        );
+        // Zero (VRR / unknown) and out-of-range values are rejected.
+        assert_eq!(presentation_refresh_interval_from_ns(0), None);
+        assert_eq!(presentation_refresh_interval_from_ns(500_000), None);
+        assert_eq!(presentation_refresh_interval_from_ns(2_000_000_000), None);
+    }
+
+    #[test]
+    fn presentation_fps_tracker_handles_steady_rate_idle_gaps_and_stale_expiry() {
+        use super::PresentationFpsTracker;
+        use std::time::{Duration, Instant};
+
+        let mut tracker = PresentationFpsTracker::default();
+        let base = Instant::now();
+        let step_ns: u128 = 16_666_667; // 60 Hz
+
+        // Feed 20 frames (~316ms span).
+        for i in 0..20u128 {
+            let now = base + Duration::from_nanos((i * step_ns) as u64);
+            tracker.record_presented(1_000_000_000 + i * step_ns, now);
+        }
+        let steady_time = base + Duration::from_nanos((19 * step_ns) as u64);
+        let fps = tracker
+            .current_fps(steady_time)
+            .expect("steady 60Hz should report FPS");
+        assert!((fps - 60.0).abs() < 0.2, "unexpected fps: {fps}");
+
+        // After >1s of idle with no new presentations, query expires to None.
+        assert_eq!(
+            tracker.current_fps(steady_time + Duration::from_millis(1200)),
+            None
+        );
+
+        // First resumed frame after a 3s idle gap must not compute a bogus low FPS.
+        let resumed_time = steady_time + Duration::from_secs(3);
+        let resumed_hw = 1_000_000_000 + 19 * step_ns + 3_000_000_000;
+        tracker.record_presented(resumed_hw, resumed_time);
+        assert_eq!(tracker.current_fps(resumed_time), None);
+
+        // Once continuous frames resume at 120Hz for >=250ms, FPS recovers cleanly.
+        let step_120_ns: u128 = 8_333_333;
+        for i in 1..=35u128 {
+            let now = resumed_time + Duration::from_nanos((i * step_120_ns) as u64);
+            tracker.record_presented(resumed_hw + i * step_120_ns, now);
+        }
+        let recovered_time = resumed_time + Duration::from_nanos((35 * step_120_ns) as u64);
+        let recovered_fps = tracker
+            .current_fps(recovered_time)
+            .expect("resumed 120Hz should report FPS");
+        assert!(
+            (recovered_fps - 120.0).abs() < 0.3,
+            "unexpected recovered fps: {recovered_fps}"
+        );
+
+        // Duplicate hardware timestamps (coalesced feedbacks on the same vblank)
+        // must preserve cached FPS and refresh liveness rather than resetting.
+        let dup_time = recovered_time + Duration::from_millis(2);
+        tracker.record_presented(resumed_hw + 35 * step_120_ns, dup_time);
+        assert_eq!(tracker.current_fps(dup_time), Some(recovered_fps));
+
+        // Clock regression (strictly smaller hardware timestamp) resets cleanly.
+        let regressed_time = dup_time + Duration::from_millis(8);
+        tracker.record_presented(resumed_hw, regressed_time);
+        assert_eq!(tracker.current_fps(regressed_time), None);
     }
 }

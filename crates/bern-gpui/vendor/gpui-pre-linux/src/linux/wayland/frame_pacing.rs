@@ -1,4 +1,16 @@
-use std::sync::OnceLock;
+use std::sync::{
+    OnceLock,
+    atomic::{AtomicBool, Ordering},
+};
+
+static DEFAULT_REFRESH_AWARE_PACING: AtomicBool = AtomicBool::new(false);
+
+/// Set the process-wide default for refresh-interval-aware Wayland frame pacing
+/// when `BERN_GPUI_UNCAPPED` is active and `BERN_GPUI_FRAME_PACING` is not
+/// explicitly set in the environment.
+pub fn set_default_refresh_aware_pacing(enabled: bool) {
+    DEFAULT_REFRESH_AWARE_PACING.store(enabled, Ordering::Release);
+}
 
 fn env_flag_enabled(value: &str) -> bool {
     !matches!(
@@ -46,9 +58,31 @@ pub(crate) fn uncapped_frame_pacing() -> bool {
     })
 }
 
+fn refresh_aware_frame_pacing_from_env(override_value: Option<&str>, kit_default: bool) -> bool {
+    match override_value {
+        Some(value) => env_flag_enabled(value),
+        None => kit_default,
+    }
+}
+
+/// Whether uncapped Wayland windows should pace subsequent draws against the
+/// display refresh interval using a `calloop` timer.
+///
+/// Defaults to off for standard GPUI windows so `BERN_GPUI_UNCAPPED` keeps its
+/// existing immediate-ping behavior unless `BERN_GPUI_FRAME_PACING` or a kit
+/// default explicitly enables it.
+pub(crate) fn refresh_aware_frame_pacing() -> bool {
+    static ENV_OVERRIDE: OnceLock<Option<String>> = OnceLock::new();
+    let env_override = ENV_OVERRIDE.get_or_init(|| std::env::var("BERN_GPUI_FRAME_PACING").ok());
+    refresh_aware_frame_pacing_from_env(
+        env_override.as_deref(),
+        DEFAULT_REFRESH_AWARE_PACING.load(Ordering::Acquire),
+    )
+}
+
 #[cfg(test)]
 mod tests {
-    use super::uncapped_frame_pacing_from_env;
+    use super::{refresh_aware_frame_pacing_from_env, uncapped_frame_pacing_from_env};
 
     #[test]
     fn explicit_override_wins_over_desktop_detection() {
@@ -88,5 +122,17 @@ mod tests {
         assert!(!uncapped_frame_pacing_from_env(None, true, Some("KDE")));
         assert!(!uncapped_frame_pacing_from_env(None, false, Some("sway")));
         assert!(!uncapped_frame_pacing_from_env(None, false, None));
+    }
+
+    #[test]
+    fn refresh_aware_pacing_respects_env_over_kit_over_default_off() {
+        assert!(!refresh_aware_frame_pacing_from_env(None, false));
+        assert!(refresh_aware_frame_pacing_from_env(None, true));
+        assert!(!refresh_aware_frame_pacing_from_env(Some("0"), true));
+        assert!(!refresh_aware_frame_pacing_from_env(Some("false"), true));
+        assert!(!refresh_aware_frame_pacing_from_env(Some("off"), true));
+        assert!(!refresh_aware_frame_pacing_from_env(Some("no"), true));
+        assert!(refresh_aware_frame_pacing_from_env(Some("1"), false));
+        assert!(refresh_aware_frame_pacing_from_env(Some("true"), false));
     }
 }

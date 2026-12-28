@@ -1322,6 +1322,15 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn scale_factor(&self) -> f32;
     fn appearance(&self) -> WindowAppearance;
     fn display(&self) -> Option<Rc<dyn PlatformDisplay>>;
+
+    /// Smoothed presented-frame rate from the platform presentation feedback, if available.
+    ///
+    /// Currently populated on Linux Wayland when the compositor supports the
+    /// `wp_presentation` protocol; returns `None` on other platforms (macOS,
+    /// Windows, X11, WASM) or when no recent presentation feedback has arrived.
+    fn presented_fps(&self) -> Option<f64> {
+        None
+    }
     fn mouse_position(&self) -> Point<Pixels>;
     fn modifiers(&self) -> Modifiers;
     fn capslock(&self) -> Capslock;

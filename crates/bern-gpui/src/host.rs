@@ -851,6 +851,7 @@ pub(crate) fn run(def: &'static AppDef, start: StartEngine) {
     if def.dynamic_color || def.dynamic_color_binding.is_some() {
         crate::dynamic_color::start();
     }
+    crate::kit::active().configure_runtime();
     let start = RefCell::new(Some(start));
     let app = gpui::Application::with_platform(platform());
     let app = app.with_assets(crate::kit::BoxedAssetSource(
@@ -1005,6 +1006,14 @@ pub(crate) fn run(def: &'static AppDef, start: StartEngine) {
         if !at_login {
             windows::open_initial(cx);
         }
+        // Run kit main-thread readiness hooks (such as hybrid-CPU performance
+        // core affinity on Linux) on the foreground loop after initial engine,
+        // GPU, and background threads have spawned so worker threads keep the
+        // process's original CPU affinity mask.
+        cx.spawn(async move |_cx| {
+            crate::kit::active().on_main_loop_ready();
+        })
+        .detach();
         let cli_urls: Vec<String> = std::env::args()
             .skip(1)
             .filter(|arg| !arg.starts_with('-'))

@@ -79,6 +79,7 @@ use wayland_protocols::{
 };
 use wayland_protocols::{
     wp::fractional_scale::v1::client::{wp_fractional_scale_manager_v1, wp_fractional_scale_v1},
+    wp::presentation_time::client::{wp_presentation, wp_presentation_feedback},
     xdg::dialog::v1::client::xdg_dialog_v1::XdgDialogV1,
 };
 use wayland_protocols_plasma::blur::client::{org_kde_kwin_blur, org_kde_kwin_blur_manager};
@@ -258,6 +259,7 @@ pub struct Globals {
     pub viewporter: Option<wp_viewporter::WpViewporter>,
     pub fractional_scale_manager:
         Option<wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1>,
+    pub presentation: Option<wp_presentation::WpPresentation>,
     pub decoration_manager: Option<zxdg_decoration_manager_v1::ZxdgDecorationManagerV1>,
     pub layer_shell: Option<zwlr_layer_shell_v1::ZwlrLayerShellV1>,
     pub kde_blur_manager: Option<org_kde_kwin_blur_manager::OrgKdeKwinBlurManager>,
@@ -319,6 +321,7 @@ impl Globals {
                 .context("Wayland compositor does not provide xdg_wm_base")?,
             viewporter: globals.bind(&qh, 1..=1, ()).ok(),
             fractional_scale_manager: globals.bind(&qh, 1..=1, ()).ok(),
+            presentation: globals.bind(&qh, 1..=1, ()).ok(),
             decoration_manager: globals.bind(&qh, 1..=1, ()).ok(),
             layer_shell: globals.bind(&qh, 1..=5, ()).ok(),
             kde_blur_manager: globals.bind(&qh, 1..=1, ()).ok(),
@@ -781,6 +784,44 @@ impl WaylandClientStatePtr {
             },
         ) {
             log::error!("Failed to schedule frame retry: {err}");
+        }
+    }
+
+    /// Queue a refresh-paced wakeup for `surface_id` after `delay` using the
+    /// client's existing `calloop` event loop, returning a cancellation token.
+    pub fn schedule_paced_frame(
+        &self,
+        surface_id: &ObjectId,
+        delay: Duration,
+    ) -> Option<RegistrationToken> {
+        let client = self.get_client();
+        let state = client.borrow();
+        let surface_id = surface_id.clone();
+        let this = self.clone();
+        match state
+            .loop_handle
+            .insert_source(Timer::from_duration(delay), move |fired_at, _, _| {
+                let Some(client) = this.0.upgrade() else {
+                    return TimeoutAction::Drop;
+                };
+                let window = get_window(&mut client.borrow_mut(), &surface_id);
+                if let Some(window) = window {
+                    window.paced_timer_fired(fired_at);
+                }
+                TimeoutAction::Drop
+            }) {
+            Ok(token) => Some(token),
+            Err(err) => {
+                log::error!("Failed to schedule paced frame: {err}");
+                None
+            }
+        }
+    }
+
+    /// Remove a previously registered `calloop` timer source.
+    pub fn cancel_timer(&self, token: RegistrationToken) {
+        if let Some(client) = self.0.upgrade() {
+            client.borrow().loop_handle.remove(token);
         }
     }
 
@@ -1898,6 +1939,46 @@ delegate_noop!(WaylandClientStatePtr: ignore zwp_text_input_manager_v3::ZwpTextI
 delegate_noop!(WaylandClientStatePtr: ignore org_kde_kwin_blur::OrgKdeKwinBlur);
 delegate_noop!(WaylandClientStatePtr: ignore wp_viewporter::WpViewporter);
 delegate_noop!(WaylandClientStatePtr: ignore wp_viewport::WpViewport);
+
+delegate_noop!(WaylandClientStatePtr: ignore wp_presentation::WpPresentation);
+
+impl Dispatch<wp_presentation_feedback::WpPresentationFeedback, ObjectId>
+    for WaylandClientStatePtr
+{
+    fn event(
+        state: &mut WaylandClientStatePtr,
+        _: &wp_presentation_feedback::WpPresentationFeedback,
+        event: wp_presentation_feedback::Event,
+        surface_id: &ObjectId,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let client = state.get_client();
+        let mut state = client.borrow_mut();
+        let Some(window) = get_window(&mut state, surface_id) else {
+            return;
+        };
+        drop(state);
+        match event {
+            wp_presentation_feedback::Event::Presented {
+                tv_sec_hi,
+                tv_sec_lo,
+                tv_nsec,
+                refresh,
+                ..
+            } => {
+                let presented_at_ns = ((u128::from(tv_sec_hi) << 32) | u128::from(tv_sec_lo))
+                    * 1_000_000_000
+                    + u128::from(tv_nsec);
+                window.presentation_feedback_fired(Some(presented_at_ns), refresh);
+            }
+            wp_presentation_feedback::Event::Discarded => {
+                window.presentation_feedback_fired(None, 0);
+            }
+            _ => {}
+        }
+    }
+}
 
 impl Dispatch<WlCallback, ObjectId> for WaylandClientStatePtr {
     fn event(
