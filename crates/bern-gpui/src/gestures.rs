@@ -283,20 +283,14 @@ fn start_repeat(state: &Rc<RefCell<TapState>>, cx: &mut App) {
         cx.background_executor().timer(delay).await;
         loop {
             let next_interval = cx.update(|cx| {
-                let Some(state) = weak.upgrade() else {
-                    return None;
-                };
+                let state = weak.upgrade()?;
                 let (press, interval) = {
                     let mut tap = state.borrow_mut();
                     if tap.repeat_token != token || !tap.enabled || tap.dragged {
                         return None;
                     }
-                    let Some(config) = tap.repeat else {
-                        return None;
-                    };
-                    let Some(press) = tap.press.clone() else {
-                        return None;
-                    };
+                    let config = tap.repeat?;
+                    let press = tap.press.clone()?;
                     tap.repeated = true;
                     tap.task = None;
                     tap.waiting = false;
