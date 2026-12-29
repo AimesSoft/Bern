@@ -1792,6 +1792,34 @@ pub(crate) mod tests {
         assert!(!is_log_target("label(3, "));
     }
 
+    // UIKit uses internal identifiers to dispatch commands and group menu
+    // entries. Their titles still need translations, even with the same prefix.
+    fn is_menu_identifier(prefix: &str, key: &str) -> bool {
+        let line = prefix.lines().next_back().unwrap_or_default().trim();
+        (key.starts_with("bern.cmd.") && line == "let commandID =")
+            || (key.starts_with("bern.ios.")
+                && (line.ends_with("UIMenu.Identifier(")
+                    || (line.ends_with("identifier:") && line.contains("inlineGroup("))))
+    }
+
+    #[test]
+    fn menu_identifiers_are_distinct_from_visible_titles() {
+        assert!(is_menu_identifier("let commandID = ", "bern.cmd.settings"));
+        assert!(is_menu_identifier(
+            "inlineGroup(items, identifier: ",
+            "bern.ios.app."
+        ));
+        assert!(is_menu_identifier(
+            "identifier: UIMenu.Identifier(",
+            "bern.ios.menu."
+        ));
+        assert!(!is_menu_identifier(
+            "title: BernText.string(",
+            "bern.cmd.settings"
+        ));
+        assert!(!is_menu_identifier("title: ", "bern.ios.settings"));
+    }
+
     /// Every `"bern.…"` key the runtimes and generators show is defined, so
     /// a new runtime text cannot ship without its translations.
     #[test]
@@ -1824,7 +1852,11 @@ pub(crate) mod tests {
                         .take_while(|c| c.is_ascii_lowercase() || *c == '_' || *c == '.')
                         .collect();
                     let quoted = source[start + 1 + key.len()..].starts_with(['"', '\\']);
-                    if quoted && key.matches('.').count() >= 2 && !is_log_target(&source[..start]) {
+                    if quoted
+                        && key.matches('.').count() >= 2
+                        && !is_log_target(&source[..start])
+                        && !is_menu_identifier(&source[..start], &key)
+                    {
                         used.push((key, path.clone()));
                     }
                 }
