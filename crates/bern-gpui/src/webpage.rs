@@ -24,6 +24,8 @@ pub struct WebPageProps {
     pub content_mode: &'static str,
     /// CSS selector whose click closes the page (`bern-web-page://close`).
     pub close_on: String,
+    /// JavaScript evaluated in the main frame at document creation.
+    pub init_script: String,
     pub label: String,
 }
 
@@ -171,7 +173,8 @@ fn sync_native(
                 || page.props.cookies_file != props.cookies_file
                 || page.props.cookie_domain != props.cookie_domain
                 || page.props.user_agent != props.user_agent
-                || page.props.close_on != props.close_on;
+                || page.props.close_on != props.close_on
+                || page.props.init_script != props.init_script;
             if url_changed {
                 page.props = props.clone();
                 page.native.navigate(props);
@@ -602,6 +605,42 @@ mod platform {
         )
     }
 
+    fn sync_user_scripts(ucc: *mut AnyObject, props: &WebPageProps) {
+        if ucc.is_null() {
+            return;
+        }
+        unsafe {
+            let _: () = msg_send![ucc, removeAllUserScripts];
+        }
+        let Some(script_cls) = AnyClass::get(c"WKUserScript") else {
+            return;
+        };
+        let add_user_script = |source: &str| {
+            let js = NSString::from_str(source);
+            let script: *mut AnyObject = unsafe {
+                let raw: *mut AnyObject = msg_send![script_cls, alloc];
+                msg_send![
+                    raw,
+                    initWithSource: &*js,
+                    injectionTime: 0isize,
+                    forMainFrameOnly: Bool::YES
+                ]
+            };
+            if !script.is_null() {
+                unsafe {
+                    let _: () = msg_send![ucc, addUserScript: script];
+                    let _: () = msg_send![script, release];
+                }
+            }
+        };
+        if !props.close_on.is_empty() {
+            add_user_script(&close_script(&props.close_on));
+        }
+        if !props.init_script.is_empty() {
+            add_user_script(&props.init_script);
+        }
+    }
+
     fn inject_cookies_and_load(web_view: *mut AnyObject, props: &WebPageProps) {
         if !props.user_agent.is_empty() {
             let ua = NSString::from_str(&props.user_agent);
@@ -710,29 +749,8 @@ mod platform {
                     }
                 }
             }
-            if !props.close_on.is_empty()
-                && let Some(script_cls) = AnyClass::get(c"WKUserScript")
-            {
-                let ucc: *mut AnyObject = unsafe { msg_send![config, userContentController] };
-                if !ucc.is_null() {
-                    let js = NSString::from_str(&close_script(&props.close_on));
-                    let script: *mut AnyObject = unsafe {
-                        let raw: *mut AnyObject = msg_send![script_cls, alloc];
-                        msg_send![
-                            raw,
-                            initWithSource: &*js,
-                            injectionTime: 0isize,
-                            forMainFrameOnly: Bool::YES
-                        ]
-                    };
-                    if !script.is_null() {
-                        unsafe {
-                            let _: () = msg_send![ucc, addUserScript: script];
-                            let _: () = msg_send![script, release];
-                        }
-                    }
-                }
-            }
+            let config_ucc: *mut AnyObject = unsafe { msg_send![config, userContentController] };
+            sync_user_scripts(config_ucc, props);
 
             let rect = frame_in_ns_view(ns_view, x, y, w, h);
             let web_view: *mut AnyObject = unsafe {
@@ -769,6 +787,11 @@ mod platform {
         }
 
         pub(super) fn navigate(&mut self, props: &WebPageProps) {
+            let config: *mut AnyObject = unsafe { msg_send![self.web_view, configuration] };
+            if !config.is_null() {
+                let ucc: *mut AnyObject = unsafe { msg_send![config, userContentController] };
+                sync_user_scripts(ucc, props);
+            }
             inject_cookies_and_load(self.web_view, props);
         }
 
@@ -1110,15 +1133,23 @@ mod platform {
                     }
                 }
                 if initial {
-                    if !self.props.close_on.is_empty() {
+                    if !self.props.close_on.is_empty() || !self.props.init_script.is_empty() {
                         let add_script: unsafe extern "system" fn(
                             *mut c_void,
                             PCWSTR,
                             *mut c_void,
                         )
                             -> HRESULT = std::mem::transmute(*wv_vtbl.add(27));
-                        let js = wide(&close_script(&self.props.close_on));
-                        let _ = add_script(self.webview, PCWSTR(js.as_ptr()), std::ptr::null_mut());
+                        if !self.props.close_on.is_empty() {
+                            let js = wide(&close_script(&self.props.close_on));
+                            let _ =
+                                add_script(self.webview, PCWSTR(js.as_ptr()), std::ptr::null_mut());
+                        }
+                        if !self.props.init_script.is_empty() {
+                            let js = wide(&self.props.init_script);
+                            let _ =
+                                add_script(self.webview, PCWSTR(js.as_ptr()), std::ptr::null_mut());
+                        }
                     }
                     let key_for_nav = self.key.clone();
                     let nav_cb = make_callback(IID_NAV_STARTING, move |_sender, args| {
@@ -1745,22 +1776,36 @@ mod platform {
                             }
                         }
                         let view = (api.webkit_web_view_new_with_context)(ctx);
-                        if !props.close_on.is_empty() {
+                        if !props.close_on.is_empty() || !props.init_script.is_empty() {
                             let ucm = api
                                 .webkit_web_view_get_user_content_manager
                                 .map(|f| f(view))
                                 .unwrap_or_else(|| (api.webkit_user_content_manager_new)());
-                            if !ucm.is_null()
-                                && let Ok(js) = CString::new(close_script(&props.close_on))
-                            {
-                                let script = (api.webkit_user_script_new)(
-                                    js.as_ptr(),
-                                    1,
-                                    0,
-                                    std::ptr::null(),
-                                    std::ptr::null(),
-                                );
-                                (api.webkit_user_content_manager_add_script)(ucm, script);
+                            if !ucm.is_null() {
+                                if !props.close_on.is_empty()
+                                    && let Ok(js) = CString::new(close_script(&props.close_on))
+                                {
+                                    let script = (api.webkit_user_script_new)(
+                                        js.as_ptr(),
+                                        1,
+                                        0,
+                                        std::ptr::null(),
+                                        std::ptr::null(),
+                                    );
+                                    (api.webkit_user_content_manager_add_script)(ucm, script);
+                                }
+                                if !props.init_script.is_empty()
+                                    && let Ok(js) = CString::new(props.init_script.as_str())
+                                {
+                                    let script = (api.webkit_user_script_new)(
+                                        js.as_ptr(),
+                                        1,
+                                        0,
+                                        std::ptr::null(),
+                                        std::ptr::null(),
+                                    );
+                                    (api.webkit_user_content_manager_add_script)(ucm, script);
+                                }
                             }
                         }
                         let settings = (api.webkit_web_view_get_settings)(view);
@@ -1874,6 +1919,21 @@ mod platform {
                                         if !props.close_on.is_empty()
                                             && let Ok(js) =
                                                 CString::new(close_script(&props.close_on))
+                                        {
+                                            let script = (api.webkit_user_script_new)(
+                                                js.as_ptr(),
+                                                1,
+                                                0,
+                                                std::ptr::null(),
+                                                std::ptr::null(),
+                                            );
+                                            (api.webkit_user_content_manager_add_script)(
+                                                ucm, script,
+                                            );
+                                        }
+                                        if !props.init_script.is_empty()
+                                            && let Ok(js) =
+                                                CString::new(props.init_script.as_str())
                                         {
                                             let script = (api.webkit_user_script_new)(
                                                 js.as_ptr(),

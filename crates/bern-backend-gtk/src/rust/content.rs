@@ -54,12 +54,13 @@ impl Generator<'_> {
 
     pub(super) fn web_page(&self, out: &mut Out, element: &Element) {
         out.line(format!(
-            "b::WebPage(p, c, b::WebPageProps {{ url: {}, cookies_file: {}, cookie_domain: {}, user_agent: {}, close_on: {}, label: {} }}, {});",
+            "b::WebPage(p, c, b::WebPageProps {{ url: {}, cookies_file: {}, cookie_domain: {}, user_agent: {}, close_on: {}, init_script: {}, label: {} }}, {});",
             some(self.text_prop(element, "url")),
             some(self.text_prop(element, "cookies_file")),
             some(self.text_prop(element, "cookie_domain")),
             some(self.text_prop(element, "user_agent")),
             some(self.text_prop(element, "close_on")),
+            some(self.text_prop(element, "init_script")),
             some(self.text_prop(element, "label")),
             self.action(element),
         ));

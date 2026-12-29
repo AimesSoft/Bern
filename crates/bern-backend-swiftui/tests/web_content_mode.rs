@@ -244,3 +244,18 @@ fn embedded_media_playback_is_configured_before_the_web_view_is_created() {
     assert!(ios_block < inline && inline < ios_end);
     assert!(inline < created);
 }
+
+#[test]
+fn init_script_is_injected_at_document_start_and_dismantle_pauses_media() {
+    let template = include_str!("../templates/BernWebPage.swift");
+    let page = &template[template.find("private struct BernWebPageView").unwrap()..];
+    let injected = page.find("if !initScript.isEmpty").unwrap();
+    let created = page.find("let view = WKWebView").unwrap();
+    assert!(injected < created);
+    assert!(page.contains(
+        "source: initScript, injectionTime: .atDocumentStart, forMainFrameOnly: true"
+    ));
+    assert!(template.contains("view.pauseAllMediaPlayback(completionHandler: nil)"));
+    assert!(template.contains("view.configuration.userContentController.removeAllUserScripts()"));
+    assert!(template.contains("view.loadHTMLString(\"\", baseURL: nil)"));
+}

@@ -251,7 +251,7 @@ struct WebPageView : std::enable_shared_from_this<WebPageView> {
     std::wstring page;
     std::vector<std::pair<std::wstring, std::wstring>> cookies;
     std::wstring cookieDomain, userAgent;
-    std::string closeOn;
+    std::string closeOn, initScript;
     std::function<void()> close;
     controls::Grid frame;
     bool started = false, disposed = false, visible = false, pageShown = true;
@@ -429,6 +429,9 @@ struct WebPageView : std::enable_shared_from_this<WebPageView> {
                 + ")){e.stopPropagation();e.preventDefault();location.href='bern-web-page://close'}},true);";
             web->AddScriptToExecuteOnDocumentCreated(winrt::to_hstring(listener).c_str(), nullptr);
         }
+        if (!initScript.empty()) {
+            web->AddScriptToExecuteOnDocumentCreated(winrt::to_hstring(initScript).c_str(), nullptr);
+        }
         web->add_NavigationStarting(Microsoft::WRL::Callback<ICoreWebView2NavigationStartingEventHandler>(
             [weak = weak_from_this()](ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs* args) -> HRESULT {
                 LPWSTR uri = nullptr;
@@ -477,6 +480,7 @@ struct WebPageProps {
     Str cookieDomain;
     Str userAgent;
     Str closeOn;
+    Str initScript;
     Str label;
     Act action;
 };
@@ -487,6 +491,7 @@ inline void WebPage(Parent const& p, Ctx const& ctx, WebPageProps props) {
     view->cookieDomain = props.cookieDomain ? std::wstring(props.cookieDomain(ctx)) : std::wstring();
     view->userAgent = props.userAgent ? std::wstring(props.userAgent(ctx)) : std::wstring();
     view->closeOn = props.closeOn ? winrt::to_string(props.closeOn(ctx)) : std::string();
+    view->initScript = props.initScript ? winrt::to_string(props.initScript(ctx)) : std::string();
     view->close = Run(ctx, props.action);
     if (props.cookiesFile) {
         std::string bytes;
