@@ -44,7 +44,7 @@ android = "assets/android/res"  # 可选：PNG 或 Android res/ mipmap 目录
 platform = "android"
 ui = "compose"
 abis = ["arm64-v8a"]            # 可选值："arm64-v8a"、"armeabi-v7a"、"x86_64"
-android = { network = true, multicast = false, audio_settings = false, all_files_access = false, cxx_runtime = false, min_sdk = 26 }
+android = { network = true, multicast = false, audio_settings = false, all_files_access = false, install_packages = false, cxx_runtime = false, min_sdk = 26 }
 
 [targets.wearos]
 platform = "wearos"
@@ -63,6 +63,7 @@ android = { standalone = true, min_sdk = 26 }
 | `multicast` | Android / Wear OS | 声明 `CHANGE_WIFI_MULTICAST_STATE`，用于局域网设备发现（mDNS/SSDP）。 |
 | `audio_settings` | Android / Wear OS | 声明 `MODIFY_AUDIO_SETTINGS` 权限。 |
 | `all_files_access` | Android | 声明 `MANAGE_EXTERNAL_STORAGE`（运行时调用 `bern::platform::ask_all_files` 引导授权）。 |
+| `install_packages` | Android | 声明 `REQUEST_INSTALL_PACKAGES`，允许应用通过 `bern::platform::open_path` 拉起系统安装器安装本地 APK。 |
 | `cxx_runtime` | Android / Wear OS | 当原生 C++ 依赖需要时，从 NDK 打包 `libc++_shared.so`。 |
 | `standalone` | Wear OS | 写入 `com.google.android.wearable.standalone` 元数据（默认 `true`）。 |
 | `min_sdk` | Android / Wear OS | 设置 Gradle 的 `minSdk` 与 NDK 目标 API 级别（范围 `26`–`36`，Android 与 Wear OS 默认均为 `26`；上架 Google Play 的 Wear OS 应用可设为 `30` 或更高）。 |

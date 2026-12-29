@@ -44,7 +44,7 @@ android = "assets/android/res"  # Optional: PNG or Android res/ mipmap folder
 platform = "android"
 ui = "compose"
 abis = ["arm64-v8a"]            # Valid values: "arm64-v8a", "armeabi-v7a", "x86_64"
-android = { network = true, multicast = false, audio_settings = false, all_files_access = false, cxx_runtime = false, min_sdk = 26 }
+android = { network = true, multicast = false, audio_settings = false, all_files_access = false, install_packages = false, cxx_runtime = false, min_sdk = 26 }
 
 [targets.wearos]
 platform = "wearos"
@@ -63,6 +63,7 @@ android = { standalone = true, min_sdk = 26 }
 | `multicast` | Android / Wear OS | Adds `CHANGE_WIFI_MULTICAST_STATE` for LAN discovery (mDNS/SSDP). |
 | `audio_settings` | Android / Wear OS | Adds `MODIFY_AUDIO_SETTINGS`. |
 | `all_files_access` | Android | Declares `MANAGE_EXTERNAL_STORAGE` (prompted at runtime via `bern::platform::ask_all_files`). |
+| `install_packages` | Android | Declares `REQUEST_INSTALL_PACKAGES` so the app can invoke the system installer for local APK files via `bern::platform::open_path`. |
 | `cxx_runtime` | Android / Wear OS | Bundles `libc++_shared.so` from the NDK when native C++ dependencies require it. |
 | `standalone` | Wear OS | Sets `com.google.android.wearable.standalone` metadata (defaults to `true`). |
 | `min_sdk` | Android / Wear OS | Sets `minSdk` in Gradle and the NDK target API level (`26`–`36`, defaults to `26` on both Android and Wear OS; set `30` or higher for Google Play Wear OS submissions). |
