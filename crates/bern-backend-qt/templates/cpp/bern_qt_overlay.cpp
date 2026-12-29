@@ -442,8 +442,8 @@ public:
         setMouseTracking(true);
     }
 
-    void UpdateSlots(QPoint const& globalTopLeft, QSize const& size, std::vector<Slot> slots) {
-        m_slots = std::move(slots);
+    void UpdateSlots(QPoint const& globalTopLeft, QSize const& size, std::vector<Slot> slotItems) {
+        m_slots = std::move(slotItems);
         if (m_hoveredIdx >= static_cast<int>(m_slots.size())) m_hoveredIdx = -1;
         if (m_pressedIdx >= static_cast<int>(m_slots.size())) m_pressedIdx = -1;
 
@@ -1016,10 +1016,10 @@ private:
             return;
         }
         QRect aligned = bounds.toAlignedRect();
-        std::vector<LockedControlsWindow::Slot> slots;
-        slots.reserve(active.size());
+        std::vector<LockedControlsWindow::Slot> slotItems;
+        slotItems.reserve(active.size());
         for (auto const& [idx, r] : active) {
-            slots.push_back(LockedControlsWindow::Slot{
+            slotItems.push_back(LockedControlsWindow::Slot{
                 m_buttons[idx].id,
                 m_buttons[idx].symbol,
                 r.translated(-aligned.left(), -aligned.top()),
@@ -1028,7 +1028,7 @@ private:
         if (!m_lockedControls) {
             m_lockedControls = new LockedControlsWindow(m_id);
         }
-        m_lockedControls->UpdateSlots(pos() + aligned.topLeft(), aligned.size(), std::move(slots));
+        m_lockedControls->UpdateSlots(pos() + aligned.topLeft(), aligned.size(), std::move(slotItems));
         if (!m_lockedControls->isVisible()) {
             m_lockedControls->show();
         }

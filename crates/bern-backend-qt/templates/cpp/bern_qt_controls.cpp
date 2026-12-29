@@ -88,16 +88,6 @@ QString FileFilterFor(char const* kind) {
     return QStringLiteral("All Files (*)");
 }
 
-QKeySequence ParseShortcut(QString const& raw) {
-    QString s = raw.trimmed();
-    if (s.isEmpty()) return {};
-    s.replace(QStringLiteral("cmd"), QStringLiteral("Ctrl"), Qt::CaseInsensitive);
-    s.replace(QStringLiteral("primary"), QStringLiteral("Ctrl"), Qt::CaseInsensitive);
-    s.replace(QStringLiteral("meta"), QStringLiteral("Ctrl"), Qt::CaseInsensitive);
-    s.replace(QStringLiteral("option"), QStringLiteral("Alt"), Qt::CaseInsensitive);
-    return QKeySequence::fromString(s, QKeySequence::PortableText);
-}
-
 QString FormatKeyEvent(QKeyEvent* ev) {
     int key = ev->key();
     if (key == Qt::Key_Control || key == Qt::Key_Shift || key == Qt::Key_Alt || key == Qt::Key_Meta || key == 0) {
@@ -142,6 +132,16 @@ void PositionPopupRelativeTo(QObject* popup, QQuickItem* anchor, char const* pla
 }
 
 }  // namespace
+
+QKeySequence ParseShortcut(QString const& raw) {
+    QString s = raw.trimmed();
+    if (s.isEmpty()) return {};
+    s.replace(QStringLiteral("cmd"), QStringLiteral("Ctrl"), Qt::CaseInsensitive);
+    s.replace(QStringLiteral("primary"), QStringLiteral("Ctrl"), Qt::CaseInsensitive);
+    s.replace(QStringLiteral("meta"), QStringLiteral("Ctrl"), Qt::CaseInsensitive);
+    s.replace(QStringLiteral("option"), QStringLiteral("Alt"), Qt::CaseInsensitive);
+    return QKeySequence::fromString(s, QKeySequence::PortableText);
+}
 
 void PickFileForField(Ctx const& ctx, std::optional<Field> pick, std::optional<Field> save,
     Str const& suggestedName, char const* files, Act const& after) {

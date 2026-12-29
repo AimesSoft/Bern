@@ -452,7 +452,7 @@ void Menu::Item(Ctx const& c, B::MenuItemDef const& def) {
     auto reg = std::make_shared<Win::ShortcutReg>();
     reg->id = win->nextShortcutId++;
     reg->enabled = [itemCtx, en = def.enabled] {
-        return !en || Reactive::Untrack([&] { return Reactive::Truthy(en(itemCtx)); });
+        return !en || Reactive::Untrack([&] { return bern::R::Truthy(en(itemCtx)); });
     };
     reg->trigger = [itemCtx, def] {
         if (def.paste) {
