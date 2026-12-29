@@ -2193,6 +2193,7 @@ QQuickItem* Header(std::shared_ptr<Page> page, TextFn fallback, bool showTitle, 
     bool unifiedChrome = false);
 void PopulateMenu(QMenu* menu, Ctx const& ctx, std::vector<std::optional<MenuItemDef>> const& items,
     bool hideDisabled = false);
+QKeySequence ParseShortcut(QString const& raw);
 void PickFileForField(Ctx const& ctx, std::optional<Field> pick, std::optional<Field> save,
     Str const& suggestedName, char const* files, Act const& after);
 void IsolateSubtreeVisibility(std::vector<QQuickItem*> const& roots, bool visible, Win* win);
