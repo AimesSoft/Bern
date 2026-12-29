@@ -1932,8 +1932,7 @@ mod platform {
                                             );
                                         }
                                         if !props.init_script.is_empty()
-                                            && let Ok(js) =
-                                                CString::new(props.init_script.as_str())
+                                            && let Ok(js) = CString::new(props.init_script.as_str())
                                         {
                                             let script = (api.webkit_user_script_new)(
                                                 js.as_ptr(),

@@ -6762,9 +6762,10 @@ fn winui3_badge_subtle_theme_isolation_and_reorderable_grip_regressions() {
         badge.contains("pill.CornerRadius(xaml::CornerRadius{4, 4, 4, 4});"),
         "Badge must use Fluent 2 rounded rectangle CornerRadius{{4, 4, 4, 4}}:\n{badge}"
     );
+    assert!(widgets.contains("MenuWithState(p, ctx, id, label, icon, look, std::move(state));"));
     let menu_start = widgets
-        .find("inline void Menu(Parent const& p, Ctx const& ctx,")
-        .expect("Menu definition");
+        .find("inline void MenuWithState(Parent const& p, Ctx const& ctx,")
+        .expect("shared Menu trigger definition");
     let menu_end = widgets[menu_start..]
         .find("controls::MenuFlyout flyout;")
         .map(|offset| menu_start + offset)
@@ -9545,7 +9546,7 @@ fn winui3_covering_caption_buttons_keep_awake_and_avoid_button_click_fallthrough
         "win->covering.Peek() <= 0 && win->underBars.Peek() <= 0",
         "WindowManager::IsPointInCaptionButtons(*win, pos)",
         "inline void ButtonClicks(Win* win, controls::Button const& button,",
-        "ButtonClicks(ctx.win, button, run.activate, Run(ctx, props.doubleTap), drag);",
+        "ButtonClicks(ctx.win, button, run.activate, Run(ctx, props.doubleTap), drag, repeat, props.repeatDelay, props.repeatInterval);",
         "if (guard->suppressedGen == gen) guard->suppressed = false;",
         "if (state->suppressedGen == gen) state->suppressed = false;",
     ] {
