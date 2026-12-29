@@ -1580,13 +1580,54 @@ class BernBridge(context: Context) {
 
     private fun openPath(value: String) {
         val parsed = Uri.parse(value)
+        var fileName: String? = null
         val uri = if (parsed.scheme == "content") parsed else {
             val file = if (parsed.scheme == "file") File(requireNotNull(parsed.path)) else File(value)
             require(file.exists()) { "The file no longer exists" }
             require(file.isFile) { "Export this folder to a location selected in Files before opening it" }
+            fileName = file.name
             androidx.core.content.FileProvider.getUriForFile(application, "${application.packageName}.bern.files", file)
         }
-        val type = documents.getType(uri) ?: "application/octet-stream"
+        val detected = documents.getType(uri)
+        val type = if (!detected.isNullOrBlank() && detected != "application/octet-stream") {
+            detected
+        } else {
+            val displayName = fileName ?: runCatching {
+                documents.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                    if (cursor.moveToFirst()) cursor.getString(0) else null
+                }
+            }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/')
+            val ext = displayName?.substringAfterLast('.', "")?.lowercase(Locale.ROOT).orEmpty()
+            val mapped = if (ext.isNotEmpty()) {
+                android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+                    ?.takeUnless { it == "application/octet-stream" }
+            } else {
+                null
+            }
+            mapped ?: if (ext == "apk") "application/vnd.android.package-archive" else "application/octet-stream"
+        }
+        if (type == "application/vnd.android.package-archive" &&
+            android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O
+        ) {
+            val declared = application.packageManager
+                .getPackageInfo(application.packageName, android.content.pm.PackageManager.GET_PERMISSIONS)
+                .requestedPermissions
+            check(declared?.contains(android.Manifest.permission.REQUEST_INSTALL_PACKAGES) == true) {
+                "The Android target does not declare install_packages"
+            }
+            if (!application.packageManager.canRequestPackageInstalls()) {
+                val settings = android.content.Intent(
+                    android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:${application.packageName}"),
+                ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                try {
+                    application.startActivity(settings)
+                } catch (_: android.content.ActivityNotFoundException) {
+                    error("This device does not support installing packages from external sources")
+                }
+                error("Allow installing apps from this source in Settings, then try again")
+            }
+        }
         val intent = android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
             setDataAndType(uri, type)
             // Grant only this selected document, never a URI prefix.

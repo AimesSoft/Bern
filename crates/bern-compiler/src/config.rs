@@ -2495,6 +2495,7 @@ mod tests {
         let options = target.android.unwrap();
         assert!(options.network && options.multicast);
         assert!(!options.all_files_access);
+        assert!(!options.install_packages);
 
         let files = target_config(
             "phone".into(),
@@ -2503,6 +2504,14 @@ mod tests {
         );
         assert!(errors.is_empty(), "{errors:?}");
         assert!(files.android.unwrap().all_files_access);
+
+        let install = target_config(
+            "phone".into(),
+            parse("platform = 'android'\nandroid = { install_packages = true }"),
+            &mut errors,
+        );
+        assert!(errors.is_empty(), "{errors:?}");
+        assert!(install.android.unwrap().install_packages);
 
         let default = target_config("phone".into(), parse("platform = 'android'"), &mut errors);
         assert!(default.android.is_none());

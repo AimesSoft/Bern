@@ -630,6 +630,9 @@ pub struct AndroidOptions {
     /// storage, by path, once the user allows it
     /// (`bern::platform::ask_all_files`).
     pub all_files_access: bool,
+    /// Declares `REQUEST_INSTALL_PACKAGES` so the application can launch the
+    /// system installer for local APK files via `bern::platform::open_path`.
+    pub install_packages: bool,
     /// The engine links C++ code against the NDK's shared runtime, which the
     /// app then carries as `libc++_shared.so`.
     pub cxx_runtime: bool,
