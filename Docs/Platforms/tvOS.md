@@ -71,7 +71,7 @@ Useful debugging environment variables:
   - `Shortcut` maps remote buttons without needing a visible control: `escape` maps to Menu/Back, `space` maps to Play/Pause, and arrow keys fire when focus cannot move further in that direction.
   - On full-screen media screens where controls are hidden, a full-screen focus target lets directional arrows act as seek/skip shortcuts.
 - **Windows and overlays**: Secondary windows open as `fullScreenCover`; `Popover` opens as a sheet; `Table` lowers to a single-column list of focusable row buttons.
-- **Media and SVG**: Custom `MediaKernel` receives a `CAMetalLayer` and `CADisplayLink` frame clock. Animated `Svg` compiles to pure-Rust `BSVG` bytecode (no WebKit dependency); static SVGs rasterize to PNGs.
+- **Media and SVG**: `bern::now_playing` integrates with `MPNowPlayingInfoCenter`, `MPRemoteCommandCenter`, and `AVAudioSession` on tvOS so Control Center and remote media commands stay in sync. Custom `MediaKernel` receives a `CAMetalLayer` and `CADisplayLink` frame clock. Animated `Svg` compiles to pure-Rust `BSVG` bytecode (no WebKit dependency); static SVGs rasterize to PNGs.
 - **Unavailable capabilities**: `file_pick`, `paste:`, `WebPage`, `MenuBar`, `StatusItem`, `wheel`, `slider_hover`, `scroll_browsing`, `bound_blur`, and runtime alternate icons are not available on tvOS. Keep pointer-only UI inside non-`tv` `Adaptive` branches so `bern check --target tvos` stays clean.
 - **Native views**: Co-located SwiftUI/UIKit tvOS views mount via `NativeView(tvos: "...")`. See [Native views](../Topics/Native-Views.md).
 

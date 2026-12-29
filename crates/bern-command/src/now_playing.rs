@@ -69,7 +69,12 @@ pub fn take_commands() -> Vec<Command> {
 
 /// Show `now` as what plays, or that nothing plays.
 pub fn update(now: Option<&NowPlaying>) {
-    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "watchos"))]
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "watchos",
+        target_os = "tvos"
+    ))]
     apple::update(now.cloned());
     #[cfg(target_os = "windows")]
     windows_smtc::update(now.cloned());
@@ -81,6 +86,7 @@ pub fn update(now: Option<&NowPlaying>) {
         target_os = "macos",
         target_os = "ios",
         target_os = "watchos",
+        target_os = "tvos",
         target_os = "windows",
         target_os = "linux",
         target_os = "android"
@@ -190,9 +196,14 @@ mod android {
     }
 }
 
-/// macOS, iOS and watchOS: `MPNowPlayingInfoCenter` and
+/// macOS, iOS, watchOS and tvOS: `MPNowPlayingInfoCenter` and
 /// `MPRemoteCommandCenter`, used on the main thread.
-#[cfg(any(target_os = "macos", target_os = "ios", target_os = "watchos"))]
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "watchos",
+    target_os = "tvos"
+))]
 mod apple {
     use super::{Command, NowPlaying, push};
     use block2::RcBlock;
@@ -244,7 +255,7 @@ mod apple {
                 like.setEnabled(false);
             },
         }
-        #[cfg(any(target_os = "ios", target_os = "watchos"))]
+        #[cfg(any(target_os = "ios", target_os = "watchos", target_os = "tvos"))]
         unsafe {
             session()
         };
@@ -314,7 +325,7 @@ mod apple {
             };
             Some(Retained::into_super(Retained::into_super(artwork)))
         }
-        #[cfg(any(target_os = "ios", target_os = "watchos"))]
+        #[cfg(any(target_os = "ios", target_os = "watchos", target_os = "tvos"))]
         {
             use objc2::msg_send;
             use objc2::runtime::AnyClass;
@@ -386,9 +397,9 @@ mod apple {
         let _ = MPRemoteCommand::class();
     }
 
-    /// iOS and watchOS play on behind the lock screen and show their
+    /// iOS, watchOS and tvOS play on behind the system UI and show their
     /// controls only for a playback session.
-    #[cfg(any(target_os = "ios", target_os = "watchos"))]
+    #[cfg(any(target_os = "ios", target_os = "watchos", target_os = "tvos"))]
     unsafe fn session() {
         use objc2_avf_audio::{AVAudioSession, AVAudioSessionCategoryPlayback};
         static ACTIVE: Once = Once::new();

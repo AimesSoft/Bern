@@ -100,7 +100,7 @@ target/bern/wearos/bin/tasks --engine wearos window screenshot --output wear.png
 - **应用专属外部目录**：`bern::platform::external_files_dir()` 调用 `Context.getExternalFilesDir(null)`，首次调用时由系统自动创建 `<共享存储>/Android/data/<包名>/files` 且无需运行时存储权限；外部存储不可用或只读时返回 `None`。
 - **动态切换应用图标**：`[app.alternate_icons]` 自动生成 `<activity-alias>`，运行时通过 `WindowSet(icon:)` 切换桌面入口图标。
 - **横竖屏锁定**：`Window(landscape: true)` 可在手机与平板上将 Activity 锁定为横屏。
-- **Android TV**：运行时根据系统 TV 模式或 leanback 特性自动识别，启用 `Layout(size: tv)`、`window.tv`、`font(tv:)`、方向键焦点（`default_focus: true`）与遥控器 `Shortcut`（`escape` 对应返回，`space` 对应播放/暂停，方向键在焦点边缘触发）。
+- **Android TV**：运行时根据系统 TV 模式或 leanback 特性自动识别，启用 `Layout(size: tv)`、`window.tv`、`font(tv:)`、带 `TabAccessory` 的浮层侧边导航抽屉、方向键焦点（`default_focus: true`、列表行/开关/导航项焦点高亮以及 `Slider` 方向键步进）与遥控器 `Shortcut`（`escape` 对应返回，`space` 对应播放/暂停，方向键在焦点边缘触发）。
 - **Wear OS**：所有可达的 `Adaptive` 块必须包含 `Layout(size: watch)`（`B401`），非手表分支在编译期裁剪。支持旋钮滚动、右滑返回、纯 Rust 动态 `Svg`（`BSVG`）与进程内 `javascript = true`。
 - **低内存设备与自适应图片缓存**：启动时读取 `ActivityManager.isLowRamDevice`（暴露为 `window.low_ram`）与 `ActivityManager.memoryClass`，按设备可用堆内存动态决定图片内存缓存上限，并在低内存手机、电视与手表上采用更克制的缓存策略。在低内存或启用 `reduce_motion` 时，图片解码与展示也会优先降低内存占用并跳过高开销的模糊与淡入淡出过渡。
 - **原生视图**：可通过 `NativeView(android: "...")`（或 `wearos: "..."`）挂载同仓的 Jetpack Compose / Android 视图。详见 [原生视图](../Topics/Native-Views.md)。

@@ -20,7 +20,7 @@ ttf-parser = "0.25"
 
 # The system credential stores behind `secrets`, and the system's now
 # playing behind `now_playing`.
-[target.'cfg(any(target_os = "macos", target_os = "ios", target_os = "watchos"))'.dependencies]
+[target.'cfg(any(target_os = "macos", target_os = "ios", target_os = "watchos", target_os = "tvos"))'.dependencies]
 security-framework = "3"
 objc2 = "0.6"
 block2 = "0.6"
@@ -39,7 +39,7 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
 ] }
 objc2-media-player = { version = "0.3", default-features = false, features = ["objc2-app-kit"] }
 
-[target.'cfg(any(target_os = "ios", target_os = "watchos"))'.dependencies]
+[target.'cfg(any(target_os = "ios", target_os = "watchos", target_os = "tvos"))'.dependencies]
 objc2-avf-audio = { version = "0.3", default-features = false, features = ["std", "AVAudioSession", "AVAudioSessionTypes"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]

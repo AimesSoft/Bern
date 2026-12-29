@@ -172,6 +172,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -1098,6 +1102,7 @@ fun BernTableRow(
             Modifier
                 .fillMaxWidth()
                 .background(if (chosen == true) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
+                .bernTelevisionFocus(RoundedCornerShape(12.dp))
                 .combinedClickable(
                     onClick = {
                         if (primary != null) {
@@ -1175,7 +1180,7 @@ fun BernSwitch(
     }
     // Without its label shown, the control alone, named by it.
     if (labelHidden) {
-        val named = modifier.semantics { contentDescription = label }
+        val named = modifier.bernTelevisionFocus(CircleShape).semantics { contentDescription = label }
         if (checkbox) Checkbox(checked = value, onCheckedChange = onChange, modifier = named)
         else Switch(checked = value, onCheckedChange = onChange, modifier = named, colors = switchColors)
         return
@@ -1183,6 +1188,7 @@ fun BernSwitch(
     Row(
         modifier
             .fillMaxWidth()
+            .bernTelevisionFocus(RoundedCornerShape(12.dp))
             .toggleable(value = value, role = if (checkbox) Role.Checkbox else Role.Switch, onValueChange = onChange)
             .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1196,6 +1202,37 @@ fun BernSwitch(
             Switch(checked = value, onCheckedChange = null, colors = switchColors)
         }
     }
+}
+
+@Composable
+private fun Modifier.bernTelevisionSlider(
+    value: Double,
+    min: Double,
+    max: Double,
+    step: Double?,
+    vertical: Boolean,
+    onChange: (Double) -> Unit,
+    onCommit: (() -> Unit)?,
+): Modifier {
+    if (!BernHost.television) return this
+    return this
+        .bernTelevisionFocus(RoundedCornerShape(16.dp))
+        .onPreviewKeyEvent { event ->
+            if (event.type != KeyEventType.KeyDown || max <= min) return@onPreviewKeyEvent false
+            val direction = when (event.nativeKeyEvent.keyCode) {
+                android.view.KeyEvent.KEYCODE_DPAD_RIGHT -> if (vertical) 0 else 1
+                android.view.KeyEvent.KEYCODE_DPAD_LEFT -> if (vertical) 0 else -1
+                android.view.KeyEvent.KEYCODE_DPAD_UP -> if (vertical) 1 else 0
+                android.view.KeyEvent.KEYCODE_DPAD_DOWN -> if (vertical) -1 else 0
+                else -> 0
+            }
+            if (direction == 0) return@onPreviewKeyEvent false
+            val delta = if (step != null && step > 0.0) step else (max - min) / 20.0
+            val next = (value + direction * delta).coerceIn(min, max)
+            onChange(next)
+            onCommit?.invoke()
+            true
+        }
 }
 
 @Composable
@@ -1257,6 +1294,7 @@ fun BernSlider(
                                 rotationZ = -90f
                                 transformOrigin = TransformOrigin(0f, 0f)
                             }
+                            .bernTelevisionSlider(value, min, max, step, true, onChange, onCommit)
                             .bernSliderHover(onHover),
                     )
                 }
@@ -1275,7 +1313,10 @@ fun BernSlider(
                 valueRange = min.toFloat()..max.toFloat(),
                 steps = steps,
                 onValueChangeFinished = onCommit,
-                modifier = Modifier.weight(1f).bernSliderHover(onHover),
+                modifier = Modifier
+                    .weight(1f)
+                    .bernTelevisionSlider(value, min, max, step, false, onChange, onCommit)
+                    .bernSliderHover(onHover),
             )
             if (maxIcon != null) Icon(maxIcon, contentDescription = null)
         }
@@ -2219,7 +2260,10 @@ fun Modifier.bernMenuPress(open: () -> Unit): Modifier = pointerInput(Unit) {
 fun BernNavLink(onClick: () -> Unit, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     val inRows = LocalBernInRows.current
     Row(
-        modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onClick)
+        modifier
+            .fillMaxWidth()
+            .bernTelevisionFocus(RoundedCornerShape(12.dp))
+            .clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = if (inRows) 0.dp else 16.dp, vertical = if (inRows) 0.dp else 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -2381,12 +2425,18 @@ private object BernRailScope : RowScope {
     override fun Modifier.alignBy(alignmentLineBlock: (androidx.compose.ui.layout.Measured) -> Int): Modifier = this
 }
 
-/// The tabs as Android TV has them: a rail of icons down the side, showing
-/// their labels while the remote stands in it, the page following the tab
-/// the remote stands on.
+/// The tabs as Android TV has them: a collapsed icon rail beside the
+/// pages that opens as a modal drawer over the content while the remote
+/// stands in it, so opening the drawer never reflows the page. Focus
+/// highlights destinations; pressing select switches the page.
 @Composable
-private fun BernTabRail(content: @Composable () -> Unit, bar: @Composable RowScope.() -> Unit) {
+private fun BernTabRail(
+    content: @Composable () -> Unit,
+    accessory: (@Composable () -> Unit)?,
+    bar: @Composable RowScope.() -> Unit,
+) {
     var open by remember { mutableStateOf(false) }
+    val barTop = remember { mutableFloatStateOf(Float.POSITIVE_INFINITY) }
     val target = if (open) 216.dp else 80.dp
     val reduce = bernReduceMotion()
     val widthState = if (reduce) {
@@ -2394,22 +2444,52 @@ private fun BernTabRail(content: @Composable () -> Unit, bar: @Composable RowSco
     } else {
         androidx.compose.animation.core.animateDpAsState(target, label = "rail")
     }
-    Row(Modifier.fillMaxSize()) {
-        Column(
-            Modifier
-                .layout { measurable, constraints ->
-                    val w = widthState.value.roundToPx().coerceIn(constraints.minWidth, constraints.maxWidth)
-                    val placeable = measurable.measure(constraints.copy(minWidth = w, maxWidth = w))
-                    layout(w, placeable.height) { placeable.placeRelative(0, 0) }
+    CompositionLocalProvider(LocalBernBarTop provides barTop) {
+        Box(Modifier.fillMaxSize()) {
+            Box(Modifier.fillMaxSize().padding(start = 80.dp)) {
+                Box(Modifier.fillMaxSize()) { content() }
+                if (accessory != null) {
+                    Box(
+                        Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(start = 24.dp, end = 24.dp, bottom = 14.dp)
+                            .widthIn(max = 560.dp)
+                            .fillMaxWidth()
+                            .onGloballyPositioned { barTop.floatValue = it.boundsInRoot().top },
+                    ) { accessory() }
                 }
-                .fillMaxHeight()
-                .onFocusChanged { open = it.hasFocus }
-                .padding(horizontal = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
-        ) {
-            CompositionLocalProvider(LocalBernTabRail provides open) { BernRailScope.bar() }
+            }
+            if (open) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .zIndex(1f)
+                        .background(Color.Black.copy(alpha = 0.42f)),
+                )
+            }
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .zIndex(2f)
+                    .layout { measurable, constraints ->
+                        val w = widthState.value.roundToPx().coerceIn(constraints.minWidth, constraints.maxWidth)
+                        val placeable = measurable.measure(constraints.copy(minWidth = w, maxWidth = w))
+                        layout(w, placeable.height) { placeable.placeRelative(0, 0) }
+                    }
+                    .fillMaxHeight()
+                    .onFocusChanged { open = it.hasFocus },
+                shape = RoundedCornerShape(topEnd = if (open) 20.dp else 0.dp, bottomEnd = if (open) 20.dp else 0.dp),
+                color = if (open) MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.96f) else Color.Transparent,
+                shadowElevation = if (open) 12.dp else 0.dp,
+            ) {
+                Column(
+                    Modifier.fillMaxSize().padding(horizontal = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
+                ) {
+                    CompositionLocalProvider(LocalBernTabRail provides open) { BernRailScope.bar() }
+                }
+            }
         }
-        Box(Modifier.weight(1f).fillMaxHeight()) { content() }
     }
 }
 
@@ -2465,7 +2545,7 @@ fun BernTabs(
     bar: @Composable RowScope.() -> Unit,
 ) {
     if (BernHost.television) {
-        BernTabRail(content, bar)
+        BernTabRail(content, accessory, bar)
     } else if (floating && LocalBernWindow.current.short) {
         BernSideTabs(content, accessory, bar)
     } else if (floating) {
@@ -2524,6 +2604,18 @@ fun BernTabs(
 /// floating bar.
 @Composable
 fun BernTabAccessory(content: @Composable () -> Unit) {
+    if (BernHost.television) {
+        Surface(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
+            tonalElevation = 4.dp,
+            shadowElevation = 8.dp,
+        ) {
+            Box(Modifier.heightIn(min = 56.dp).padding(horizontal = 12.dp, vertical = 4.dp), contentAlignment = Alignment.CenterStart) { content() }
+        }
+        return
+    }
     val floating = LocalBernFloatingTabs.current
     Surface(
         modifier = Modifier.fillMaxWidth().padding(horizontal = if (floating) 20.dp else 12.dp, vertical = 6.dp),
@@ -2568,9 +2660,6 @@ fun RowScope.BernTabItem(
                 .background(backing)
                 .onFocusChanged {
                     focused = it.isFocused
-                    // Moving along the rail, not falling into it when what
-                    // had the focus went away.
-                    if (it.isFocused && rail && !selected) onClick()
                 }
                 .clickable(role = androidx.compose.ui.semantics.Role.Tab, onClick = onClick)
                 .semantics { this.selected = selected; contentDescription = label }
