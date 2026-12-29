@@ -176,6 +176,7 @@ fun BernWindowRoot(
     immersive: Boolean = false,
     idleEnabled: Boolean = true,
     landscape: Boolean? = null,
+    keepScreenOn: Boolean = false,
     unified: Boolean = false,
     borderless: Boolean = false,
     content: @Composable () -> Unit,
@@ -193,6 +194,14 @@ fun BernWindowRoot(
         if (idleEnabled) snapshotFlow { context.idleWait(idleAfter) }.collectLatest { wait ->
             context.idle = false
             if (wait != null) { delay((wait * 1000).toLong()); context.idle = true }
+        }
+    }
+    val view = LocalView.current
+    val keepAwake = keepScreenOn && onTop
+    DisposableEffect(view, context.slot, keepAwake) {
+        BernScreenWakeLock.setActive(view, context.slot, keepAwake)
+        onDispose {
+            BernScreenWakeLock.setActive(view, context.slot, false)
         }
     }
     DisposableEffect(context) {

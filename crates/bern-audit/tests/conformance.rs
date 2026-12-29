@@ -60,7 +60,7 @@ fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
 // =========================================================================
 
 #[test]
-fn l0_canonical_spec_matrix_loads_all_121_components_and_82_features() {
+fn l0_canonical_spec_matrix_loads_all_121_components_and_83_features() {
     let matrix = SpecMatrix::canonical();
     assert_eq!(
         matrix.components.len(),
@@ -69,8 +69,8 @@ fn l0_canonical_spec_matrix_loads_all_121_components_and_82_features() {
     );
     assert_eq!(
         matrix.features.len(),
-        82,
-        "expected 82 canonical TargetDescriptor features"
+        83,
+        "expected 83 canonical TargetDescriptor features"
     );
     assert!(!matrix.motion_props.is_empty());
     assert!(!matrix.placement_props.is_empty());
@@ -487,7 +487,7 @@ fn l1_static_scan_computes_coverage_and_detects_keep_native_signals() {
     assert_eq!(cov.components.total, 121);
     assert_eq!(cov.components.supported, 22);
     assert_eq!(cov.components.missing.len(), 99);
-    assert_eq!(cov.features.total, 82);
+    assert_eq!(cov.features.total, 83);
     assert_eq!(cov.features.supported, 2);
     assert_eq!(report.verdict, AuditVerdict::Pass);
 

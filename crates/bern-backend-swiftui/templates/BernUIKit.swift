@@ -1427,6 +1427,7 @@ struct BernWindowBehavior: ViewModifier {
     /// On a phone: landscape while true, portrait while false; `nil` lets
     /// the window follow the device.
     var landscape: Bool? = nil
+    var keepScreenOn: Bool = false
     var minWidth: Double? = nil
     var minHeight: Double? = nil
     var maxWidth: Double? = nil
@@ -1443,6 +1444,7 @@ struct BernWindowBehavior: ViewModifier {
     var persistFrame: Bool = false
     var hoverLeaveDelay: Double? = nil
     @State private var timer = BernIdleTimer()
+    @State private var screenWakeToken = BernScreenWakeToken()
     #if os(iOS)
     @State private var pointerHider = BernPointerHider()
     #endif
@@ -1472,10 +1474,15 @@ struct BernWindowBehavior: ViewModifier {
             }
             #endif
             .onContinuousHover { _ in touched() }
-            .onAppear { touched() }
+            .onAppear {
+                touched()
+                screenWakeToken.setRequested(keepScreenOn)
+            }
             .onChange(of: idleEnabled) { _, _ in touched() }
+            .onChange(of: keepScreenOn) { _, on in screenWakeToken.setRequested(on) }
             .onDisappear {
                 timer.stop(context)
+                screenWakeToken.stop()
                 #if os(iOS)
                 pointerHider.attach(to: nil, hidden: false)
                 #endif
@@ -1485,6 +1492,95 @@ struct BernWindowBehavior: ViewModifier {
     private func touched() {
         guard idleEnabled, let idleAfter else { timer.stop(context); return }
         timer.reset(context, after: idleAfter)
+    }
+}
+
+@MainActor
+private enum BernScreenWakeLock {
+    private static var activeTokens: Set<UUID> = []
+
+    static func setActive(_ active: Bool, id: UUID) {
+        if active {
+            activeTokens.insert(id)
+        } else {
+            activeTokens.remove(id)
+        }
+        UIApplication.shared.isIdleTimerDisabled = !activeTokens.isEmpty
+    }
+}
+
+@MainActor
+final class BernScreenWakeToken {
+    private let id = UUID()
+    private var requested = false
+    private var appActive = true
+    private nonisolated(unsafe) var observers: [NSObjectProtocol] = []
+
+    deinit {
+        for observer in observers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        let id = self.id
+        Task { @MainActor in
+            BernScreenWakeLock.setActive(false, id: id)
+        }
+    }
+
+    func setRequested(_ on: Bool) {
+        requested = on
+        if on {
+            if observers.isEmpty {
+                appActive = UIApplication.shared.applicationState == .active
+                ensureObservers()
+            }
+        } else {
+            for observer in observers {
+                NotificationCenter.default.removeObserver(observer)
+            }
+            observers.removeAll()
+        }
+        sync()
+    }
+
+    func stop() {
+        requested = false
+        for observer in observers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        observers.removeAll()
+        BernScreenWakeLock.setActive(false, id: id)
+    }
+
+    private func ensureObservers() {
+        guard observers.isEmpty else { return }
+        let center = NotificationCenter.default
+        let become = center.addObserver(
+            forName: UIApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.appActive = true
+                self?.sync()
+            }
+        }
+        observers.append(become)
+        for name in [
+            UIApplication.willResignActiveNotification,
+            UIApplication.didEnterBackgroundNotification,
+        ] {
+            let obs = center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.appActive = false
+                    self?.sync()
+                }
+            }
+            observers.append(obs)
+        }
+    }
+
+    private func sync() {
+        BernScreenWakeLock.setActive(requested && appActive, id: id)
     }
 }
 

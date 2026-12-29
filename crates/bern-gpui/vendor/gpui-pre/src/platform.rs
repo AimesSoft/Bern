@@ -1499,6 +1499,12 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     #[cfg(all(target_os = "linux", feature = "wayland"))]
     fn set_layer_anchor(&self, _anchor: layer_shell::Anchor) {}
     fn set_input_region(&self, _region: Option<&[Bounds<Pixels>]>) {}
+    /// Inhibit display idle sleep for this window surface when supported natively
+    /// (for example Wayland `zwp_idle_inhibit_manager_v1`). Returns `true` if the
+    /// platform window manages display idle inhibition natively.
+    fn set_keep_screen_on(&self, _enabled: bool) -> bool {
+        false
+    }
     fn window_decorations(&self) -> Decorations {
         Decorations::Server
     }

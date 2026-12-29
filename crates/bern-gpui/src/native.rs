@@ -482,6 +482,31 @@ pub(crate) fn set_window_visible_no_activate(window: &gpui::Window, visible: boo
     }
 }
 
+/// Enable or disable system display-idle inhibition for `win_id`.
+///
+/// On Linux Wayland this first uses `zwp_idle_inhibit_manager_v1` bound to the
+/// window surface; on X11 or compositors without that protocol it falls back to
+/// `org.freedesktop.ScreenSaver` / `org.freedesktop.portal.Inhibit` over D-Bus.
+#[allow(unused_variables)]
+pub(crate) fn set_keep_screen_on(win_id: &str, window: Option<&gpui::Window>, enabled: bool) {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    {
+        if window.is_some_and(|w| w.set_keep_screen_on(enabled)) {
+            linux::set_keep_screen_on_fallback(win_id, false);
+            return;
+        }
+        linux::set_keep_screen_on_fallback(win_id, enabled);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        mac::set_keep_screen_on(win_id, enabled);
+    }
+    #[cfg(target_os = "windows")]
+    {
+        windows_os::set_keep_screen_on(win_id, enabled);
+    }
+}
+
 /// The window buttons of `window` where they are now.
 #[cfg(target_os = "macos")]
 pub(crate) fn lights(window: &gpui::Window) -> Option<Lights> {
@@ -1004,6 +1029,37 @@ mod mac {
         true
     }
 
+    pub(super) fn set_keep_screen_on(win_id: &str, enabled: bool) {
+        use objc2::runtime::ProtocolObject;
+        use objc2_foundation::{NSActivityOptions, NSObjectProtocol, NSProcessInfo, NSString};
+        use std::cell::RefCell;
+        use std::collections::HashMap;
+
+        thread_local! {
+            static ACTIVITIES: RefCell<HashMap<String, Retained<ProtocolObject<dyn NSObjectProtocol>>>> =
+                RefCell::new(HashMap::new());
+        }
+
+        ACTIVITIES.with(|map| {
+            let mut map = map.borrow_mut();
+            let info = NSProcessInfo::processInfo();
+            if enabled {
+                if !map.contains_key(win_id) {
+                    let reason = NSString::from_str("Keeping screen awake");
+                    let token = info.beginActivityWithOptions_reason(
+                        NSActivityOptions::IdleDisplaySleepDisabled,
+                        &reason,
+                    );
+                    map.insert(win_id.to_string(), token);
+                }
+            } else if let Some(token) = map.remove(win_id) {
+                // SAFETY: `token` was returned by `beginActivityWithOptions_reason`
+                // on `NSProcessInfo::processInfo()`.
+                unsafe { info.endActivity(&token) };
+            }
+        });
+    }
+
     pub(super) fn lights(window: &gpui::Window) -> Option<super::Lights> {
         let window = ns_window(window)?;
         let close = window.standardWindowButton(NSWindowButton::CloseButton)?;
@@ -1458,6 +1514,57 @@ mod windows_os {
         }
         true
     }
+
+    pub(super) fn set_keep_screen_on(win_id: &str, enabled: bool) {
+        use std::collections::HashMap;
+        use win32::Win32::Foundation::{CloseHandle, HANDLE};
+        use win32::Win32::System::Power::{
+            PowerClearRequest, PowerCreateRequest, PowerRequestDisplayRequired, PowerSetRequest,
+        };
+        use win32::Win32::System::Threading::{
+            POWER_REQUEST_CONTEXT_SIMPLE_STRING, REASON_CONTEXT, REASON_CONTEXT_0,
+        };
+        use win32::core::PWSTR;
+
+        thread_local! {
+            static REQUESTS: RefCell<HashMap<String, HANDLE>> = RefCell::new(HashMap::new());
+        }
+
+        REQUESTS.with(|map| {
+            let mut map = map.borrow_mut();
+            if enabled {
+                if map.contains_key(win_id) {
+                    return;
+                }
+                let mut reason: Vec<u16> = "Keeping screen awake"
+                    .encode_utf16()
+                    .chain(std::iter::once(0))
+                    .collect();
+                let ctx = REASON_CONTEXT {
+                    Version: 0, // POWER_REQUEST_CONTEXT_VERSION
+                    Flags: POWER_REQUEST_CONTEXT_SIMPLE_STRING,
+                    Reason: REASON_CONTEXT_0 {
+                        SimpleReasonString: PWSTR::from_raw(reason.as_mut_ptr()),
+                    },
+                };
+                // SAFETY: `ctx` points to the live NUL-terminated UTF-16 buffer for the duration of the call.
+                if let Ok(handle) = unsafe { PowerCreateRequest(&ctx) } {
+                    // SAFETY: `handle` is a valid power request handle created above.
+                    if unsafe { PowerSetRequest(handle, PowerRequestDisplayRequired) }.is_ok() {
+                        map.insert(win_id.to_string(), handle);
+                    } else {
+                        let _ = unsafe { CloseHandle(handle) };
+                    }
+                }
+            } else if let Some(handle) = map.remove(win_id) {
+                // SAFETY: `handle` was created by `PowerCreateRequest` and set with `PowerRequestDisplayRequired`.
+                unsafe {
+                    let _ = PowerClearRequest(handle, PowerRequestDisplayRequired);
+                    let _ = CloseHandle(handle);
+                }
+            }
+        });
+    }
 }
 
 /// Linux: GNOME's animation setting, plus X11 window move and capture via
@@ -1664,6 +1771,136 @@ mod linux {
                 });
         });
         REDUCED.load(Ordering::Relaxed)
+    }
+
+    enum InhibitCmd {
+        Set {
+            win_id: String,
+            app_name: String,
+            enabled: bool,
+        },
+    }
+
+    enum InhibitHandle {
+        ScreenSaver(u32),
+        Portal(String),
+    }
+
+    pub(super) fn set_keep_screen_on_fallback(win_id: &str, enabled: bool) {
+        use std::collections::HashMap;
+        use std::sync::{OnceLock, mpsc};
+
+        static TX: OnceLock<mpsc::Sender<InhibitCmd>> = OnceLock::new();
+        if !enabled && TX.get().is_none() {
+            return;
+        }
+        let tx = TX.get_or_init(|| {
+            let (tx, rx) = mpsc::channel::<InhibitCmd>();
+            let _ = std::thread::Builder::new()
+                .name("Bern screen wake lock".into())
+                .spawn(move || {
+                    futures::executor::block_on(async move {
+                        let mut conn: Option<zbus::Connection> = None;
+                        let mut active: HashMap<String, InhibitHandle> = HashMap::new();
+                        while let Ok(InhibitCmd::Set {
+                            win_id,
+                            app_name,
+                            enabled,
+                        }) = rx.recv()
+                        {
+                            if enabled {
+                                if active.contains_key(&win_id) {
+                                    continue;
+                                }
+                                if conn.is_none() {
+                                    conn = zbus::Connection::session().await.ok();
+                                }
+                                let Some(bus) = conn.as_ref() else {
+                                    continue;
+                                };
+                                // Try org.freedesktop.ScreenSaver first, then XDG Desktop Portal Inhibit (flag 8 = Idle).
+                                let cookie = bus
+                                    .call_method(
+                                        Some("org.freedesktop.ScreenSaver"),
+                                        "/org/freedesktop/ScreenSaver",
+                                        Some("org.freedesktop.ScreenSaver"),
+                                        "Inhibit",
+                                        &(app_name.as_str(), "Keeping screen awake"),
+                                    )
+                                    .await
+                                    .ok()
+                                    .and_then(|reply| reply.body().deserialize::<u32>().ok())
+                                    .filter(|c| *c != 0);
+                                if let Some(cookie) = cookie {
+                                    active.insert(win_id, InhibitHandle::ScreenSaver(cookie));
+                                    continue;
+                                }
+                                let mut opts: HashMap<&str, zbus::zvariant::Value<'_>> =
+                                    HashMap::new();
+                                opts.insert(
+                                    "reason",
+                                    zbus::zvariant::Value::from("Keeping screen awake"),
+                                );
+                                let handle = bus
+                                    .call_method(
+                                        Some("org.freedesktop.portal.Desktop"),
+                                        "/org/freedesktop/portal/desktop",
+                                        Some("org.freedesktop.portal.Inhibit"),
+                                        "Inhibit",
+                                        &("", 8u32, opts),
+                                    )
+                                    .await
+                                    .ok()
+                                    .and_then(|reply| {
+                                        reply
+                                            .body()
+                                            .deserialize::<zbus::zvariant::OwnedObjectPath>()
+                                            .ok()
+                                    })
+                                    .map(|p| p.to_string())
+                                    .filter(|p| !p.is_empty());
+                                if let Some(path) = handle {
+                                    active.insert(win_id, InhibitHandle::Portal(path));
+                                }
+                            } else if let Some(handle) = active.remove(&win_id)
+                                && let Some(bus) = conn.as_ref()
+                            {
+                                match handle {
+                                    InhibitHandle::ScreenSaver(cookie) => {
+                                        let _ = bus
+                                            .call_method(
+                                                Some("org.freedesktop.ScreenSaver"),
+                                                "/org/freedesktop/ScreenSaver",
+                                                Some("org.freedesktop.ScreenSaver"),
+                                                "UnInhibit",
+                                                &(cookie,),
+                                            )
+                                            .await;
+                                    }
+                                    InhibitHandle::Portal(path) => {
+                                        let _ = bus
+                                            .call_method(
+                                                Some("org.freedesktop.portal.Desktop"),
+                                                path.as_str(),
+                                                Some("org.freedesktop.portal.Request"),
+                                                "Close",
+                                                &(),
+                                            )
+                                            .await;
+                                    }
+                                }
+                            }
+                        }
+                    });
+                });
+            tx
+        });
+        let app_name = crate::host::host().def.bundle_id.to_string();
+        let _ = tx.send(InhibitCmd::Set {
+            win_id: win_id.to_string(),
+            app_name,
+            enabled,
+        });
     }
 }
 

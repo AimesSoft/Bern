@@ -667,6 +667,7 @@ fn window_catalog(
             "immersive",
             "idle_enabled",
             "landscape",
+            "keep_screen_on",
             "always_on_top",
             "hide_on_deactivate",
             "backdrop",
@@ -759,6 +760,7 @@ fn window_catalog(
             idle_after: window.number("idle_after"),
             idle_enabled: window.expr("idle_enabled").cloned(),
             landscape: window.expr("landscape").cloned(),
+            keep_screen_on: window.expr("keep_screen_on").cloned(),
         });
     }
     if windows

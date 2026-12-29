@@ -135,6 +135,7 @@ pub(crate) const FEATURES: &[&str] = &[
     feature::MODAL_COVER,
     feature::WINDOW_SHORT,
     feature::WINDOW_LANDSCAPE,
+    feature::WINDOW_KEEP_SCREEN_ON,
     feature::SEARCH_PALETTE,
     feature::SIZE_CLASSES,
     feature::TEXT_FORMATS,

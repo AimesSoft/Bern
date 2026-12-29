@@ -301,6 +301,10 @@ pub mod feature {
     /// (a television, a desktop window) lists it as well: there the
     /// property does not apply, and nothing is left to warn about.
     pub const WINDOW_LANDSCAPE: &str = "window_landscape";
+    /// `Window(keep_screen_on:)`: keeps the display awake while true and the
+    /// window is visible and active, releasing the inhibitor automatically on
+    /// deactivation, hiding, minimization or closing.
+    pub const WINDOW_KEEP_SCREEN_ON: &str = "window_keep_screen_on";
     /// `window.short`: the window is shorter than the compact breakpoint.
     pub const WINDOW_SHORT: &str = "window_short";
     /// `TabAccessory`: a bar kept with the tabs over every page.
@@ -408,6 +412,7 @@ pub mod feature {
         FORM_LAYOUT,
         MODAL_COVER,
         WINDOW_LANDSCAPE,
+        WINDOW_KEEP_SCREEN_ON,
         WINDOW_SHORT,
         TAB_ACCESSORY,
         EDGE_GROW,
@@ -1588,6 +1593,7 @@ mod tests {
             idle_after: None,
             idle_enabled: None,
             landscape: None,
+            keep_screen_on: None,
         };
 
         let app = Application {
@@ -1859,6 +1865,7 @@ mod tests {
                     idle_after: None,
                     idle_enabled: None,
                     landscape: None,
+                    keep_screen_on: None,
                 }],
                 accent: None,
                 palette: None,

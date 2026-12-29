@@ -46,6 +46,7 @@ const CHECKS: &[(&str, Check)] = &[
     (feature::GRID_CELLS, grid_cells),
     (feature::WINDOW_SHORT, window_short),
     (feature::WINDOW_LANDSCAPE, window_landscape),
+    (feature::WINDOW_KEEP_SCREEN_ON, window_keep_screen_on),
     (feature::IDLE_CONTROL, idle_control),
     (feature::QUIET_SHORTCUTS, quiet_shortcuts),
     (feature::APP_ICONS, app_icons),
@@ -805,6 +806,28 @@ fn window_landscape(
     if let Some(window) = app.windows.windows.iter().find(|w| w.landscape.is_some()) {
         diagnostics.push(Diagnostic::warning(format!(
             "target `{}` keeps window `{}` in the device's orientation: `landscape` has no effect there",
+            descriptor.id, window.id
+        )));
+    }
+}
+
+fn window_keep_screen_on(
+    descriptor: &TargetDescriptor,
+    app: &Application,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    if let Some(window) = app.windows.windows.iter().find(|w| {
+        w.keep_screen_on.as_ref().is_some_and(|expr| {
+            !matches!(
+                expr.kind,
+                bern_ir::ExprKind::Literal {
+                    value: bern_protocol::Value::Bool(false),
+                }
+            )
+        })
+    }) {
+        diagnostics.push(Diagnostic::warning(format!(
+            "target `{}` does not inhibit display sleep for window `{}`: `keep_screen_on` has no effect there",
             descriptor.id, window.id
         )));
     }

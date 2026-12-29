@@ -2916,6 +2916,109 @@ private struct BernWindowClearContainerModifier: ViewModifier {
     }
 }
 
+@MainActor
+final class BernScreenWakeLock {
+    private var requested = false
+    private weak var window: NSWindow?
+    private nonisolated(unsafe) var token: NSObjectProtocol?
+    private nonisolated(unsafe) var observers: [NSObjectProtocol] = []
+
+    deinit {
+        for observer in observers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        if let active = token {
+            ProcessInfo.processInfo.endActivity(active)
+        }
+    }
+
+    func update(requested: Bool, window: NSWindow?) {
+        let windowChanged = self.window !== window
+        self.requested = requested
+        self.window = window
+        if requested {
+            if windowChanged || observers.isEmpty {
+                reinstallObservers()
+            }
+        } else {
+            removeObservers()
+        }
+        sync()
+    }
+
+    func stop() {
+        requested = false
+        window = nil
+        removeObservers()
+        sync()
+    }
+
+    private func removeObservers() {
+        for observer in observers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        observers.removeAll()
+    }
+
+    private func reinstallObservers() {
+        removeObservers()
+        let center = NotificationCenter.default
+        let appNames: [Notification.Name] = [
+            NSApplication.didBecomeActiveNotification,
+            NSApplication.didResignActiveNotification,
+            NSApplication.didHideNotification,
+        ]
+        for name in appNames {
+            let obs = center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.sync()
+                }
+            }
+            observers.append(obs)
+        }
+        guard let window else { return }
+        let winNames: [Notification.Name] = [
+            NSWindow.didBecomeKeyNotification,
+            NSWindow.didResignKeyNotification,
+            NSWindow.didMiniaturizeNotification,
+            NSWindow.didDeminiaturizeNotification,
+        ]
+        for name in winNames {
+            let obs = center.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.sync()
+                }
+            }
+            observers.append(obs)
+        }
+        let closeObs = center.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.window = nil
+                self?.sync()
+            }
+        }
+        observers.append(closeObs)
+    }
+
+    private func sync() {
+        let want: Bool
+        if let window {
+            want = requested && NSApp.isActive && !NSApp.isHidden && window.isVisible && !window.isMiniaturized && window.isKeyWindow
+        } else {
+            want = false
+        }
+        if want && token == nil {
+            token = ProcessInfo.processInfo.beginActivity(
+                options: .idleDisplaySleepDisabled,
+                reason: "Keeping screen awake"
+            )
+        } else if !want, let active = token {
+            token = nil
+            ProcessInfo.processInfo.endActivity(active)
+        }
+    }
+}
+
 struct BernWindowBehavior: ViewModifier {
     let context: BernWindowContext
     let unified: Bool
@@ -2925,6 +3028,7 @@ struct BernWindowBehavior: ViewModifier {
     var idleEnabled: Bool = true
     /// A phone's orientation; a Mac's window has none to turn.
     var landscape: Bool? = nil
+    var keepScreenOn: Bool = false
     var minWidth: Double? = nil
     var minHeight: Double? = nil
     var maxWidth: Double? = nil
@@ -2941,6 +3045,7 @@ struct BernWindowBehavior: ViewModifier {
     var persistFrame: Bool = false
     var hoverLeaveDelay: Double? = nil
     @State private var monitor = BernEventMonitor()
+    @State private var screenWakeLock = BernScreenWakeLock()
     @State private var hasActiveToolbar = false
     @State private var windowApplyTick = 0
     @State private var appliedInitial = false
@@ -3015,6 +3120,7 @@ struct BernWindowBehavior: ViewModifier {
                 context.platform.hoverLeaveDelay = max(0, hoverLeaveDelay ?? 0)
                 context.platform.onWindowFound = { _ in windowApplyTick &+= 1 }
                 apply(attempts: 20, animateHeight: false)
+                screenWakeLock.update(requested: keepScreenOn, window: context.platform.nsWindow)
                 syncPointerVisibility(hidePointer)
                 if let idleAfter, idleEnabled {
                     monitor.start(context: context, after: idleAfter)
@@ -3023,9 +3129,13 @@ struct BernWindowBehavior: ViewModifier {
             .onDisappear {
                 context.platform.onWindowFound = nil
                 monitor.stop()
+                screenWakeLock.stop()
                 syncPointerVisibility(false)
             }
-            .onChange(of: windowApplyTick) { _, _ in apply(attempts: 0, animateHeight: false) }
+            .onChange(of: windowApplyTick) { _, _ in
+                apply(attempts: 0, animateHeight: false)
+                screenWakeLock.update(requested: keepScreenOn, window: context.platform.nsWindow)
+            }
     }
 
     private func applyAppearanceChanges<V: View>(to content: V) -> some View {
@@ -3061,6 +3171,9 @@ struct BernWindowBehavior: ViewModifier {
             }
             .onChange(of: hidePointer) { _, hidden in
                 syncPointerVisibility(hidden)
+            }
+            .onChange(of: keepScreenOn) { _, on in
+                screenWakeLock.update(requested: on, window: context.platform.nsWindow)
             }
     }
 

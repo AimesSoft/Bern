@@ -298,6 +298,9 @@ pub struct WindowDef {
     pub immersive: Option<fn(&Ctx) -> bool>,
     /// While false, the window is never idle (`idle_enabled`).
     pub idle_enabled: Option<fn(&Ctx) -> bool>,
+    /// While true and the window is active and visible, inhibit system screen
+    /// dimming and idle sleep.
+    pub keep_screen_on: Option<fn(&Ctx) -> bool>,
     /// Whether this window's content tree contains a `WindowDragArea`.
     pub has_drag_area: bool,
     /// While true, hides this window when it loses focus.

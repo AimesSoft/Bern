@@ -106,6 +106,7 @@ const FEATURES: &[&str] = &[
     // orientation, and where a Linux phone turns its screen, Wayland lets
     // an application ask for no orientation.
     feature::WINDOW_LANDSCAPE,
+    feature::WINDOW_KEEP_SCREEN_ON,
     feature::EDGE_GROW,
     feature::DELAYED_APPEAR,
     feature::TOOLBAR_LEADING,

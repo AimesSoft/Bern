@@ -2602,6 +2602,25 @@ object BernResources {
     }
 }
 
+internal object BernScreenWakeLock {
+    private val activeByView = java.util.WeakHashMap<android.view.View, MutableSet<String>>()
+
+    fun setActive(view: android.view.View, slot: String, active: Boolean) {
+        if (active) {
+            val slots = activeByView.getOrPut(view) { mutableSetOf() }
+            slots.add(slot)
+            view.keepScreenOn = true
+        } else {
+            val slots = activeByView[view]
+            slots?.remove(slot)
+            if (slots.isNullOrEmpty()) {
+                activeByView.remove(view)
+                view.keepScreenOn = false
+            }
+        }
+    }
+}
+
 // @bern:wear-skip-start
 // MARK: - Theme and window roots
 
@@ -2884,6 +2903,7 @@ fun BernWindowRoot(
     immersive: Boolean = false,
     idleEnabled: Boolean = true,
     landscape: Boolean? = null,
+    keepScreenOn: Boolean = false,
     unified: Boolean = false,
     borderless: Boolean = false,
     content: @Composable () -> Unit,
@@ -2937,6 +2957,14 @@ fun BernWindowRoot(
                 android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             }
             onDispose {}
+        }
+    }
+    // `keep_screen_on`: prevent system screen timeout while active and on top.
+    val keepAwake = keepScreenOn && onTop
+    DisposableEffect(view, context.slot, keepAwake) {
+        BernScreenWakeLock.setActive(view, context.slot, keepAwake)
+        onDispose {
+            BernScreenWakeLock.setActive(view, context.slot, false)
         }
     }
     DisposableEffect(context) {

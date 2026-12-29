@@ -183,6 +183,7 @@ const FEATURES_BUILT: &[&str] = &[
     bern_target_api::feature::MODAL_COVER,
     // A phone turns to landscape while `landscape` holds.
     bern_target_api::feature::WINDOW_LANDSCAPE,
+    bern_target_api::feature::WINDOW_KEEP_SCREEN_ON,
     bern_target_api::feature::TEXT_FORMATS,
     bern_target_api::feature::WINDOW_SHORT,
     bern_target_api::feature::EDGE_GROW,

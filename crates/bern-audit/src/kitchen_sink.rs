@@ -859,6 +859,7 @@ pub fn build_kitchen_sink_app() -> Application {
         idle_after: None,
         idle_enabled: None,
         landscape: None,
+        keep_screen_on: None,
     };
 
     Application {
@@ -1742,6 +1743,7 @@ fn build_minimal_shell_app() -> Application {
                 idle_after: None,
                 idle_enabled: None,
                 landscape: None,
+                keep_screen_on: None,
             }],
             accent: None,
             palette: None,

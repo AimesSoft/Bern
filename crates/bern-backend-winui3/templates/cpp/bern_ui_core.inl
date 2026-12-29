@@ -101,6 +101,8 @@ struct WindowDef {
     std::function<bool(Ctx const&)> immersive;
     /// `idle_enabled`: idle detection switched on and off by state.
     std::function<bool(Ctx const&)> idleEnabled;
+    /// `keep_screen_on`: prevent system display idle sleep while active & visible.
+    std::function<bool(Ctx const&)> keepScreenOn;
     /// `WindowSet(accent:)`: an index into the accents of `style!`.
     std::function<int(Ctx const&)> accent;
     std::function<std::string(Ctx const&)> palette;
@@ -2084,6 +2086,9 @@ struct Win {
     bool alwaysOnTopActive = false;
     bool hideOnDeactivateActive = false;
     bool hiddenByDeactivate = false;
+    bool keepScreenOnRequested = false;
+    HANDLE displayPowerRequest = nullptr;
+    bool displayPowerActive = false;
     /// Locked/dynamic height in DIPs (used for horizontal-only resize and `dynamic_height`).
     double targetHeightDip = 0.0;
     /// Attached floating strip relationship (never counted in `WindowManager::all`).
@@ -2289,6 +2294,16 @@ struct Win {
     std::shared_ptr<ModalHost> modalHost = std::make_shared<ModalHost>();
 
     WindowDef const& Def() const { return app->windows[kind]; }
+    ~Win() {
+        if (displayPowerRequest) {
+            if (displayPowerActive) {
+                PowerClearRequest(displayPowerRequest, PowerRequestDisplayRequired);
+                displayPowerActive = false;
+            }
+            CloseHandle(displayPowerRequest);
+            displayPowerRequest = nullptr;
+        }
+    }
     Cell<Value>& CellOf(Field field);
     bool Write(Field field, Value const& value);
     void Fail(Failure const& failure);

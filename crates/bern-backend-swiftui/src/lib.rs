@@ -211,6 +211,7 @@ pub(crate) const FEATURES: &[&str] = &[
     bern_target_api::feature::MODAL_COVER,
     bern_target_api::feature::WINDOW_SHORT,
     bern_target_api::feature::WINDOW_LANDSCAPE,
+    bern_target_api::feature::WINDOW_KEEP_SCREEN_ON,
     bern_target_api::feature::SEARCH_PALETTE,
     bern_target_api::feature::SIZE_CLASSES,
     bern_target_api::feature::TEXT_FORMATS,

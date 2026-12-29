@@ -8,6 +8,7 @@
 #include "bern_qt.h"
 
 #include <QBuffer>
+#include <QDateTime>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -20,6 +21,13 @@
 #include <QScreen>
 #include <QStandardPaths>
 #include <QTimer>
+#ifdef QT_DBUS_LIB
+#include <QDBusConnection>
+#include <QDBusInterface>
+#include <QDBusObjectPath>
+#include <QDBusReply>
+#include <QVariantMap>
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -105,6 +113,115 @@ QString AutostartDesktopPath() {
     return dir + QLatin1Char('/') + bundle + QStringLiteral(".desktop");
 }
 
+void ReleaseKeepScreenOn(Win& win) {
+#ifdef QT_DBUS_LIB
+    if (QCoreApplication::instance() != nullptr) {
+        auto bus = QDBusConnection::sessionBus();
+        if (win.screenSaverCookie != 0) {
+            uint cookie = win.screenSaverCookie;
+            win.screenSaverCookie = 0;
+            if (bus.isConnected()) {
+                QDBusInterface ss(
+                    QStringLiteral("org.freedesktop.ScreenSaver"),
+                    QStringLiteral("/org/freedesktop/ScreenSaver"),
+                    QStringLiteral("org.freedesktop.ScreenSaver"),
+                    bus);
+                ss.setTimeout(500);
+                if (ss.isValid()) {
+                    ss.call(QStringLiteral("UnInhibit"), cookie);
+                }
+            }
+        }
+        if (!win.portalInhibitHandle.isEmpty()) {
+            QString handlePath = win.portalInhibitHandle;
+            win.portalInhibitHandle.clear();
+            if (bus.isConnected()) {
+                QDBusInterface req(
+                    QStringLiteral("org.freedesktop.portal.Desktop"),
+                    handlePath,
+                    QStringLiteral("org.freedesktop.portal.Request"),
+                    bus);
+                req.setTimeout(500);
+                if (req.isValid()) {
+                    req.call(QStringLiteral("Close"));
+                }
+            }
+        }
+    } else {
+        win.screenSaverCookie = 0;
+        win.portalInhibitHandle.clear();
+    }
+#endif
+    win.screenInhibited = false;
+}
+
+void SyncKeepScreenOn(Win& win) {
+    bool want = !win.closed && !win.parked && win.keepScreenOnRequested &&
+        win.window && win.window->isVisible() && win.window->isActive() &&
+        !(win.window->windowStates() & Qt::WindowMinimized);
+    if (want == win.screenInhibited) return;
+
+#ifdef QT_DBUS_LIB
+    if (!want) {
+        ReleaseKeepScreenOn(win);
+        return;
+    }
+    qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+    if (win.inhibitRetryAfterMs > nowMs) return;
+
+    auto bus = QDBusConnection::sessionBus();
+    if (!bus.isConnected()) {
+        win.inhibitRetryAfterMs = nowMs + 10000;
+        return;
+    }
+    QString appName = (app && !app->catalog.bundleId.empty())
+        ? Wide(app->catalog.bundleId)
+        : QStringLiteral("bern-app");
+    QString reason = QStringLiteral("Keeping screen awake");
+    // Prefer org.freedesktop.ScreenSaver (KDE Plasma / X11 / Wayland).
+    QDBusInterface ss(
+        QStringLiteral("org.freedesktop.ScreenSaver"),
+        QStringLiteral("/org/freedesktop/ScreenSaver"),
+        QStringLiteral("org.freedesktop.ScreenSaver"),
+        bus);
+    ss.setTimeout(500);
+    if (ss.isValid()) {
+        QDBusReply<uint> reply = ss.call(QStringLiteral("Inhibit"), appName, reason);
+        if (reply.isValid() && reply.value() != 0) {
+            win.screenSaverCookie = reply.value();
+            win.screenInhibited = true;
+            win.inhibitRetryAfterMs = 0;
+            return;
+        }
+    }
+    // Fallback: XDG Desktop Portal Inhibit (flag 8 = Idle).
+    QDBusInterface portal(
+        QStringLiteral("org.freedesktop.portal.Desktop"),
+        QStringLiteral("/org/freedesktop/portal/desktop"),
+        QStringLiteral("org.freedesktop.portal.Inhibit"),
+        bus);
+    portal.setTimeout(500);
+    if (portal.isValid()) {
+        QVariantMap opts;
+        opts.insert(QStringLiteral("reason"), reason);
+        QDBusReply<QDBusObjectPath> reply = portal.call(
+            QStringLiteral("Inhibit"), QString(), static_cast<uint>(8), opts);
+        if (reply.isValid() && !reply.value().path().isEmpty()) {
+            win.portalInhibitHandle = reply.value().path();
+            win.screenInhibited = true;
+            win.inhibitRetryAfterMs = 0;
+            return;
+        }
+    }
+    // Neither ScreenSaver nor Portal Inhibit is available: back off to avoid
+    // repeated synchronous D-Bus stalls on focus/state changes.
+    win.inhibitRetryAfterMs = nowMs + 10000;
+#else
+    (void)want;
+    win.screenInhibited = false;
+#endif
+}
+
 std::string LayoutSizeForWidth(double width) {
     double compact = (app && app->catalog.compactBelow) ? *app->catalog.compactBelow : 600.0;
     double medium = (app && app->catalog.mediumBelow) ? *app->catalog.mediumBelow : 840.0;
@@ -140,6 +257,10 @@ QIcon LoadAppIcon(QString const& explicitPath = QString()) {
 
 // ---------------------------------------------------------------------------
 // Win methods
+
+Win::~Win() {
+    ReleaseKeepScreenOn(*this);
+}
 
 Cell<Value>& Win::CellOf(Field field) {
     auto found = cells.find(field.session);
@@ -742,6 +863,7 @@ static void FinishClose(std::shared_ptr<Win> const& win, bool forceDestroy) {
         win->focused = false;
         win->allowClose = false;
         win->windowShown.Set(false);
+        SyncKeepScreenOn(*win);
         if (win->root) {
             B::IsolateSubtreeVisibility({win->root.data()}, false, win.get());
         }
@@ -779,6 +901,7 @@ static void FinishClose(std::shared_ptr<Win> const& win, bool forceDestroy) {
     win->parked = false;
     win->allowClose = true;
     win->windowShown.Set(false);
+    SyncKeepScreenOn(*win);
     for (auto const& ch : win->attachedChildren) {
         if (ch && !ch->closed) FinishClose(ch, true);
     }
@@ -1282,6 +1405,13 @@ Window {
                 auto cbs = w->onDeactivate;
                 for (auto const& cb : cbs) if (cb && *cb) (*cb)();
             }
+            SyncKeepScreenOn(*w);
+            w->ScheduleReport();
+        }
+    });
+    QObject::connect(qwin, &QQuickWindow::visibleChanged, qwin, [weakWin](bool) {
+        if (auto w = weakWin.lock()) {
+            SyncKeepScreenOn(*w);
             w->ScheduleReport();
         }
     });
@@ -1289,6 +1419,7 @@ Window {
         if (auto w = weakWin.lock()) {
             w->fullscreen.Set((st & Qt::WindowFullScreen) != 0);
             w->maximized.Set((st & Qt::WindowMaximized) != 0);
+            SyncKeepScreenOn(*w);
             w->ScheduleReport();
         }
     });
@@ -1557,6 +1688,22 @@ Window {
                 }
             }
         });
+
+        if (def->keepScreenOn) {
+            Reactive::Run([weakWin, rootCtx] {
+                auto w = weakWin.lock();
+                if (!w || !w->window) return;
+                bool on = w->Def().keepScreenOn(rootCtx);
+                w->keepScreenOnRequested = on;
+                SyncKeepScreenOn(*w);
+            });
+            Reactive::OnCleanup([weakWin] {
+                if (auto w = weakWin.lock()) {
+                    w->keepScreenOnRequested = false;
+                    ReleaseKeepScreenOn(*w);
+                }
+            });
+        }
 
         // Native menu bar if declared on WindowSet (primary standard window only).
         bool hasMenuBar = app && app->menuBar && def->id == app->catalog.primary &&

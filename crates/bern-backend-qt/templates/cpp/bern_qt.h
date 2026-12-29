@@ -315,6 +315,8 @@ struct WindowDef {
     std::function<bool(Ctx const&)> immersive;
     /// `idle_enabled`: idle detection switched on and off by state.
     std::function<bool(Ctx const&)> idleEnabled;
+    /// `keep_screen_on`: prevent system display idle sleep while active & visible.
+    std::function<bool(Ctx const&)> keepScreenOn;
     /// `WindowSet(accent:)`: an index into the accents of `style!`.
     std::function<int(Ctx const&)> accent;
     std::function<std::string(Ctx const&)> palette;
@@ -737,6 +739,11 @@ struct Win {
     bool alwaysOnTopActive = false;
     bool hideOnDeactivateActive = false;
     bool hiddenByDeactivate = false;
+    bool keepScreenOnRequested = false;
+    bool screenInhibited = false;
+    uint32_t screenSaverCookie = 0;
+    QString portalInhibitHandle;
+    qint64 inhibitRetryAfterMs = 0;
     bool wasMaximizedBeforeFullscreen = false;
     bool recordingShortcut = false;
     double targetHeight = 0.0;
@@ -767,6 +774,7 @@ struct Win {
     std::vector<std::shared_ptr<std::function<void()>>> onDeactivate;
 
     WindowDef const& Def() const { return app->windows[kind]; }
+    ~Win();
     Cell<Value>& CellOf(Field field);
     bool Write(Field field, Value const& value);
     void Fail(Failure const& failure);

@@ -110,6 +110,7 @@ mod tests {
         assert!(files.len() >= 10);
         let mut tooltip_state_defs = 0usize;
         let mut tooltip_setter_defs = 0usize;
+        let mut wake_lock_defs = 0usize;
         for file in files {
             let source = String::from_utf8(file.contents).unwrap();
             assert!(!source.contains("androidx.compose.material3"));
@@ -120,8 +121,10 @@ mod tests {
             assert!(!source.contains("/*bern:app-icon-branches*/"));
             tooltip_state_defs += source.matches("val bernTooltipsEnabled =").count();
             tooltip_setter_defs += source.matches("fun setBernTooltipsEnabled(").count();
+            wake_lock_defs += source.matches("object BernScreenWakeLock").count();
         }
         assert_eq!(tooltip_state_defs, 1);
         assert_eq!(tooltip_setter_defs, 1);
+        assert_eq!(wake_lock_defs, 1);
     }
 }

@@ -5989,6 +5989,7 @@ fn borderless_floating_window_attached_strip_hover_and_text_effect_generate_corr
         idle_after: None,
         idle_enabled: None,
         landscape: None,
+        keep_screen_on: None,
     };
 
     let strip = WindowDef {
@@ -6041,6 +6042,7 @@ fn borderless_floating_window_attached_strip_hover_and_text_effect_generate_corr
         idle_after: None,
         idle_enabled: None,
         landscape: None,
+        keep_screen_on: None,
     };
 
     let app = Application {

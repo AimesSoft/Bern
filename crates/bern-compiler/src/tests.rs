@@ -2339,6 +2339,7 @@ fn window_expressions_read_only_sessions_the_window_owns() {
         ", immersive: draft.on",
         ", idle_after: 3, idle_enabled: draft.on",
         ", landscape: draft.on",
+        ", keep_screen_on: draft.on",
     ] {
         let source = wrap("Spacer")
             .replace(

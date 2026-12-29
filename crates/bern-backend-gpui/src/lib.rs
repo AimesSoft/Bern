@@ -116,6 +116,7 @@ const FEATURES: &[&str] = &[
     feature::QUIET_SHORTCUTS,
     feature::DIALOG_WINDOWS,
     feature::WINDOW_LANDSCAPE,
+    feature::WINDOW_KEEP_SCREEN_ON,
     feature::WINDOW_SHORT,
     feature::CAPSULE_CONTROLS,
     feature::ICON_LABELS,

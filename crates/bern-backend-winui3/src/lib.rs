@@ -185,6 +185,7 @@ const FEATURES: &[&str] = &[
     // orientation; a tablet turns its whole screen, as an iPad keeps its
     // own with `landscape` too.
     bern_target_api::feature::WINDOW_LANDSCAPE,
+    bern_target_api::feature::WINDOW_KEEP_SCREEN_ON,
     bern_target_api::feature::TEXT_FORMATS,
     bern_target_api::feature::EDGE_GROW,
     bern_target_api::feature::DELAYED_APPEAR,

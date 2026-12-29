@@ -577,9 +577,23 @@ fn evaluate_close(def: &'static WindowDef, win: &Rc<Win>) -> Option<CloseCheck> 
     Some(check(&ctx))
 }
 
+fn sync_keep_screen_on(win: &Win, window: &gpui::Window) {
+    let want = !win.cleaned_up.get()
+        && win.keep_screen_on.get()
+        && window.is_window_active()
+        && crate::native::window_facts(window, false).visibility == 0;
+    if win.applied_keep_screen_on.get() != want {
+        win.applied_keep_screen_on.set(want);
+        crate::native::set_keep_screen_on(&win.id, Some(window), want);
+    }
+}
+
 fn cleanup_closed(win: &Win, cx: &mut App) {
     if !win.take_cleanup() {
         return;
+    }
+    if win.applied_keep_screen_on.replace(false) {
+        crate::native::set_keep_screen_on(&win.id, None, false);
     }
     OPEN_DIALOGS.with(|dialogs| {
         dialogs
@@ -1114,6 +1128,13 @@ impl Render for WindowView {
         }
         if let Some(immersive) = self.def.immersive {
             self.win.immersive.set(immersive(&ctx));
+        }
+        if let Some(keep_screen_on) = self.def.keep_screen_on {
+            self.win.keep_screen_on.set(keep_screen_on(&ctx));
+            sync_keep_screen_on(&self.win, window);
+        } else if self.win.applied_keep_screen_on.get() {
+            self.win.keep_screen_on.set(false);
+            sync_keep_screen_on(&self.win, window);
         }
         if let Some(hide_on_deactivate) = self.def.hide_on_deactivate {
             let on = hide_on_deactivate(&ctx);
@@ -2420,6 +2441,7 @@ fn open_with_anchor(
             let act_win = Rc::clone(&win);
             cx.observe_window_activation(window, move |_, window, cx| {
                 cx.notify();
+                sync_keep_screen_on(&act_win, window);
                 let prev_vis = act_win.last_facts.get().map(|f| f.visibility);
                 report_facts(&act_win, def, window, 1, false);
                 let now_vis = act_win.last_facts.get().map(|f| f.visibility);
@@ -2439,6 +2461,7 @@ fn open_with_anchor(
             // Keep reported facts in sync when the user resizes or moves.
             let bnd_win = Rc::clone(&win);
             cx.observe_window_bounds(window, move |_, window, cx| {
+                sync_keep_screen_on(&bnd_win, window);
                 let prev_vis = bnd_win.last_facts.get().map(|f| f.visibility);
                 report_facts(&bnd_win, def, window, 1, false);
                 let now_vis = bnd_win.last_facts.get().map(|f| f.visibility);
