@@ -1356,13 +1356,24 @@ extension View {
 
     /// Before iOS 26.1, each page keeps the bar at its bottom, above the
     /// tab bar, on a material capsule; tvOS, whose tabs are at the top,
-    /// always does.
+    /// always does, inside a focus section with overscan margins.
     @ViewBuilder func bernTabAccessoryInset(_ shown: Bool, _ accessory: AnyView) -> some View {
         if bernTabAccessoryIsSystem {
             self
         } else {
             safeAreaInset(edge: .bottom) {
                 if shown {
+                    #if os(tvOS)
+                    accessory
+                        .environment(\.bernOnBar, true)
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 10)
+                        .frame(maxWidth: 760)
+                        .background(.regularMaterial, in: Capsule())
+                        .focusSection()
+                        .padding(.horizontal, 80)
+                        .padding(.bottom, 20)
+                    #else
                     accessory
                         .environment(\.bernOnBar, true)
                         .frame(height: 48)
@@ -1370,6 +1381,7 @@ extension View {
                         .background(.regularMaterial, in: Capsule())
                         .padding(.horizontal, 16)
                         .padding(.bottom, 8)
+                    #endif
                 }
             }
         }

@@ -660,7 +660,9 @@ object BernShortcuts {
         if (event.type != KeyEventType.KeyDown) return false
         val remote = if (!BernHost.television) null else when (code) {
             android.view.KeyEvent.KEYCODE_BACK -> "escape"
-            android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> "space"
+            android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+            android.view.KeyEvent.KEYCODE_MEDIA_PLAY,
+            android.view.KeyEvent.KEYCODE_MEDIA_PAUSE -> "space"
             else -> null
         }
         val key = remote ?: keyName(code) ?: return false
