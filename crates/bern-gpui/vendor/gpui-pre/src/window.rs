@@ -3259,6 +3259,13 @@ impl Window {
         self.platform_window.set_layer_anchor(anchor);
     }
 
+    /// Inhibit display idle sleep on this window surface when natively supported
+    /// (for example Wayland `zwp_idle_inhibit_manager_v1`). Returns `true` if the
+    /// platform window handled it natively.
+    pub fn set_keep_screen_on(&self, enabled: bool) -> bool {
+        self.platform_window.set_keep_screen_on(enabled)
+    }
+
     /// Start an interactive window resize operation if this window is resizable.
     pub fn start_window_resize(&self, edge: ResizeEdge) {
         if self.is_resizable {

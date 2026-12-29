@@ -591,6 +591,7 @@ struct BernWindowBehavior: ViewModifier {
     let immersive: Bool
     var idleEnabled: Bool = true
     var landscape: Bool? = nil
+    var keepScreenOn: Bool = false
     var minWidth: Double? = nil
     var minHeight: Double? = nil
     var maxWidth: Double? = nil

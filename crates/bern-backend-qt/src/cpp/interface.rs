@@ -900,6 +900,12 @@ int Run(int argc, char** argv) {{
                     self.condition(immersive)
                 ));
             }
+            if let Some(keep_screen_on) = &window.keep_screen_on {
+                out.line(format!(
+                    "w.keepScreenOn = [](Ctx const& c) {{ return {}; }};",
+                    self.condition(keep_screen_on)
+                ));
+            }
             if let Some(palette) = &app.windows.palette {
                 out.line(format!(
                     "w.palette = [](Ctx const& c) {{ return R::AsText({}); }};",

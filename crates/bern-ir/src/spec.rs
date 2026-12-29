@@ -693,6 +693,7 @@ pub const COMPONENTS: &[ComponentSpec] = &[
                 opt("shown", PropKind::Bool),
                 opt("immersive", PropKind::Bool),
                 opt("landscape", PropKind::Bool),
+                opt("keep_screen_on", PropKind::Bool),
                 opt("idle_after", PropKind::Number),
                 opt("idle_enabled", PropKind::Bool),
             ],

@@ -218,6 +218,7 @@ const FEATURES: &[&str] = &[
     feature::WINDOW_SHORT,
     // Not applicable on Linux desktop; declared so cross-platform apps do not warn.
     feature::WINDOW_LANDSCAPE,
+    feature::WINDOW_KEEP_SCREEN_ON,
     feature::TEXT_FORMATS,
     feature::EDGE_GROW,
     feature::DELAYED_APPEAR,

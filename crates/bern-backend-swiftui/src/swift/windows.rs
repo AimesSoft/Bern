@@ -248,6 +248,7 @@ impl Generator<'_> {
                 || window.immersive.is_some()
                 || window.idle_after.is_some()
                 || window.landscape.is_some()
+                || window.keep_screen_on.is_some()
                 || window.max_width.is_some()
                 || window.max_height.is_some()
                 || window.resizable != bern_ir::WindowResizable::Both
@@ -335,6 +336,9 @@ impl Generator<'_> {
                     .map(|e| self.expr(e))
                     .unwrap_or_else(|| "nil".into())
             ));
+            if let Some(expr) = &window.keep_screen_on {
+                args.push(format!("keepScreenOn: {}", self.expr(expr)));
+            }
             if let Some(v) = window.min_width {
                 args.push(format!("minWidth: {}", double(v)));
             }

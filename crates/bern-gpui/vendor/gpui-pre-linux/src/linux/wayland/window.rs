@@ -20,6 +20,7 @@ use wayland_client::{
     protocol::{wl_callback, wl_output, wl_seat, wl_surface},
 };
 use wayland_protocols::ext::background_effect::v1::client::ext_background_effect_surface_v1;
+use wayland_protocols::wp::idle_inhibit::zv1::client::zwp_idle_inhibitor_v1;
 use wayland_protocols::wp::viewporter::client::wp_viewport;
 use wayland_protocols::xdg::decoration::zv1::client::zxdg_toplevel_decoration_v1;
 use wayland_protocols::xdg::shell::client::xdg_popup;
@@ -117,6 +118,8 @@ pub struct WaylandWindowState {
     kde_blur: Option<org_kde_kwin_blur::OrgKdeKwinBlur>,
     background_effects: Option<ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1>,
     viewport: Option<wp_viewport::WpViewport>,
+    keep_screen_on: bool,
+    idle_inhibitor: Option<zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1>,
     outputs: FxHashMap<ObjectId, Output>,
     display: Option<(ObjectId, Output)>,
     globals: Globals,
@@ -742,6 +745,8 @@ impl WaylandWindowState {
             kde_blur: None,
             background_effects: None,
             viewport,
+            keep_screen_on: false,
+            idle_inhibitor: None,
             globals,
             outputs: FxHashMap::default(),
             display: None,
@@ -790,6 +795,24 @@ impl WaylandWindowState {
             self.client_corner_radii,
             self.tiling,
         )
+    }
+
+    fn sync_idle_inhibitor(&mut self) -> bool {
+        let Some(manager) = self.globals.idle_inhibit_manager.as_ref() else {
+            return false;
+        };
+        let want = self.keep_screen_on
+            && self.active
+            && self.visibility == WindowVisibility::Visible;
+        if want && self.idle_inhibitor.is_none() {
+            self.idle_inhibitor =
+                Some(manager.create_inhibitor(&self.surface, &self.globals.qh, ()));
+        } else if !want
+            && let Some(inhibitor) = self.idle_inhibitor.take()
+        {
+            inhibitor.destroy();
+        }
+        true
     }
 
     fn should_uncap_frame_pacing(&self) -> bool {
@@ -1284,6 +1307,10 @@ impl Drop for WaylandWindow {
             viewport.destroy();
         }
 
+        if let Some(inhibitor) = state.idle_inhibitor.take() {
+            inhibitor.destroy();
+        }
+
         // The wl_surface itself should always be destroyed last.
         state.surface.destroy();
 
@@ -1667,6 +1694,9 @@ impl WaylandWindowStatePtr {
                     state.tiling = configure.tiling;
                     let visibility_changed = state.visibility != configure.visibility;
                     state.visibility = configure.visibility;
+                    if visibility_changed {
+                        state.sync_idle_inhibitor();
+                    }
                     state.resizing = configure.resizing;
                     // Limit interactive resizes to once per vblank
                     let throttled = configure.resizing && state.resize_throttle;
@@ -2177,7 +2207,11 @@ impl WaylandWindowStatePtr {
     }
 
     pub fn set_focused(&self, focus: bool) {
-        self.state.borrow_mut().active = focus;
+        {
+            let mut state = self.state.borrow_mut();
+            state.active = focus;
+            state.sync_idle_inhibitor();
+        }
         if !focus {
             self.cancel_paced_timer();
         }
@@ -2739,6 +2773,12 @@ impl PlatformWindow for WaylandWindow {
         if state.surface_state.set_layer_anchor(anchor) {
             state.surface.commit();
         }
+    }
+
+    fn set_keep_screen_on(&self, enabled: bool) -> bool {
+        let mut state = self.borrow_mut();
+        state.keep_screen_on = enabled;
+        state.sync_idle_inhibitor()
     }
 
     fn set_input_region(&self, region: Option<&[Bounds<Pixels>]>) {

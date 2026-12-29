@@ -193,6 +193,7 @@ fn sample_app() -> Application {
         idle_after: None,
         idle_enabled: None,
         landscape: None,
+        keep_screen_on: None,
     };
 
     let mut main = base_window("main");
@@ -823,6 +824,7 @@ fn floating_panels_app() -> Application {
         idle_after: None,
         idle_enabled: None,
         landscape: None,
+        keep_screen_on: None,
     };
 
     let mut main = base_window("main");

@@ -180,6 +180,10 @@ pub(crate) struct Win {
     /// modal stands above it.
     pub(crate) below: gtk::Widget,
     immersive: Cell<bool>,
+    /// Latest reactive `keep_screen_on` value.
+    keep_screen_on: StdCell<bool>,
+    /// Active `GtkApplication::inhibit(..., IDLE, ...)` cookie (`0` when inactive).
+    inhibit_cookie: StdCell<u32>,
     /// Target clamped width/height for dynamic sizing and bounds enforcement.
     target_width: StdCell<Option<i32>>,
     target_height: StdCell<Option<i32>>,
@@ -204,6 +208,17 @@ pub(crate) struct Win {
     /// The `ShortcutInput` waiting for a key: it takes every key meanwhile,
     /// and no shortcut runs.
     pub(crate) recorder: RefCell<Option<Recorder>>,
+}
+
+impl Drop for Win {
+    fn drop(&mut self) {
+        let cookie = self.inhibit_cookie.replace(0);
+        if cookie != 0
+            && let Some(app) = host().application.get()
+        {
+            gtk::prelude::GtkApplicationExt::uninhibit(app, cookie);
+        }
+    }
 }
 
 struct ActiveHold {
@@ -1012,6 +1027,45 @@ impl Win {
                 save_persisted_width(host().def.bundle_id, win.def(), width);
             },
         ));
+    }
+
+    pub(crate) fn sync_keep_screen_on(&self) {
+        let want = self.should_inhibit_idle();
+        let current = self.inhibit_cookie.get();
+        if want && current == 0 {
+            if let Some(app) = host().application.get() {
+                let cookie = gtk::prelude::GtkApplicationExt::inhibit(
+                    app,
+                    Some(&self.window),
+                    gtk::ApplicationInhibitFlags::IDLE,
+                    Some("Keeping screen awake"),
+                );
+                self.inhibit_cookie.set(cookie);
+            }
+        } else if !want && current != 0 {
+            self.inhibit_cookie.set(0);
+            if let Some(app) = host().application.get() {
+                gtk::prelude::GtkApplicationExt::uninhibit(app, current);
+            }
+        }
+    }
+
+    fn should_inhibit_idle(&self) -> bool {
+        if self.closed.get()
+            || !self.keep_screen_on.get()
+            || !self.window.is_visible()
+            || !self.window.is_active()
+        {
+            return false;
+        }
+        let state = self
+            .window
+            .surface()
+            .and_then(|surface| surface.downcast::<gtk::gdk::Toplevel>().ok())
+            .map(|toplevel| toplevel.state())
+            .unwrap_or(gtk::gdk::ToplevelState::empty());
+        !state.contains(gtk::gdk::ToplevelState::MINIMIZED)
+            && !state.contains(gtk::gdk::ToplevelState::SUSPENDED)
     }
 
     pub(crate) fn facts(&self) -> Facts {
@@ -2538,6 +2592,8 @@ pub(crate) fn open_keyed(kind_id: &str, key: &str) -> Result<String, Failure> {
         overlay: overlay.clone(),
         below: toasts.clone().upcast(),
         immersive: Cell::new(false),
+        keep_screen_on: StdCell::new(false),
+        inhibit_cookie: StdCell::new(0),
         target_width: StdCell::new((width > 0).then_some(width)),
         target_height: StdCell::new((height > 0).then_some(height)),
         always_on_top: StdCell::new(None),
@@ -2761,6 +2817,15 @@ pub(crate) fn open_keyed(kind_id: &str, key: &str) -> Result<String, Failure> {
                 // The pointer hides while the window rests immersed.
                 let hidden = on && shown.idle.get();
                 crate::motion::set_widget_cursor_hidden(&shown.window, hidden);
+            });
+        }
+        if let Some(keep_screen_on) = def.keep_screen_on {
+            let at = ctx.clone();
+            let shown = Rc::clone(&win);
+            effect(move || {
+                let on = keep_screen_on(&at);
+                shown.keep_screen_on.set(on);
+                shown.sync_keep_screen_on();
             });
         }
         if let Some(backdrop) = def.backdrop {
@@ -3003,6 +3068,9 @@ pub(crate) fn open_keyed(kind_id: &str, key: &str) -> Result<String, Failure> {
                     win.cancel_hold(None);
                 }
                 win.fullscreen.set(win.window.is_fullscreen());
+                if property == "is-active" || property == "visible" {
+                    win.sync_keep_screen_on();
+                }
                 win.schedule_report();
             }
         });
@@ -3044,6 +3112,7 @@ pub(crate) fn open_keyed(kind_id: &str, key: &str) -> Result<String, Failure> {
             let state = observed.clone();
             toplevel.connect_state_notify(move |_| {
                 if let Some(win) = state.upgrade() {
+                    win.sync_keep_screen_on();
                     win.schedule_report();
                 }
             });
@@ -3295,6 +3364,7 @@ fn park_reusable(win: &Rc<Win>) {
     if win.closed.replace(true) {
         return;
     }
+    win.sync_keep_screen_on();
     win.cancel_hold(None);
     dismiss_dialog(win);
     if let Some(source) = win.persist_timer.borrow_mut().take() {
@@ -3372,6 +3442,7 @@ fn closed(win: &Rc<Win>) {
     if win.closed.replace(true) {
         return;
     }
+    win.sync_keep_screen_on();
     if let Some(source) = win.warm_trim_timer.borrow_mut().take() {
         source.remove();
     }
@@ -4368,6 +4439,7 @@ pub(crate) mod tests {
             idle_after: None,
             immersive: None,
             idle_enabled: None,
+            keep_screen_on: None,
             has_drag_area: false,
             hide_on_deactivate: None,
             multi: false,
@@ -4507,6 +4579,7 @@ pub(crate) mod tests {
             idle_after: None,
             immersive: None,
             idle_enabled: None,
+            keep_screen_on: None,
             has_drag_area,
             hide_on_deactivate: None,
             multi: false,

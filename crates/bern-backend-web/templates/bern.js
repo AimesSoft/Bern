@@ -8361,6 +8361,75 @@ export class WindowManager {
       if (kind.immersive) effect(() => win.element.classList.toggle("bern-immersive", kind.immersive(ctx) === true));
       // Landscape: a phone turns the page while it holds.
       if (kind.landscape) hooks.landscape?.(() => kind.landscape(ctx) === true);
+      // `keep_screen_on`: hold a Screen Wake Lock while requested and the window & tab are active and visible.
+      if (kind.keepScreenOn) {
+        let sentinel = null;
+        let disposed = false;
+        let seq = 0;
+        const tabVisible = cell(typeof document === "undefined" || document.visibilityState === "visible");
+        const tabFocused = cell(typeof document === "undefined" || typeof document.hasFocus !== "function" || document.hasFocus());
+        const releaseLock = () => {
+          seq += 1;
+          const active = sentinel;
+          sentinel = null;
+          if (active && typeof active.release === "function") {
+            try { active.release().catch(() => {}); } catch {}
+          }
+        };
+        const shouldHold = () => {
+          if (disposed || !tabVisible.peek() || !tabFocused.peek()) return false;
+          if (this.active.peek() !== win) return false;
+          if (win.state.peek().visibility !== VISIBLE) return false;
+          if (win.root.classList.contains("bern-hidden-on-deactivate")) return false;
+          return kind.keepScreenOn(ctx) === true;
+        };
+        const syncLock = (want) => {
+          if (disposed || !want) {
+            releaseLock();
+            return;
+          }
+          if (sentinel) return;
+          const wakeLock = typeof navigator !== "undefined" ? navigator.wakeLock : null;
+          if (!wakeLock || typeof wakeLock.request !== "function") return;
+          const ticket = ++seq;
+          try {
+            Promise.resolve(wakeLock.request("screen")).then((lock) => {
+              if (disposed || ticket !== seq || !shouldHold()) {
+                try { lock?.release?.().catch?.(() => {}); } catch {}
+                return;
+              }
+              sentinel = lock;
+              lock?.addEventListener?.("release", () => {
+                if (sentinel === lock) sentinel = null;
+              });
+            }).catch(() => {});
+          } catch {}
+        };
+        const onVisibility = () => tabVisible.set(typeof document === "undefined" || document.visibilityState === "visible");
+        const onFocus = () => tabFocused.set(true);
+        const onBlur = () => tabFocused.set(false);
+        if (typeof document !== "undefined") {
+          document.addEventListener("visibilitychange", onVisibility);
+        }
+        globalThis.addEventListener?.("focus", onFocus);
+        globalThis.addEventListener?.("blur", onBlur);
+        onCleanup(() => {
+          disposed = true;
+          if (typeof document !== "undefined") {
+            document.removeEventListener("visibilitychange", onVisibility);
+          }
+          globalThis.removeEventListener?.("focus", onFocus);
+          globalThis.removeEventListener?.("blur", onBlur);
+          releaseLock();
+        });
+        effect(() => {
+          const want = tabVisible.get() && tabFocused.get() &&
+            this.active.get() === win &&
+            win.state.get().visibility === VISIBLE &&
+            kind.keepScreenOn(ctx) === true;
+          syncLock(want);
+        });
+      }
       // `hide_on_deactivate`: hide the window while the browser tab/window is inactive.
       if (kind.hideOnDeactivate) {
         const deactivated = cell(false);

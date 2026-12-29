@@ -186,6 +186,9 @@ impl Generator<'_> {
         if let Some(landscape) = &window.landscape {
             args.push(format!("landscape = {}", self.expr(landscape)));
         }
+        if let Some(keep_screen_on) = &window.keep_screen_on {
+            args.push(format!("keepScreenOn = {}", self.expr(keep_screen_on)));
+        }
         if matches!(
             window.chrome,
             bern_ir::WindowChrome::Unified | bern_ir::WindowChrome::Borderless

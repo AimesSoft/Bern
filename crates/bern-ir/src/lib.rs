@@ -186,6 +186,7 @@ impl Application {
             &window.immersive,
             &window.idle_enabled,
             &window.landscape,
+            &window.keep_screen_on,
             &window.always_on_top,
             &window.hide_on_deactivate,
             &window.backdrop,
@@ -860,6 +861,10 @@ pub struct WindowDef {
     /// in portrait otherwise; elsewhere it follows the device.
     #[serde(default)]
     pub landscape: Option<Expr>,
+    /// While true and the window is active and visible, inhibit the system's
+    /// automatic screen dimming and idle sleep.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_screen_on: Option<Expr>,
 }
 
 impl WindowDef {

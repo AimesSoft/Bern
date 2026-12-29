@@ -78,6 +78,7 @@ Linux 还额外提供独立的原生 **Qt 6 Quick / QML** 后端（`platform = "
 | `page_search` | 页面里的系统搜索框（不在 `Toolbar` / `Sidebar` 里的 `Search`），结果列在框下 | 支持 | 支持 | 支持 | 支持 | 支持 | 支持 | 支持 |
 | `window_short` | 窗口高度低于紧凑断点（`window.short`），如手机横屏 | 支持 | 支持 | 支持 | 支持 | 支持 | 支持 | 支持 |
 | `window_landscape` | 手机上按状态转为横屏或竖屏（`Window(landscape:)`），如播放器打开时横过来 | 不适用 | 支持 | 不适用 | 支持（浏览器允许锁定方向时） | 支持 | 不适用 | 不适用 |
+| `window_keep_screen_on` | 窗口处于可见并激活状态时阻止系统自动熄屏与显示休眠（`Window(keep_screen_on:)`） | 支持 | 支持 | 支持 | 支持（浏览器支持 Screen Wake Lock 时） | 支持 | 支持 | 支持 |
 | `modal_cover` | 紧凑窗口里铺满整个窗口的模态（`Modal(cover: compact)`），如手机的全屏流程 | 支持 | 支持 | 支持 | 支持 | 支持 | 支持 | 支持 |
 | `form_layout` | 表单版式：`Section(style: plain)` 标题组、行内边距、`Form(gap:, row_height:)` | 支持 | 支持 | 支持 | 支持 | 支持 | 支持 | 支持 |
 | `tab_accessory` | 随页签常驻的一条（`TabAccessory`），如小播放器；iOS 26.1 起为标签栏上方的系统附件 | 支持 | 支持 | 支持 | 支持 | 支持 | 支持 | 支持 |

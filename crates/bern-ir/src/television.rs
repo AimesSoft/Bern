@@ -88,6 +88,7 @@ impl Application {
                 &mut w.immersive,
                 &mut w.idle_enabled,
                 &mut w.landscape,
+                &mut w.keep_screen_on,
                 &mut w.always_on_top,
                 &mut w.hide_on_deactivate,
                 &mut w.backdrop,

@@ -678,6 +678,39 @@ inline void SetAccent(HWND hwnd, AccentState state, DWORD abgr) {
 
 void Show(Win& win);
 void RequestCloseSafely(std::shared_ptr<Win> const& win);
+inline void SyncKeepScreenOn(Win& win, std::optional<bool> visibleOverride = std::nullopt) {
+    bool visible = visibleOverride.value_or(win.hwnd ? (IsWindowVisible(win.hwnd) != FALSE) : false);
+    bool want = !win.closed && !win.hiddenReusable && win.keepScreenOnRequested &&
+        win.hwnd && win.focused && visible && !IsIconic(win.hwnd);
+    if (want) {
+        if (!win.displayPowerRequest) {
+            REASON_CONTEXT ctx{};
+            ctx.Version = POWER_REQUEST_CONTEXT_VERSION;
+            ctx.Flags = POWER_REQUEST_CONTEXT_SIMPLE_STRING;
+            wchar_t reason[] = L"Keeping screen awake";
+            ctx.Reason.SimpleReasonString = reason;
+            HANDLE req = PowerCreateRequest(&ctx);
+            if (req != INVALID_HANDLE_VALUE) {
+                win.displayPowerRequest = req;
+            }
+        }
+        if (win.displayPowerRequest && !win.displayPowerActive) {
+            if (PowerSetRequest(win.displayPowerRequest, PowerRequestDisplayRequired)) {
+                win.displayPowerActive = true;
+            }
+        }
+    } else {
+        if (win.displayPowerRequest && win.displayPowerActive) {
+            PowerClearRequest(win.displayPowerRequest, PowerRequestDisplayRequired);
+            win.displayPowerActive = false;
+        }
+        if (win.closed && win.displayPowerRequest) {
+            CloseHandle(win.displayPowerRequest);
+            win.displayPowerRequest = nullptr;
+        }
+    }
+}
+
 void Ended(std::shared_ptr<Win> const& win);
 inline void PlaceHeader(Win& win);
 inline void KeepBelowOverlay(Win const& win);
@@ -1146,6 +1179,7 @@ inline bool Handle(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam, LRESUL
         UpdateUnifiedActive(*win, active);
 #endif
         win->ScheduleReport();
+        SyncKeepScreenOn(*win);
         if (win->focused) {
             Snapshot::Schedule();
             bern::pictures::TryAgain();
@@ -1229,6 +1263,7 @@ inline bool Handle(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam, LRESUL
 #endif
         if (!win->attachedChildren.empty()) RepositionAttached(*win);
         win->presenterDirty = true;
+        SyncKeepScreenOn(*win);
         if (!win->movingOrSizing || !win->waits.empty()) win->ScheduleReport();
         return false;
     case WM_SHOWWINDOW:
@@ -1242,6 +1277,7 @@ inline bool Handle(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam, LRESUL
             if (visible) RepositionAttached(*win);
         }
         win->presenterDirty = true;
+        SyncKeepScreenOn(*win, wparam != FALSE);
         if (!win->movingOrSizing || !win->waits.empty()) win->ScheduleReport();
         return false;
     case WM_STYLECHANGED:
@@ -1256,6 +1292,7 @@ inline bool Handle(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam, LRESUL
     case WM_MOVE:
     case WM_WINDOWPOSCHANGED:
         if (!win->attachedChildren.empty()) RepositionAttached(*win);
+        SyncKeepScreenOn(*win);
         if (!win->movingOrSizing || !win->waits.empty()) win->ScheduleReport();
         return false;
     case WM_DESTROY:
@@ -5250,6 +5287,21 @@ inline void Mount(std::shared_ptr<Win> const& win, controls::Grid const& host, s
             Reactive::OnCleanup([] { HideCursor(false); });
 #endif
         }
+        if (def.keepScreenOn) {
+            auto keepScreenOn = def.keepScreenOn;
+            Reactive::Run([raw, keepScreenOn, ctx] {
+                bool on = keepScreenOn(ctx);
+                Reactive::Untrack([&] {
+                    raw->keepScreenOnRequested = on;
+                    SyncKeepScreenOn(*raw);
+                    return 0;
+                });
+            });
+            Reactive::OnCleanup([raw] {
+                raw->keepScreenOnRequested = false;
+                SyncKeepScreenOn(*raw, false);
+            });
+        }
     });
 }
 
@@ -6869,6 +6921,7 @@ inline void HideReusable(std::shared_ptr<Win> const& win) {
     win->focused = false;
     win->allowClose = false;
     win->windowShown.Set(false);
+    SyncKeepScreenOn(*win, false);
     if (win->root) {
         if (auto xamlRoot = win->root.XamlRoot()) {
             for (auto const& popup : media::VisualTreeHelper::GetOpenPopupsForXamlRoot(xamlRoot)) {
@@ -6936,6 +6989,7 @@ inline void Ended(std::shared_ptr<Win> const& win) {
         win->hoverPollTimerId = 0;
     }
     win->closed = true;
+    SyncKeepScreenOn(*win);
     ++win->reusableTrimGen;
     if (win->windowSurfaces) win->windowSurfaces->Clear();
     win->surfaceGroups.clear();

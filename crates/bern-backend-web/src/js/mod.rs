@@ -480,13 +480,18 @@ impl<'a> Generator<'a> {
                         .as_ref()
                         .map(|e| format!("(ctx) => ({})", self.expr(e)))
                         .unwrap_or_else(|| "null".into());
+                    let keep_screen_on = window
+                        .keep_screen_on
+                        .as_ref()
+                        .map(|e| format!("(ctx) => ({})", self.expr(e)))
+                        .unwrap_or_else(|| "null".into());
                     let hide_on_deactivate = window
                         .hide_on_deactivate
                         .as_ref()
                         .map(|e| format!("(ctx) => ({})", self.expr(e)))
                         .unwrap_or_else(|| "null".into());
                     format!(
-                        "{{ id: {}, title: {}, presentation: \"{presentation}\", settings: {settings}, utility: {utility}, borderless: {borderless}, switcher: {switcher}, resizable: {}, multi: {}, width: {}, height: {}, minWidth: {}, minHeight: {}, initial: {}, render: w_{}, closeCheck: {}, idleAfter: {}, hoverLeaveDelay: {}, idleEnabled: {idle_enabled}, immersive: {immersive}, landscape: {landscape}, hideOnDeactivate: {hide_on_deactivate} }}",
+                        "{{ id: {}, title: {}, presentation: \"{presentation}\", settings: {settings}, utility: {utility}, borderless: {borderless}, switcher: {switcher}, resizable: {}, multi: {}, width: {}, height: {}, minWidth: {}, minHeight: {}, initial: {}, render: w_{}, closeCheck: {}, idleAfter: {}, hoverLeaveDelay: {}, idleEnabled: {idle_enabled}, immersive: {immersive}, landscape: {landscape}, keepScreenOn: {keep_screen_on}, hideOnDeactivate: {hide_on_deactivate} }}",
                         string(&window.id),
                         string(&window.title.key),
                         !settings && window.resizable != WindowResizable::None,
@@ -789,13 +794,18 @@ impl<'a> Generator<'a> {
                     .unwrap_or_else(|| "null".into());
                 let idle_enabled = window.idle_enabled.as_ref().map(|e| format!("(ctx) => ({})", self.expr(e))).unwrap_or_else(|| "null".into());
                 let landscape = window.landscape.as_ref().map(|e| format!("(ctx) => ({})", self.expr(e))).unwrap_or_else(|| "null".into());
+                let keep_screen_on = window
+                    .keep_screen_on
+                    .as_ref()
+                    .map(|e| format!("(ctx) => ({})", self.expr(e)))
+                    .unwrap_or_else(|| "null".into());
                 let hide_on_deactivate = window
                     .hide_on_deactivate
                     .as_ref()
                     .map(|e| format!("(ctx) => ({})", self.expr(e)))
                     .unwrap_or_else(|| "null".into());
                 format!(
-                    "{{ id: {}, title: {}, presentation: \"{presentation}\", settings: {settings}, utility: {utility}, borderless: {borderless}, switcher: {switcher}, resizable: {}, multi: {}, width: {}, height: {}, minWidth: {}, minHeight: {}, initial: {}, render: w_{}, closeCheck: {}, idleAfter: {}, hoverLeaveDelay: {}, idleEnabled: {idle_enabled}, immersive: {immersive}, landscape: {landscape}, hideOnDeactivate: {hide_on_deactivate} }}",
+                    "{{ id: {}, title: {}, presentation: \"{presentation}\", settings: {settings}, utility: {utility}, borderless: {borderless}, switcher: {switcher}, resizable: {}, multi: {}, width: {}, height: {}, minWidth: {}, minHeight: {}, initial: {}, render: w_{}, closeCheck: {}, idleAfter: {}, hoverLeaveDelay: {}, idleEnabled: {idle_enabled}, immersive: {immersive}, landscape: {landscape}, keepScreenOn: {keep_screen_on}, hideOnDeactivate: {hide_on_deactivate} }}",
                     string(&window.id),
                     string(&window.title.key),
                     !settings && window.resizable != WindowResizable::None,

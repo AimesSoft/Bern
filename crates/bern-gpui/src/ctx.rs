@@ -122,6 +122,10 @@ pub struct Win {
     pub(crate) paused: Cell<bool>,
     /// `immersive` holds.
     pub immersive: Cell<bool>,
+    /// `keep_screen_on` holds.
+    pub(crate) keep_screen_on: Cell<bool>,
+    /// Whether display idle sleep inhibition is currently active for this window.
+    pub(crate) applied_keep_screen_on: Cell<bool>,
     /// `hide_on_deactivate` holds.
     pub(crate) hide_on_deactivate: Cell<bool>,
     /// Last `hide_on_deactivate` value applied to the native window.
@@ -195,6 +199,8 @@ impl Win {
             fullscreen: Cell::new(false),
             paused: Cell::new(false),
             immersive: Cell::new(false),
+            keep_screen_on: Cell::new(false),
+            applied_keep_screen_on: Cell::new(false),
             hide_on_deactivate: Cell::new(false),
             applied_hides_on_deactivate: Cell::new(None),
             hidden_by_deactivate: Cell::new(false),

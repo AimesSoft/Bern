@@ -1320,6 +1320,7 @@ impl<'a> Generator<'a> {
         for (name, expr) in [
             ("immersive", &window.immersive),
             ("idle_enabled", &window.idle_enabled),
+            ("keep_screen_on", &window.keep_screen_on),
             ("hide_on_deactivate", &window.hide_on_deactivate),
         ] {
             if let Some(expr) = expr {
@@ -1591,7 +1592,7 @@ impl<'a> Generator<'a> {
                     .unwrap_or_else(|| "None".into());
                 let has_drag_area = app.window_has_drag_area(&window.id);
                 format!(
-                    "b::WindowDef {{ id: {}, title: {}, open: {}, settings: {}, utility: {}, dialog: {}, overlay: {overlay}, width: {}, height: {}, min_width: {}, min_height: {}, unified: {}, borderless: {}, resizable: {}, idle_after: {}, immersive: {}, idle_enabled: {}, has_drag_area: {has_drag_area}, hide_on_deactivate: {}, no_activate: {}, multi: {}, close: {}, engine_fields: &[{}], content: window_{} }},",
+                    "b::WindowDef {{ id: {}, title: {}, open: {}, settings: {}, utility: {}, dialog: {}, overlay: {overlay}, width: {}, height: {}, min_width: {}, min_height: {}, unified: {}, borderless: {}, resizable: {}, idle_after: {}, immersive: {}, idle_enabled: {}, keep_screen_on: {}, has_drag_area: {has_drag_area}, hide_on_deactivate: {}, no_activate: {}, multi: {}, close: {}, engine_fields: &[{}], content: window_{} }},",
                     string(&window.id),
                     string(&window.title.key),
                     window.initial == WindowInitial::Open && window.attach_to.is_none(),
@@ -1612,6 +1613,10 @@ impl<'a> Generator<'a> {
                     },
                     match window.idle_enabled {
                         Some(_) => format!("Some(window_{}_idle_enabled)", window.id),
+                        None => "None".into(),
+                    },
+                    match window.keep_screen_on {
+                        Some(_) => format!("Some(window_{}_keep_screen_on)", window.id),
                         None => "None".into(),
                     },
                     match window.hide_on_deactivate {
