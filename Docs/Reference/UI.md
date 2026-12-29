@@ -409,6 +409,8 @@ On desktop targets, a `Button` can also accept `window_drag: <bool>` (default `f
 
 Both `Button` and `IconButton` accept `repeat: <bool>` (default `false`), with optional `repeat_delay: <seconds>` (default `0.35`, must be `> 0`) and `repeat_interval: <seconds>` (default `0.1`, must be `> 0`). When `repeat` evaluates to `true` and the button is enabled, holding the button pressed fires its action once `repeat_delay` elapses and continues firing every `repeat_interval` without firing an extra click on release. Short taps released before `repeat_delay` and keyboard activation fire once as usual. Releasing, moving off the button, scrolling, losing focus, becoming disabled, or turning `repeat` off stops repetition immediately. On touch targets, repeating buttons suppress touch long-press tooltips while `repeat` is `true` so tooltips do not interrupt held presses. `repeat` cannot be combined with `pick`, `save`, `paste`, `window_drag`, or `DoubleTap`.
 
+On iOS and iPadOS, a control's own long-press context menu takes precedence over both repetition and tooltips. Other buttons in the same window keep their long-press behavior. After a tooltip appears, lifting the finger leaves the button unchanged. The next tap dismisses the tooltip and activates the tapped control normally.
+
 ### Hover
 
 `Hover` tracks pointer hover on its owning element (any pointer event owner, including `Row`, `Column`, `Stack`, `Image`, `Button`, and `NavLink`) without intercepting clicks on child controls. It takes `hovered: <bool draft field>`, an action `=> ...`, or both:
