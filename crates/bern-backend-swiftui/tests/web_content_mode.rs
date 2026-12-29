@@ -252,9 +252,11 @@ fn init_script_is_injected_at_document_start_and_dismantle_pauses_media() {
     let injected = page.find("if !initScript.isEmpty").unwrap();
     let created = page.find("let view = WKWebView").unwrap();
     assert!(injected < created);
-    assert!(page.contains(
-        "source: initScript, injectionTime: .atDocumentStart, forMainFrameOnly: true"
-    ));
+    assert!(
+        page.contains(
+            "source: initScript, injectionTime: .atDocumentStart, forMainFrameOnly: true"
+        )
+    );
     assert!(template.contains("view.pauseAllMediaPlayback(completionHandler: nil)"));
     assert!(template.contains("view.configuration.userContentController.removeAllUserScripts()"));
     assert!(template.contains("view.loadHTMLString(\"\", baseURL: nil)"));
