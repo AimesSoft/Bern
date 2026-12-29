@@ -5349,6 +5349,9 @@ struct BernControlledSlider: View {
     let labelHidden: Bool
     let continuous: Bool
     let commit: (Double) -> Void
+    // Native tracking can keep the edit callback from the start of a drag.
+    // Remember engine updates even while the thumb owns the preview.
+    @State private var latestValue = 0.0
     @State private var preview = 0.0
     @State private var editing = false
     @State private var lastSubmitted: Double?
@@ -5402,8 +5405,9 @@ struct BernControlledSlider: View {
         }
         .modifier(BernSliderLabelHidden(hidden: labelHidden))
         .bernAccentTint()
-        .onAppear { preview = value; lastSubmitted = value }
+        .onAppear { latestValue = value; preview = value; lastSubmitted = value }
         .onChange(of: value) { _, newValue in
+            latestValue = newValue
             guard !editing, pendingCommit == nil else { return }
             if let target = awaitingValue {
                 if abs(newValue - target) <= 1e-6 {
@@ -5457,15 +5461,15 @@ struct BernControlledSlider: View {
 
     private func armAwaiting(_ target: Double) {
         clearAwaiting()
-        guard abs(value - target) > 1e-6 else { return }
+        guard abs(latestValue - target) > 1e-6 else { return }
         awaitingValue = target
         awaitingUntil = ProcessInfo.processInfo.systemUptime + 0.35
         awaitingClearTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 350_000_000)
             guard !Task.isCancelled, !editing, pendingCommit == nil, awaitingValue != nil else { return }
             clearAwaiting()
-            preview = value
-            lastSubmitted = value
+            preview = latestValue
+            lastSubmitted = latestValue
         }
     }
 
@@ -5716,6 +5720,9 @@ struct BernControlledVerticalSlider: View {
     let minimumIcon: String?
     let maximumIcon: String?
     let commit: (Double) -> Void
+    // Native tracking can keep the edit callback from the start of a drag.
+    // Remember engine updates even while the thumb owns the preview.
+    @State private var latestValue = 0.0
     @State private var preview = 0.0
     @State private var editing = false
     @State private var lastSubmitted: Double?
@@ -5745,8 +5752,9 @@ struct BernControlledVerticalSlider: View {
             onEditingChanged: edit
         )
         .bernAccentTint()
-        .onAppear { preview = value; lastSubmitted = value }
+        .onAppear { latestValue = value; preview = value; lastSubmitted = value }
         .onChange(of: value) { _, newValue in
+            latestValue = newValue
             guard !editing, pendingCommit == nil else { return }
             if let target = awaitingValue {
                 if abs(newValue - target) <= 1e-6 {
@@ -5798,15 +5806,15 @@ struct BernControlledVerticalSlider: View {
 
     private func armAwaiting(_ target: Double) {
         clearAwaiting()
-        guard abs(value - target) > 1e-6 else { return }
+        guard abs(latestValue - target) > 1e-6 else { return }
         awaitingValue = target
         awaitingUntil = ProcessInfo.processInfo.systemUptime + 0.35
         awaitingClearTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 350_000_000)
             guard !Task.isCancelled, !editing, pendingCommit == nil, awaitingValue != nil else { return }
             clearAwaiting()
-            preview = value
-            lastSubmitted = value
+            preview = latestValue
+            lastSubmitted = latestValue
         }
     }
 
