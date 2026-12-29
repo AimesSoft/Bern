@@ -422,7 +422,8 @@ fn layers_background_isolation_wrapper_forwarding_and_frame_sink_ffi() {
     for expected in [
         "bool differs = dark != IsDark(c.win);",
         "if (differs && !isQuiet && !isAccent && !hasChildren)",
-        "ColorOf(ctx.win, IsDark(ctx.win), Paint(\"icon.primary\"))",
+        "Ctx const& itemCtx = def.ctx ? *def.ctx : ctx;",
+        "ColorOf(itemCtx.win, IsDark(itemCtx.win), Paint(\"icon.primary\"))",
         "box->LayoutNow();",
         "syncPopupBox();",
     ] {
