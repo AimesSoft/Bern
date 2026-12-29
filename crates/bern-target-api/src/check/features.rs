@@ -821,7 +821,7 @@ fn window_keep_screen_on(
             !matches!(
                 expr.kind,
                 bern_ir::ExprKind::Literal {
-                    value: bern_ir::Value::Bool(false)
+                    value: bern_protocol::Value::Bool(false),
                 }
             )
         })
