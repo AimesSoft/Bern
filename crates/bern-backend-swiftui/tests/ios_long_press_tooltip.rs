@@ -227,7 +227,10 @@ fn ios_long_press_tooltips_compile_for_both_ios_frontends() {
             "BernIOSContextMenuAnchor",
             "isContextMenuSuppressed(at: point, hitView: hitView, in: window)",
             "func bernIOSContextMenuRegion() -> some View",
-            "interaction as? UIContextMenuInteraction",
+            "view.interactions.contains(where: { $0 is UIContextMenuInteraction })",
+            "initialView = touch.view",
+            "longPressRecognizer.trackedTouch?.gestureRecognizers",
+            "recognizer.view === view && recognizer.isEnabled",
             "showsMenuAsPrimaryAction",
             "control.cancelTracking(with: nil)",
             "hasHigherZPosition(hitView, over: anchor, in: window)",
@@ -273,21 +276,70 @@ fn ios_long_press_tooltips_compile_for_both_ios_frontends() {
 
 #[test]
 #[cfg(target_os = "macos")]
-fn ios_tooltip_bubble_frame_prefers_above_flips_on_edges_and_clamps_safe_area() {
-    use std::process::Command;
+fn ios_tooltip_and_repeat_yield_only_to_local_context_menus() {
+    // Run the template's actual filter on a deterministic responder graph.
+    // UIKit can insert non-view responders even with no hardware keyboard.
+    let style = include_str!("../templates/BernStyle.swift");
+    let method = |name: &str| {
+        let start = style.find(name).unwrap();
+        &style[start..start + style[start..].find("\n    }").unwrap() + 6]
+    };
+    let source = [
+        r#"
+class UIResponder { var next: UIResponder? }
+class UIView: UIResponder {
+    var superview: UIView?
+    var interactions: [Any] = []
+}
+class UIWindow: UIView {}
+class UIViewController: UIResponder { var viewIfLoaded: UIView? }
+class UIControl: UIView { var showsMenuAsPrimaryAction = false }
+class UIContextMenuInteraction {}
 
+@main struct MenuTest {
+    static func main() {
+        let window = UIWindow()
+        let root = UIView()
+        let child = UIControl()
+        let controller = UIViewController()
+        let keyboardResponder = UIResponder()
+        root.superview = window
+        root.next = keyboardResponder
+        keyboardResponder.next = controller
+        controller.viewIfLoaded = root
+        root.interactions = [UIContextMenuInteraction()]
+        child.superview = root
+        child.next = root
+        func blocked() -> Bool {
+            hasBlockingContextMenuInteraction(walkingUpFrom: child, stopAt: window)
+        }
+        precondition(!blocked(), "the shared menu bridge must not block unrelated buttons")
+        child.interactions = [UIContextMenuInteraction()]
+        precondition(blocked(), "a local long-press menu must win")
+        child.showsMenuAsPrimaryAction = true
+        precondition(!blocked(), "an idle primary-action menu must not block")
+        controller.viewIfLoaded = nil
+        precondition(blocked(), "a non-root ancestor's own menu must win")
+    }
+"#,
+        method("private static func isHostingRootView("),
+        method("private static func nearestViewController("),
+        method("fileprivate static func hasBlockingContextMenuInteraction("),
+        "}",
+    ]
+    .join("\n");
+    run_swift_test("ios-tooltip-menu", &source);
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn ios_tooltip_bubble_frame_prefers_above_flips_on_edges_and_clamps_safe_area() {
     let style = include_str!("../templates/BernStyle.swift");
     let start = style.find("func bernIOSTooltipBubbleFrame(").unwrap();
     let end = start
         + style[start..]
             .find("\n@MainActor\nprivate final class BernIOSTooltipRegistry")
             .unwrap();
-    let build_root = std::env::var_os("CARGO_TARGET_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| workspace().join("target"));
-    let output = build_root.join("bern-test/ios-tooltip-frame");
-    std::fs::create_dir_all(&output).unwrap();
-
     let source = format!(
         "import CoreGraphics\nimport Foundation\n{}\n{}",
         &style[start..end],
@@ -342,8 +394,20 @@ fn ios_tooltip_bubble_frame_prefers_above_flips_on_edges_and_clamps_safe_area() 
 "#
     );
 
+    run_swift_test("ios-tooltip-frame", &source);
+}
+
+#[cfg(target_os = "macos")]
+fn run_swift_test(name: &str, source: &str) {
+    use std::process::Command;
+
+    let build_root = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| workspace().join("target"));
+    let output = build_root.join("bern-test").join(name);
+    std::fs::create_dir_all(&output).unwrap();
     let file = output.join("main.swift");
-    let executable = output.join("tooltip-frame-test");
+    let executable = output.join(name);
     std::fs::write(&file, source).unwrap();
     let compiled = Command::new("xcrun")
         .args(["swiftc", "-swift-version", "6", "-parse-as-library"])
@@ -360,7 +424,7 @@ fn ios_tooltip_bubble_frame_prefers_above_flips_on_edges_and_clamps_safe_area() 
     let ran = Command::new(&executable).output().unwrap();
     assert!(
         ran.status.success(),
-        "tooltip frame test failed:\n{}",
+        "{name} failed:\n{}",
         String::from_utf8_lossy(&ran.stderr)
     );
 }

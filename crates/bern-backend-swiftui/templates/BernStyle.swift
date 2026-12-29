@@ -14009,6 +14009,9 @@ private final class BernIOSTooltipAnchor: UIView {
 }
 
 private final class BernIOSTooltipLongPressRecognizer: UILongPressGestureRecognizer {
+    private(set) weak var trackedTouch: UITouch?
+    private(set) weak var initialView: UIView?
+
     override init(target: Any?, action: Selector?) {
         super.init(target: target, action: action)
         minimumPressDuration = 0.45
@@ -14021,6 +14024,21 @@ private final class BernIOSTooltipLongPressRecognizer: UILongPressGestureRecogni
             NSNumber(value: UITouch.TouchType.direct.rawValue),
             NSNumber(value: UITouch.TouchType.pencil.rawValue),
         ]
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        if trackedTouch == nil, let touch = touches.first {
+            trackedTouch = touch
+            // UIKit can clear touch.view when the long press cancels delivery.
+            initialView = touch.view
+        }
+        super.touchesBegan(touches, with: event)
+    }
+
+    override func reset() {
+        trackedTouch = nil
+        initialView = nil
+        super.reset()
     }
 }
 
@@ -14952,7 +14970,7 @@ private final class BernIOSTooltipWindowHost: NSObject, UIGestureRecognizerDeleg
             pendingHitView = nil
             guard let resolved else { return }
 
-            cancelUnderlyingPress(from: resolved.hitView, in: window)
+            cancelUnderlyingPress(from: recognizer.initialView ?? resolved.hitView, in: window)
             let feedback = UIImpactFeedbackGenerator(style: .light)
             feedback.prepare()
             feedback.impactOccurred()
@@ -14974,10 +14992,13 @@ private final class BernIOSTooltipWindowHost: NSObject, UIGestureRecognizerDeleg
     /// path once the long-press tooltip has recognized, so lifting the finger after
     /// reading the tooltip never triggers the underlying button action.
     private func cancelUnderlyingPress(from hitView: UIView, in window: UIWindow) {
+        // SwiftUI can attach a button's transient press recognizer to the touch
+        // without listing it in the hosting view's gestureRecognizers. A second
+        // hit test can also land on a different view behind the button.
+        let recognizers = longPressRecognizer.trackedTouch?.gestureRecognizers ?? []
         var current: UIView? = hitView
         while let view = current, view !== window {
             let hasContextMenu = view.interactions.contains(where: { $0 is UIContextMenuInteraction })
-            let hostingRoot = Self.isHostingRootView(view)
             if let control = view as? UIControl, !hasContextMenu {
                 control.cancelTracking(with: nil)
             }
@@ -14986,13 +15007,9 @@ private final class BernIOSTooltipWindowHost: NSObject, UIGestureRecognizerDeleg
             // view, only cancel delegate-less touch recognizers (SwiftUI's
             // button/gesture driver) so the scene-wide context-menu bridge stays
             // intact.
-            if (!hasContextMenu || hostingRoot), let recognizers = view.gestureRecognizers {
-                for recognizer in recognizers where recognizer.isEnabled {
-                    guard recognizer !== longPressRecognizer,
-                          recognizer !== dismissRecognizer else { continue }
-                    if hostingRoot && hasContextMenu && recognizer.delegate != nil {
-                        continue
-                    }
+            if !hasContextMenu || Self.isHostingRootView(view) {
+                for recognizer in recognizers where recognizer.view === view && recognizer.isEnabled {
+                    if hasContextMenu && recognizer.delegate != nil { continue }
                     let state = recognizer.state
                     if state == .began || state == .changed
                         || (state == .possible && recognizer.numberOfTouches > 0) {
@@ -15200,12 +15217,10 @@ private final class BernIOSTooltipWindowHost: NSObject, UIGestureRecognizerDeleg
     /// Identifies a `UIViewController`'s root content view (such as a SwiftUI
     /// hosting view), where SwiftUI installs a single scene-wide
     /// `UIContextMenuInteraction` shared by every view in the hierarchy.
+    /// SwiftUI can insert keyboard responders between the view and its
+    /// controller. Check ownership against the first controller on the chain.
     private static func isHostingRootView(_ view: UIView) -> Bool {
-        guard !(view is UIControl),
-              let controller = view.next as? UIViewController else {
-            return false
-        }
-        return controller.viewIfLoaded === view
+        !(view is UIControl) && nearestViewController(of: view)?.viewIfLoaded === view
     }
 
     /// Yields to any non-hosting-root long-press `UIContextMenuInteraction`
@@ -15219,16 +15234,10 @@ private final class BernIOSTooltipWindowHost: NSObject, UIGestureRecognizerDeleg
     ) -> Bool {
         var current: UIView? = startView
         while let view = current {
-            if !isHostingRootView(view) {
-                for interaction in view.interactions {
-                    guard (interaction as? UIContextMenuInteraction) != nil else {
-                        continue
-                    }
-                    let isPrimaryActionMenu = (view as? UIControl)?.showsMenuAsPrimaryAction ?? false
-                    if !isPrimaryActionMenu {
-                        return true
-                    }
-                }
+            if view.interactions.contains(where: { $0 is UIContextMenuInteraction }),
+               (view as? UIControl)?.showsMenuAsPrimaryAction != true,
+               !isHostingRootView(view) {
+                return true
             }
             if view === window { break }
             current = view.superview
