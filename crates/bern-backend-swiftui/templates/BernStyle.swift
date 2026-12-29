@@ -10708,11 +10708,13 @@ private struct BernCapsuleControl: ViewModifier {
 
     @ViewBuilder func body(content: Content) -> some View {
         #if os(tvOS)
+        let tvPadding: CGFloat = height >= 56 ? 32 : height >= 48 ? 26 : height >= 40 ? 22 : height <= 30 ? 13 : 14
+        let tvFontSize: CGFloat = height >= 56 ? 24 : height >= 48 ? 20 : height >= 40 ? 15 : 13
         content
             .buttonStyle(BernFocusShapeStyle(
                 prominent: prominent, accent: accent ?? .accentColor, circle: false, height: height,
-                padding: height >= 40 ? 22 : height <= 30 ? 13 : 14))
-            .font(height >= 40 ? .system(size: 15, weight: .semibold) : .system(size: 13, weight: .medium))
+                padding: tvPadding))
+            .font(.system(size: tvFontSize, weight: height >= 40 ? .semibold : .medium))
         #else
         let resolved = style?.look(selected: false, hover: hover, pressed: pressed, enabled: enabled)
         let customBg = resolved?.0.background?.resolved(accent: accent, onAccent: onAccent, scheme: scheme)
@@ -12238,8 +12240,27 @@ struct BernNavLink<Value: Hashable, Content: View>: View {
     #endif
 
     var body: some View {
-        #if os(watchOS) || os(tvOS)
+        #if os(watchOS)
         NavigationLink(value: value, label: content)
+        #elseif os(tvOS)
+        if inForm || inList {
+            NavigationLink(value: value, label: content)
+        } else {
+            NavigationLink(value: value) {
+                HStack(spacing: 12) {
+                    content()
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 24)
+                .padding(.vertical, 18)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+            .buttonStyle(BernTvRowButtonStyle())
+        }
         #else
         if inForm || inList {
             NavigationLink(value: value, label: content)
@@ -12271,6 +12292,46 @@ struct BernNavLink<Value: Hashable, Content: View>: View {
         #endif
     }
 }
+
+#if os(tvOS)
+/// Full-width focusable list row style for tvOS `NavigationLink` items outside
+/// a native `Form` or `List`, matching tvOS system row focus behavior instead
+/// of SwiftUI's compact tinted capsule button.
+private struct BernTvRowButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        BernTvRowButton(configuration: configuration)
+    }
+}
+
+private struct BernTvRowButton: View {
+    let configuration: ButtonStyle.Configuration
+    @Environment(\.isFocused) private var focused
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.colorScheme) private var scheme
+    @BernReducedMotion private var reduce
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        configuration.label
+            .foregroundStyle(focused ? Color.black : Color.primary)
+            .environment(\.colorScheme, focused ? .light : scheme)
+            .background {
+                if focused {
+                    shape.fill(Color.white)
+                }
+            }
+            .contentShape(shape)
+            .scaleEffect(configuration.isPressed ? 0.99 : focused ? 1.015 : 1)
+            .shadow(color: .black.opacity(focused ? 0.35 : 0), radius: focused ? 14 : 0, y: focused ? 6 : 0)
+            .opacity(enabled ? 1 : 0.45)
+            .animation(
+                reduce || bernForcedReduceMotion
+                    ? .easeInOut(duration: 0.15)
+                    : .spring(response: 0.3, dampingFraction: focused ? 0.7 : 1),
+                value: focused)
+    }
+}
+#endif
 
 extension View {
     /// An iPhone or iPad field outside a form, which SwiftUI draws as bare
