@@ -1953,6 +1953,7 @@ struct WebPageProps {
     Str cookieDomain;
     Str userAgent;
     Str closeOn;
+    Str initScript;
     Str label;
     Act action;
 };

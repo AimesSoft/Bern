@@ -791,6 +791,7 @@ pub const COMPONENTS: &[(&str, &[&str])] = &[
             "user_agent",
             "content_mode",
             "close_on",
+            "init_script",
             "label",
         ],
     ),
@@ -4265,7 +4266,7 @@ pub fn app() -> b::AppDef {{
                 };
                 let mode = element.keyword("content_mode").unwrap_or("auto");
                 format!(
-                    "b::web_page(c, {}, b::WebPageProps {{ url: {}, cookies_file: {}, cookie_domain: {}, user_agent: {}, content_mode: {}, close_on: {}, label: {} }}, {})",
+                    "b::web_page(c, {}, b::WebPageProps {{ url: {}, cookies_file: {}, cookie_domain: {}, user_agent: {}, content_mode: {}, close_on: {}, init_script: {}, label: {} }}, {})",
                     id(),
                     expr_str("url"),
                     expr_str("cookies_file"),
@@ -4273,6 +4274,7 @@ pub fn app() -> b::AppDef {{
                     expr_str("user_agent"),
                     string(mode),
                     expr_str("close_on"),
+                    expr_str("init_script"),
                     text("label"),
                     self.action(element),
                 )

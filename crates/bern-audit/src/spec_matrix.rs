@@ -706,6 +706,7 @@ pub const BUILTIN_PROPS_FIELDS: &[(&str, &[&str])] = &[
             "user_agent",
             "content_mode",
             "close_on",
+            "init_script",
             "label",
         ],
     ),

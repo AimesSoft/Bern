@@ -93,6 +93,7 @@ impl Generator<'_> {
                 ("cookieDomain", self.text_prop(element, "cookie_domain")),
                 ("userAgent", self.text_prop(element, "user_agent")),
                 ("closeOn", self.text_prop(element, "close_on")),
+                ("initScript", self.text_prop(element, "init_script")),
                 ("label", self.text_prop(element, "label")),
                 ("action", self.action(element)),
             ])

@@ -283,12 +283,13 @@ impl Generator<'_> {
             .map(|action| self.action(action))
             .unwrap_or_else(|| "Unit".into());
         out.line(format!(
-            "BernWebPage({}, {}, {}, {}, {}, {}) {{ {close} }}",
+            "BernWebPage({}, {}, {}, {}, {}, {}, {}) {{ {close} }}",
             text("url"),
             text("cookies_file"),
             text("cookie_domain"),
             text("user_agent"),
             text("close_on"),
+            text("init_script"),
             self.text_prop(element, "label")
                 .unwrap_or_else(|| "null".into()),
         ));

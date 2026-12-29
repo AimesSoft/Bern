@@ -16,11 +16,12 @@ struct BernWebPage: View {
     let userAgent: String
     let contentMode: BernWebContentMode
     let closeOn: String
+    let initScript: String
     let label: String?
     let close: () -> Void
 
     var body: some View {
-        BernWebPageView(url: url, cookiesFile: cookiesFile, cookieDomain: cookieDomain, userAgent: userAgent, contentMode: contentMode, closeOn: closeOn, close: close)
+        BernWebPageView(url: url, cookiesFile: cookiesFile, cookieDomain: cookieDomain, userAgent: userAgent, contentMode: contentMode, closeOn: closeOn, initScript: initScript, close: close)
             .accessibilityLabel(label ?? "")
     }
 }
@@ -75,6 +76,7 @@ private struct BernWebPageView {
     let userAgent: String
     let contentMode: BernWebContentMode
     let closeOn: String
+    let initScript: String
     let close: () -> Void
 
     func makeCoordinator() -> BernWebPageCoordinator { BernWebPageCoordinator() }
@@ -96,6 +98,10 @@ private struct BernWebPageView {
             configuration.userContentController.addUserScript(WKUserScript(
                 source: bernWebCloseScript(closeOn), injectionTime: .atDocumentStart, forMainFrameOnly: true))
         }
+        if !initScript.isEmpty {
+            configuration.userContentController.addUserScript(WKUserScript(
+                source: initScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        }
         let view = WKWebView(frame: .zero, configuration: configuration)
         if !userAgent.isEmpty { view.customUserAgent = userAgent }
         view.uiDelegate = coordinator
@@ -116,16 +122,26 @@ private struct BernWebPageView {
     }
 }
 
+@MainActor
+private func bernDismantleWebView(_ view: WKWebView) {
+    view.stopLoading()
+    if #available(iOS 15.0, macOS 12.0, *) {
+        view.pauseAllMediaPlayback(completionHandler: nil)
+    }
+    view.configuration.userContentController.removeAllUserScripts()
+    view.loadHTMLString("", baseURL: nil)
+}
+
 #if os(macOS)
 extension BernWebPageView: NSViewRepresentable {
     func makeNSView(context: Context) -> WKWebView { makeView(context.coordinator) }
     func updateNSView(_ view: WKWebView, context: Context) { update(view, context.coordinator) }
-    static func dismantleNSView(_ view: WKWebView, coordinator: BernWebPageCoordinator) { view.stopLoading() }
+    static func dismantleNSView(_ view: WKWebView, coordinator: BernWebPageCoordinator) { bernDismantleWebView(view) }
 }
 #else
 extension BernWebPageView: UIViewRepresentable {
     func makeUIView(context: Context) -> WKWebView { makeView(context.coordinator) }
     func updateUIView(_ view: WKWebView, context: Context) { update(view, context.coordinator) }
-    static func dismantleUIView(_ view: WKWebView, coordinator: BernWebPageCoordinator) { view.stopLoading() }
+    static func dismantleUIView(_ view: WKWebView, coordinator: BernWebPageCoordinator) { bernDismantleWebView(view) }
 }
 #endif

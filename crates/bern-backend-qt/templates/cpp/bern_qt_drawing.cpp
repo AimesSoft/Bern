@@ -1436,6 +1436,7 @@ struct WebPageState {
     QString lastCookieDomain;
     QString lastUserAgent;
     QString lastCloseOn;
+    QString lastInitScript;
     bool loadedOnce = false;
     uint64_t loadGen = 0;
     QMetaObject::Connection cookieConn;
@@ -1480,13 +1481,15 @@ void WebPage(Parent const& p, Ctx const& c, WebPageProps props) {
             QString cookieDomain = props.cookieDomain ? props.cookieDomain(c) : QString();
             QString userAgent = props.userAgent ? props.userAgent(c) : QString();
             QString closeOn = props.closeOn ? props.closeOn(c) : QString();
+            QString initScript = props.initScript ? props.initScript(c) : QString();
 
             if (st->loadedOnce &&
                 targetUrl == st->lastUrl &&
                 cookiesFile == st->lastCookiesFile &&
                 cookieDomain == st->lastCookieDomain &&
                 userAgent == st->lastUserAgent &&
-                closeOn == st->lastCloseOn) {
+                closeOn == st->lastCloseOn &&
+                initScript == st->lastInitScript) {
                 return;
             }
 
@@ -1497,12 +1500,17 @@ void WebPage(Parent const& p, Ctx const& c, WebPageProps props) {
                 QMetaObject::invokeMethod(st->web, "applyCloseSelector",
                     Q_ARG(QVariant, QVariant(closeOn)));
             }
+            if (!st->loadedOnce || initScript != st->lastInitScript) {
+                QMetaObject::invokeMethod(st->web, "applyInitScript",
+                    Q_ARG(QVariant, QVariant(initScript)));
+            }
 
             st->lastUrl = targetUrl;
             st->lastCookiesFile = cookiesFile;
             st->lastCookieDomain = cookieDomain;
             st->lastUserAgent = userAgent;
             st->lastCloseOn = closeOn;
+            st->lastInitScript = initScript;
             st->loadedOnce = true;
 
             uint64_t gen = ++st->loadGen;

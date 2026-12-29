@@ -33,21 +33,42 @@ WebEngineView {
         stop()
     }
 
+    property string closeSelector: ""
+    property string initScriptSource: ""
+
+    function rebuildUserScripts() {
+        var scripts = []
+        if (root.closeSelector && root.closeSelector.length > 0) {
+            scripts.push({
+                name: "bern-close-on",
+                sourceCode: "document.addEventListener('click',function(e){var t=e.target;if(t&&t.closest&&t.closest("
+                    + JSON.stringify(root.closeSelector)
+                    + ")){e.stopPropagation();e.preventDefault();location.href='bern-web-page://close'}},true);",
+                injectionPoint: WebEngineScript.DocumentCreation,
+                worldId: WebEngineScript.ApplicationWorld, // Isolated world (1)
+                runsOnSubFrames: false
+            })
+        }
+        if (root.initScriptSource && root.initScriptSource.length > 0) {
+            scripts.push({
+                name: "bern-init-script",
+                sourceCode: root.initScriptSource,
+                injectionPoint: WebEngineScript.DocumentCreation,
+                worldId: WebEngineScript.MainWorld,
+                runsOnSubFrames: false
+            })
+        }
+        root.userScripts.collection = scripts
+    }
+
     function applyCloseSelector(selector) {
-        if (!selector || selector.length === 0) {
-            root.userScripts.collection = []
-            return
-        }
-        var script = {
-            name: "bern-close-on",
-            sourceCode: "document.addEventListener('click',function(e){var t=e.target;if(t&&t.closest&&t.closest("
-                + JSON.stringify(selector)
-                + ")){e.stopPropagation();e.preventDefault();location.href='bern-web-page://close'}},true);",
-            injectionPoint: WebEngineScript.DocumentCreation,
-            worldId: WebEngineScript.ApplicationWorld, // Isolated world (1)
-            runsOnSubFrames: false
-        }
-        root.userScripts.collection = [script]
+        root.closeSelector = selector || ""
+        root.rebuildUserScripts()
+    }
+
+    function applyInitScript(script) {
+        root.initScriptSource = script || ""
+        root.rebuildUserScripts()
     }
 
     onTitleChanged: titleUpdated(title)

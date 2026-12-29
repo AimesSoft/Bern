@@ -398,14 +398,18 @@ mod apple {
     }
 
     /// iOS, watchOS and tvOS play on behind the system UI and show their
-    /// controls only for a playback session.
+    /// controls only for a playback session. Keep any existing `.playback`
+    /// category options (such as mixable playback configured by the caller)
+    /// intact instead of overwriting them.
     #[cfg(any(target_os = "ios", target_os = "watchos", target_os = "tvos"))]
     unsafe fn session() {
         use objc2_avf_audio::{AVAudioSession, AVAudioSessionCategoryPlayback};
         static ACTIVE: Once = Once::new();
         ACTIVE.call_once(|| unsafe {
             let session = AVAudioSession::sharedInstance();
-            if let Some(category) = AVAudioSessionCategoryPlayback {
+            if let Some(category) = AVAudioSessionCategoryPlayback
+                && &*session.category() != category
+            {
                 let _ = session.setCategory_error(category);
             }
             let _ = session.setActive_error(true);

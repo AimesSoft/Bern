@@ -471,6 +471,7 @@ mod webpage {
         pub cookie_domain: Option<Str>,
         pub user_agent: Option<Str>,
         pub close_on: Option<Str>,
+        pub init_script: Option<Str>,
         pub label: Option<Str>,
     }
 
@@ -512,6 +513,16 @@ mod webpage {
             );
             manager.add_script(&webkit6::UserScript::new(
                 &source,
+                webkit6::UserContentInjectedFrames::TopFrame,
+                webkit6::UserScriptInjectionTime::Start,
+                &[],
+                &[],
+            ));
+        }
+        let init_script = text(&props.init_script);
+        if !init_script.is_empty() {
+            manager.add_script(&webkit6::UserScript::new(
+                &init_script,
                 webkit6::UserContentInjectedFrames::TopFrame,
                 webkit6::UserScriptInjectionTime::Start,
                 &[],
