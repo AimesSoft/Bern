@@ -1093,6 +1093,7 @@ enum Md3Editor {
 struct Md3FieldState {
     editor: Md3Editor,
     hooks: Rc<RefCell<Hooks>>,
+    auto_focused: std::cell::Cell<bool>,
     _events: Subscription,
 }
 
@@ -1135,6 +1136,7 @@ impl RenderOnce for Md3TextFieldElement {
                     Md3FieldState {
                         editor: Md3Editor::Lines(editor),
                         hooks,
+                        auto_focused: std::cell::Cell::new(false),
                         _events: events,
                     }
                 }
@@ -1156,6 +1158,7 @@ impl RenderOnce for Md3TextFieldElement {
                     Md3FieldState {
                         editor: Md3Editor::Line(editor),
                         hooks,
+                        auto_focused: std::cell::Cell::new(false),
                         _events: events,
                     }
                 }
@@ -1167,6 +1170,8 @@ impl RenderOnce for Md3TextFieldElement {
         *state.read(cx).hooks.borrow_mut() = self.hooks;
 
         let requested = controls::take_focus_request(&self.key);
+        let auto_focus = props.auto_focus && !state.read(cx).auto_focused.replace(true);
+        let focus_now = requested || auto_focus;
         let value = self.value;
         let sync_value = !self.controlled || !controls::focused(&self.key);
 
@@ -1186,7 +1191,7 @@ impl RenderOnce for Md3TextFieldElement {
                     let prompt = target_prompt.to_owned();
                     input_state.update(cx, |input, cx| input.set_placeholder(prompt, window, cx));
                 }
-                if requested {
+                if focus_now {
                     input_state.update(cx, |input, cx| input.focus(window, cx));
                 }
             }
@@ -1206,7 +1211,7 @@ impl RenderOnce for Md3TextFieldElement {
                     textarea_state
                         .update(cx, |input, cx| input.set_placeholder(prompt, window, cx));
                 }
-                if requested {
+                if focus_now {
                     textarea_state.update(cx, |input, cx| input.focus(window, cx));
                 }
             }

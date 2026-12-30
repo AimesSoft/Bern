@@ -374,9 +374,11 @@ private class BernWearEditText(context: android.content.Context) : EditText(cont
 @Composable
 fun BernTextInput(value: String, onChange: (String) -> Unit, label: String, prompt: String?, kind: String,
     submit: (() -> Unit)?, modifier: Modifier = Modifier, labelHidden: Boolean = false, fontSize: Float? = null,
-    inputFocus: BernWearInputFocus? = null) {
+    inputFocus: BernWearInputFocus? = null, autoFocus: Boolean = false) {
     val change by rememberUpdatedState(onChange)
     val done by rememberUpdatedState(submit)
+    val pageVisible = LocalBernPageVisible.current
+    var didAutoFocus by remember { mutableStateOf(false) }
     val foreground = MaterialTheme.colorScheme.onSurface.toArgb()
     val hint = MaterialTheme.colorScheme.onSurfaceVariant.toArgb()
     Column(modifier.fillMaxWidth()) {
@@ -412,6 +414,10 @@ fun BernTextInput(value: String, onChange: (String) -> Unit, label: String, prom
             field.value(value)
             field.contentDescription = label; field.hint = prompt
             field.setTextColor(foreground); field.setHintTextColor(hint)
+            if (autoFocus && pageVisible && !didAutoFocus) {
+                didAutoFocus = true
+                field.post { field.beginEditing() }
+            }
         })
     }
 }
@@ -426,24 +432,26 @@ fun BernHeldTextInput(
     modifier: Modifier = Modifier,
     labelHidden: Boolean = false,
     inputFocus: BernWearInputFocus? = null,
+    autoFocus: Boolean = false,
 ) {
     val focus = inputFocus ?: remember { BernWearInputFocus() }
     var held by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(focus.focused) { if (!focus.focused) held = null }
-    BernTextInput(held ?: value, { held = it; onChange(it) }, label, prompt, kind, null, modifier, labelHidden, inputFocus = focus)
+    BernTextInput(held ?: value, { held = it; onChange(it) }, label, prompt, kind, null, modifier, labelHidden, inputFocus = focus, autoFocus = autoFocus)
 }
 
 @Composable
 fun BernSearchField(value: String, onChange: (String) -> Unit, prompt: String, submit: (() -> Unit)?,
-    modifier: Modifier = Modifier, width: Dp? = null, height: Dp? = null, fontSize: Float? = null) =
+    modifier: Modifier = Modifier, width: Dp? = null, height: Dp? = null, fontSize: Float? = null,
+    autoFocus: Boolean = false) =
     BernTextInput(value, onChange, prompt, prompt, "text", submit,
         modifier.then(width?.let { Modifier.width(it) } ?: Modifier).then(height?.let { Modifier.height(it) } ?: Modifier),
-        labelHidden = true, fontSize = fontSize)
+        labelHidden = true, fontSize = fontSize, autoFocus = autoFocus)
 
 @Composable
 fun BernSizedSearchField(value: String, onChange: (String) -> Unit, prompt: String, submit: (() -> Unit)?,
-    modifier: Modifier, width: Dp?, height: Dp?, fontSize: Float?) =
-    BernSearchField(value, onChange, prompt, submit, modifier, width, height, fontSize)
+    modifier: Modifier, width: Dp?, height: Dp?, fontSize: Float?, autoFocus: Boolean = false) =
+    BernSearchField(value, onChange, prompt, submit, modifier, width, height, fontSize, autoFocus)
 
 @Composable
 fun BernTableHeadings(chosen: ToggleableState?, chooseAll: (Boolean) -> Unit, headings: @Composable RowScope.() -> Unit) {

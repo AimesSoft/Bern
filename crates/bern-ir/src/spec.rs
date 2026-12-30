@@ -1787,10 +1787,11 @@ pub const COMPONENTS: &[ComponentSpec] = &[
                 opt("kind", PropKind::Keyword(&["plain", "secure", "multiline"])),
                 opt("submit", PropKind::Keyword(&["clear"])),
                 opt("clear_key", PropKind::NumberValue),
+                opt("auto_focus", PropKind::Flag),
                 FEATURE,
             ],
             Children::None,
-            "Text editing bound to a session draft (`value`) or showing engine state (`current`); with `value` the action runs on submit, and with `submit: clear` the draft then empties and the field gives up the keyboard, as a message composer does; with `current` each edit runs the action, in which the same expression is the text typed, and the engine's text does not replace the user's while the field is being edited",
+            "Text editing bound to a session draft (`value`) or showing engine state (`current`); with `value` the action runs on submit, and with `submit: clear` the draft then empties and the field gives up the keyboard, as a message composer does; with `current` each edit runs the action, in which the same expression is the text typed, and the engine's text does not replace the user's while the field is being edited; `auto_focus: true` focuses the field once when it mounts, even when another control already holds focus",
         )
     },
     ComponentSpec {
@@ -1811,9 +1812,10 @@ pub const COMPONENTS: &[ComponentSpec] = &[
                 opt("height", PropKind::Number),
                 opt("font_size", PropKind::Number),
                 opt("suggest", PropKind::Flag),
+                opt("auto_focus", PropKind::Flag),
             ],
             Children::Any,
-            "Search text bound to a session draft; the action runs on submit; children are the results shown below the field while it is in use; with `suggest: true` they show before anything is typed too (on a television, whose search page types with the remote, always); a palette's `width` and `height` size its panel, a field in the page's its field, and `font_size` its text",
+            "Search text bound to a session draft; the action runs on submit; children are the results shown below the field while it is in use; with `suggest: true` they show before anything is typed too (on a television, whose search page types with the remote, always); a palette's `width` and `height` size its panel, a field in the page's its field, and `font_size` its text; `auto_focus: true` focuses the search field once when it mounts, even when another control already holds focus",
         )
     },
     ComponentSpec {
@@ -3547,5 +3549,56 @@ mod icon_decoration_tests {
             is_root: false,
         };
         assert!(check_shape(&text).is_empty());
+    }
+
+    #[test]
+    fn text_input_and_search_accept_auto_focus_flag() {
+        for kind in ["TextInput", "Search"] {
+            let spec = component(kind).expect("component spec exists");
+            let prop = spec.prop("auto_focus").expect("auto_focus prop exists");
+            assert!(!prop.required);
+            assert_eq!(prop.kind, PropKind::Flag);
+        }
+        for kind in ["Button", "IconButton"] {
+            let spec = component(kind).expect("button spec exists");
+            assert!(spec.prop("auto_focus").is_none());
+            assert_eq!(
+                spec.prop("default_focus").map(|p| p.kind),
+                Some(PropKind::Flag)
+            );
+        }
+        let text_value = ElementShape {
+            name: "TextInput",
+            props: vec!["id", "label", "value", "auto_focus"],
+            keywords: vec![("auto_focus", "true")],
+            has_template: false,
+            children: None,
+            has_action: false,
+            parent: None,
+            is_root: false,
+        };
+        assert!(check_shape(&text_value).is_empty());
+        let text_current = ElementShape {
+            name: "TextInput",
+            props: vec!["id", "label", "current", "auto_focus"],
+            keywords: vec![("auto_focus", "true")],
+            has_template: false,
+            children: None,
+            has_action: true,
+            parent: None,
+            is_root: false,
+        };
+        assert!(check_shape(&text_current).is_empty());
+        let search = ElementShape {
+            name: "Search",
+            props: vec!["id", "value", "auto_focus"],
+            keywords: vec![("auto_focus", "true")],
+            has_template: false,
+            children: Some(Vec::new()),
+            has_action: false,
+            parent: None,
+            is_root: false,
+        };
+        assert!(check_shape(&search).is_empty());
     }
 }

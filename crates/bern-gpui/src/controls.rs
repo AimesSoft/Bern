@@ -1645,6 +1645,15 @@ pub struct InputProps {
     pub font_size: Option<f32>,
     /// Without its own border and background, inside a panel that has them.
     pub bare: bool,
+    /// Focus the field once when it mounts (`auto_focus`).
+    pub auto_focus: bool,
+}
+
+impl InputProps {
+    pub fn auto_focus(mut self, auto_focus: bool) -> Self {
+        self.auto_focus = auto_focus;
+        self
+    }
 }
 
 thread_local! {
@@ -1738,6 +1747,7 @@ enum Editor {
 struct FieldState {
     editor: Editor,
     hooks: Rc<RefCell<Hooks>>,
+    auto_focused: std::cell::Cell<bool>,
     _events: Subscription,
 }
 
@@ -1814,6 +1824,7 @@ impl RenderOnce for TextField {
                     FieldState {
                         editor: Editor::Lines(editor),
                         hooks,
+                        auto_focused: std::cell::Cell::new(false),
                         _events: events,
                     }
                 }
@@ -1832,6 +1843,7 @@ impl RenderOnce for TextField {
                     FieldState {
                         editor: Editor::Line(editor),
                         hooks,
+                        auto_focused: std::cell::Cell::new(false),
                         _events: events,
                     }
                 }
@@ -1848,6 +1860,8 @@ impl RenderOnce for TextField {
             }
             mine
         });
+        let auto_focus = props.auto_focus && !state.read(cx).auto_focused.replace(true);
+        let focus_now = requested || auto_focus;
         // For draft-bound fields, any difference came from elsewhere (clear /
         // external edit). For engine-controlled `TextInput(current:)`, keep the
         // user's in-progress text while focused so async command replies never
@@ -1865,7 +1879,7 @@ impl RenderOnce for TextField {
                     let prompt = props.prompt.clone();
                     editor.update(cx, |input, cx| input.set_placeholder(prompt, window, cx));
                 }
-                if requested {
+                if focus_now {
                     editor.update(cx, |input, cx| input.focus(window, cx));
                 }
                 Input::new(&editor).into_any_element()
@@ -1880,7 +1894,7 @@ impl RenderOnce for TextField {
                     let prompt = props.prompt.clone();
                     editor.update(cx, |input, cx| input.set_placeholder(prompt, window, cx));
                 }
-                if requested {
+                if focus_now {
                     editor.update(cx, |input, cx| input.focus(window, cx));
                 }
                 Textarea::new(&editor).into_any_element()

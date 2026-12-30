@@ -292,15 +292,24 @@ fun BernTabAccessory(content: @Composable () -> Unit) {
 
 @Composable
 fun BernToolbarSearch(target: String, text: String, onText: (String) -> Unit, prompt: String,
-    submit: (() -> Unit)?, results: @Composable ColumnScope.() -> Unit) =
-    BernSearchPalette(target, text, onText, prompt, prompt, Dp.Unspecified, Dp.Unspecified, submit, results)
+    submit: (() -> Unit)?, autoFocus: Boolean = false, results: @Composable ColumnScope.() -> Unit) =
+    BernSearchPalette(target, text, onText, prompt, prompt, Dp.Unspecified, Dp.Unspecified, submit, autoFocus, results)
 
 @Composable
 fun BernSearchPalette(target: String, text: String, onText: (String) -> Unit, prompt: String,
-    panelPrompt: String, width: Dp, height: Dp, submit: (() -> Unit)?, results: @Composable ColumnScope.() -> Unit) {
+    panelPrompt: String, width: Dp, height: Dp, submit: (() -> Unit)?, autoFocus: Boolean = false,
+    results: @Composable ColumnScope.() -> Unit) {
     var open by remember { mutableStateOf(false) }
+    var didAutoFocus by remember { mutableStateOf(false) }
     val pageVisible = LocalBernPageVisible.current
-    LaunchedEffect(pageVisible) { if (!pageVisible) open = false }
+    LaunchedEffect(pageVisible) {
+        if (!pageVisible) {
+            open = false
+        } else if (autoFocus && !didAutoFocus) {
+            didAutoFocus = true
+            open = true
+        }
+    }
     val opener = remember { { open = true } }
     DisposableEffect(target, pageVisible) {
         if (pageVisible) BernSearchPalettes.register(target, opener)
@@ -312,7 +321,7 @@ fun BernSearchPalette(target: String, text: String, onText: (String) -> Unit, pr
     if (open && pageVisible) BernWearDialog(onDismiss = { open = false }) {
         val state = remember { BernPaletteState { open = false } }
         CompositionLocalProvider(LocalBernSearchPalette provides state) {
-            BernSearchField(text, onText, panelPrompt, submit)
+            BernSearchField(text, onText, panelPrompt, submit, autoFocus = autoFocus)
             results()
         }
     }

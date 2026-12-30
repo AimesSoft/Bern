@@ -5296,12 +5296,19 @@ struct BernWindowDragAreaView: NSViewRepresentable {
 /// A message composer relinquishes the keyboard on an outside press,
 /// without submitting or clearing its draft. Keep the event for its target.
 struct BernComposerFocus: ViewModifier {
+    var autoFocus: Bool = false
     @FocusState private var focused: Bool
+    @State private var didAutoFocus = false
     @Environment(\.bernInFocusRegion) private var inRegion
 
     func body(content: Content) -> some View {
         content.focused($focused)
             .background(BernComposerOutsidePress(active: focused && !inRegion) { focused = false })
+            .onAppear {
+                guard autoFocus, !didAutoFocus else { return }
+                didAutoFocus = true
+                DispatchQueue.main.async { focused = true }
+            }
     }
 }
 
@@ -8097,6 +8104,22 @@ final class BernWindowImageHeroes {
 
 // MARK: - Search field
 
+private final class BernAutoFocusSearchField: NSSearchField {
+    var pendingAutoFocus = false
+    var onAutoFocusScheduled: (@MainActor () -> Void)?
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard pendingAutoFocus, window != nil else { return }
+        pendingAutoFocus = false
+        onAutoFocusScheduled?()
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let window = self.window else { return }
+            window.makeFirstResponder(self)
+        }
+    }
+}
+
 /// The platform's search field for a `Search` in the page: AppKit's own,
 /// whose field editor keeps Chinese input composing until it is done.
 struct BernSearchInput: NSViewRepresentable {
@@ -8105,6 +8128,7 @@ struct BernSearchInput: NSViewRepresentable {
     var fontSize: CGFloat? = nil
     let editing: Binding<Bool>
     let focusRequest: Int
+    var autoFocus: Bool = false
     let up: () -> Void
     let down: () -> Void
     let submit: () -> Void
@@ -8113,7 +8137,7 @@ struct BernSearchInput: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeNSView(context: Context) -> NSSearchField {
-        let field = NSSearchField()
+        let field = BernAutoFocusSearchField()
         if let fontSize { field.font = .systemFont(ofSize: fontSize) }
         field.placeholderString = prompt
         field.stringValue = text.wrappedValue
@@ -8122,6 +8146,10 @@ struct BernSearchInput: NSViewRepresentable {
         field.setContentHuggingPriority(.defaultLow, for: .horizontal)
         field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         field.setAccessibilityLabel(prompt)
+        field.onAutoFocusScheduled = { [weak coordinator = context.coordinator] in
+            coordinator?.didAutoFocus = true
+        }
+        if autoFocus { field.pendingAutoFocus = true }
         return field
     }
 
@@ -8130,6 +8158,17 @@ struct BernSearchInput: NSViewRepresentable {
         field.placeholderString = prompt
         if field.stringValue != text.wrappedValue && !((field.currentEditor() as? NSTextView)?.hasMarkedText() ?? false) {
             field.stringValue = text.wrappedValue
+        }
+        if autoFocus && !context.coordinator.didAutoFocus {
+            if let window = field.window {
+                context.coordinator.didAutoFocus = true
+                if let autoField = field as? BernAutoFocusSearchField {
+                    autoField.pendingAutoFocus = false
+                }
+                DispatchQueue.main.async { window.makeFirstResponder(field) }
+            } else if let autoField = field as? BernAutoFocusSearchField {
+                autoField.pendingAutoFocus = true
+            }
         }
         if context.coordinator.focusRequest != focusRequest {
             context.coordinator.focusRequest = focusRequest
@@ -8140,6 +8179,7 @@ struct BernSearchInput: NSViewRepresentable {
     @MainActor final class Coordinator: NSObject, NSSearchFieldDelegate {
         var owner: BernSearchInput
         var focusRequest: Int
+        var didAutoFocus = false
         init(_ owner: BernSearchInput) {
             self.owner = owner
             focusRequest = owner.focusRequest

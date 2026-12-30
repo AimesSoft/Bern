@@ -321,6 +321,7 @@ pub const COMPONENTS: &[(&str, &[&str])] = &[
             "kind",
             "submit",
             "clear_key",
+            "auto_focus",
         ],
     ),
     (
@@ -508,6 +509,7 @@ pub const COMPONENTS: &[(&str, &[&str])] = &[
             "height",
             "font_size",
             "suggest",
+            "auto_focus",
         ],
     ),
     (
@@ -3666,7 +3668,7 @@ pub fn app() -> b::AppDef {{
                     None => "None".into(),
                 };
                 format!(
-                    "b::search(c, {}, {}, b::SearchProps {{ prompt: {}, panel_prompt: {}, palette: {}, icon_only: {}, width: {}, height: {}, font_size: {}, suggest: {}, shortcut: {} }}, {}, {})",
+                    "b::search(c, {}, {}, b::SearchProps {{ prompt: {}, panel_prompt: {}, palette: {}, icon_only: {}, width: {}, height: {}, font_size: {}, suggest: {}, shortcut: {}, auto_focus: {} }}, {}, {})",
                     id(),
                     field_ref(self.session_index(&field.session), field.field),
                     text("prompt"),
@@ -3678,6 +3680,7 @@ pub fn app() -> b::AppDef {{
                     number("font_size"),
                     element.prop("suggest").is_some(),
                     self.shortcut(element),
+                    element.keyword("auto_focus") == Some("true"),
                     self.action(element),
                     if element.children.is_empty() {
                         "None".to_string()
@@ -4680,7 +4683,7 @@ pub fn app() -> b::AppDef {{
                     _ => "Text",
                 };
                 let props = format!(
-                    "b::InputProps {{ label: {}, label_hidden: {}, prompt: {}, kind: b::InputKind::{kind}, clear_on_submit: {}, clear_key: {}, ..Default::default() }}",
+                    "b::InputProps {{ label: {}, label_hidden: {}, prompt: {}, kind: b::InputKind::{kind}, clear_on_submit: {}, clear_key: {}, auto_focus: {}, ..Default::default() }}",
                     text("label"),
                     element.prop("label_hidden").is_some(),
                     text("prompt"),
@@ -4689,6 +4692,7 @@ pub fn app() -> b::AppDef {{
                         Some(key) => format!("Some(rt::as_f64(&{}) as i64)", self.expr(key, at)),
                         None => "None".into(),
                     },
+                    element.keyword("auto_focus") == Some("true"),
                 );
                 if let Some(field) = element.field("value") {
                     format!(

@@ -168,13 +168,17 @@ impl Generator<'_> {
             ),
         ]);
         out.line(format!("B::TextInput(p, c, {});", designated(&fields)));
+        if element.keyword("auto_focus") == Some("true") {
+            out.line(format!("B::AutoFocus(c, {});", self.id(element)));
+        }
     }
 
     /// A `Search` field, with its results below it when it has children.
     pub(super) fn search(&self, out: &mut Out, element: &Element) {
         let props = self.search_props(element);
         // A palette opens over the window; its shortcut opens it.
-        let (function, run) = if element.keyword("style") == Some("palette") {
+        let palette = element.keyword("style") == Some("palette");
+        let (function, run) = if palette {
             ("SearchPalette", "activate")
         } else {
             ("Search", "focus")
@@ -191,6 +195,9 @@ impl Generator<'_> {
             });
         }
         self.shortcut(out, element, run);
+        if !palette && element.keyword("auto_focus") == Some("true") {
+            out.line(format!("B::AutoFocus(c, {});", self.id(element)));
+        }
     }
 
     pub(super) fn search_item(&self, out: &mut Out, element: &Element) {

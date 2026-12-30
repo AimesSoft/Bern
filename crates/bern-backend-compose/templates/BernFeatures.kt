@@ -882,6 +882,25 @@ fun bernDefaultFocus(): Modifier {
     return Modifier.focusRequester(requester)
 }
 
+/// `auto_focus`: focuses an input control once when it mounts and its page is
+/// visible, even if another control currently holds focus.
+@Composable
+fun bernAutoFocus(enabled: Boolean): Modifier {
+    if (!enabled) return Modifier
+    val requester = remember { FocusRequester() }
+    val pageVisible = LocalBernPageVisible.current
+    var didFocus by remember { mutableStateOf(false) }
+    LaunchedEffect(requester, pageVisible) {
+        if (!pageVisible || didFocus) return@LaunchedEffect
+        didFocus = true
+        repeat(10) {
+            if (runCatching { requester.requestFocus() }.getOrDefault(false)) return@LaunchedEffect
+            kotlinx.coroutines.delay(50)
+        }
+    }
+    return Modifier.focusRequester(requester)
+}
+
 // MARK: - Lengths
 
 /// State-backed animated length for callers that defer reads to layout or
@@ -1080,11 +1099,20 @@ fun BernToolbarSearch(
     onText: (String) -> Unit,
     prompt: String,
     submit: (() -> Unit)?,
+    autoFocus: Boolean = false,
     results: @Composable ColumnScope.() -> Unit,
 ) {
     var open by remember { mutableStateOf(false) }
+    var didAutoFocus by remember { mutableStateOf(false) }
     val pageVisible = LocalBernPageVisible.current
-    LaunchedEffect(pageVisible) { if (!pageVisible) open = false }
+    LaunchedEffect(pageVisible) {
+        if (!pageVisible) {
+            open = false
+        } else if (autoFocus && !didAutoFocus) {
+            didAutoFocus = true
+            open = true
+        }
+    }
     BernControl(
         target, "search", prompt,
         actions = BernControlActions(edit = onText, submit = submit, value = { text }, focus = { open = true }),

@@ -107,8 +107,13 @@ impl Generator<'_> {
                     .map(|a| format!("{{ {} }}", self.action(a)))
                     .unwrap_or_else(|| "null".into());
                 let target = self.target(item, ctx);
+                let auto_focus = if item.keyword("auto_focus") == Some("true") {
+                    ", autoFocus = true"
+                } else {
+                    ""
+                };
                 out.open(format!(
-                    "BernToolbarSearch({target}, {field}, {{ {field} = it }}, {prompt}, {submit}) {{"
+                    "BernToolbarSearch({target}, {field}, {{ {field} = it }}, {prompt}, {submit}{auto_focus}) {{"
                 ));
                 self.nodes(out, &item.children, &ctx.within(Scope::Column));
                 out.close("}");
@@ -350,6 +355,9 @@ impl Generator<'_> {
         }
         if let Some(size) = element.number("font_size") {
             extra.push_str(&format!(", fontSize = {}", float(size)));
+        }
+        if element.keyword("auto_focus") == Some("true") {
+            extra.push_str(", autoFocus = true");
         }
         // In a row the field takes the room its neighbours leave, as a text
         // field does, so a button beside it stays in view.

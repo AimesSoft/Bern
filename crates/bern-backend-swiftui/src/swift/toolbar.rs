@@ -305,8 +305,13 @@ impl Generator<'_> {
         } else {
             ", hasResults: true"
         };
+        let auto_focus = if search.keyword("auto_focus") == Some("true") {
+            ", autoFocus: true"
+        } else {
+            ""
+        };
         out.open(format!(
-            ".modifier(BernSearchable(text: {}, placement: {placement}, prompt: {prompt}, target: {}{submit}{shortcut}{results}) {{",
+            ".modifier(BernSearchable(text: {}, placement: {placement}, prompt: {prompt}, target: {}{submit}{shortcut}{results}{auto_focus}) {{",
             self.binding_of(&field),
             self.target(search, ctx)
         ));
@@ -1217,8 +1222,13 @@ impl Generator<'_> {
         } else {
             ""
         };
+        let auto_focus = if element.keyword("auto_focus") == Some("true") {
+            ", autoFocus: true"
+        } else {
+            ""
+        };
         out.open(format!(
-            "BernSearchField(text: {}, prompt: {prompt}, target: {}{size}{suggest}{submit}) {{",
+            "BernSearchField(text: {}, prompt: {prompt}, target: {}{size}{suggest}{auto_focus}{submit}) {{",
             self.binding_of(&field),
             self.target(element, ctx)
         ));

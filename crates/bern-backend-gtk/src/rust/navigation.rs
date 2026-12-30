@@ -108,6 +108,11 @@ impl Generator<'_> {
         self.detail_children(out, &detail_content);
         out.indent -= 1;
         out.line(");");
+        if let Some(search) = search
+            && search.keyword("style") != Some("palette")
+        {
+            self.auto_focus(out, search);
+        }
     }
 
     /// A `Section` among a sidebar's items.

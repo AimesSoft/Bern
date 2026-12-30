@@ -613,6 +613,17 @@ pub fn default_focus(ctx: &Ctx, id: &'static str) {
     });
 }
 
+/// `auto_focus`: focuses an input control `id` once when it mounts, even if
+/// another control in its window already holds focus.
+pub fn auto_focus(ctx: &Ctx, id: &'static str) {
+    let at = ctx.clone();
+    glib::idle_add_local_once(move || {
+        if let Some(focus) = controls::find(&at, id).and_then(|entry| entry.actions.focus) {
+            focus();
+        }
+    });
+}
+
 /// Give the keyboard focus to the control `id`, as `ui.focus` does.
 pub fn focus_target(ctx: &Ctx, id: &str) {
     if let Some(focus) = controls::find(ctx, id).and_then(|entry| entry.actions.focus) {

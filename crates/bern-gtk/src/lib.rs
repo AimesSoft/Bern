@@ -70,8 +70,8 @@ pub use features::{
     KeyShortcut, KeyShortcutProps, Pick, Pinch, Place, PlaceProps, PopoverButton,
     PopoverButtonProps, Rail, RailProps, RuntimeImage, RuntimeImageProps, ScreenBrightness,
     ScrollProps, ScrollView, ShortcutInput, ShortcutInputProps, SplitButton, SplitButtonProps,
-    Swipe, Toast, ToastProps, activate_target, bound_shortcut, default_focus, focus_target,
-    shortcut,
+    Swipe, Toast, ToastProps, activate_target, auto_focus, bound_shortcut, default_focus,
+    focus_target, shortcut,
 };
 pub use gio;
 pub use glib;

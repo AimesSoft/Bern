@@ -1516,3 +1516,102 @@ fn webpage_profile_cookies_ua_and_close_selector_are_wired_for_qt() {
         "bern_qt_drawing.cpp must not use legacy url.contains matching for close_on"
     );
 }
+
+#[test]
+fn text_input_and_search_auto_focus_generate_isolated_calls_for_qt() {
+    let dir = std::env::temp_dir().join(format!("bern-qt-auto-focus-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let protocol = r#"
+#[bern::protocol(namespace = "autofocus", version = 1)]
+pub mod autofocus {
+    use bern::prelude::*;
+
+    #[state]
+    pub struct State {
+        pub title: String,
+    }
+
+    #[commands]
+    pub trait Commands {
+        fn rename(&mut self, title: String) -> Result<(), CommandError>;
+        fn submit(&mut self) -> Result<(), CommandError>;
+    }
+}
+"#;
+    let ui = r#"
+use bern::prelude::*;
+
+#[bern::session]
+pub struct Draft {
+    pub query: String,
+    pub note: String,
+}
+
+#[component]
+pub fn app(app: autofocus::Client, windows: AppWindows, #[session] draft: Draft) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Auto Focus" }, initial: open) {
+                Column {
+                    Button(id: go, label: tr! { "en" => "Go" }, default_focus: true) => app.submit()
+                    TextInput(id: focused_note, label: tr! { "en" => "Note" }, value: draft.note, auto_focus: true) => app.submit()
+                    TextInput(id: plain_note, label: tr! { "en" => "Plain" }, value: draft.note)
+                    TextInput(id: focused_title, label: tr! { "en" => "Title" }, current: app.title, auto_focus: true) => app.rename(app.title)
+                    Search(id: focused_search, value: draft.query, prompt: tr! { "en" => "Find" }, auto_focus: true)
+                    Search(id: plain_search, value: draft.query, prompt: tr! { "en" => "Other" })
+                }
+            }
+        }
+    }
+}
+"#;
+    for (package, source) in [
+        ("autofocus-protocol", protocol),
+        ("autofocus-ui", ui),
+        ("autofocus-core", ""),
+    ] {
+        std::fs::create_dir_all(dir.join(package).join("src")).unwrap();
+        std::fs::write(
+            dir.join(package).join("Cargo.toml"),
+            format!("[package]\nname = \"{package}\"\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join(package).join("src/lib.rs"), source).unwrap();
+    }
+    std::fs::write(
+        dir.join("Bern.toml"),
+        "[app]\nid = \"autofocus\"\nbundle_id = \"dev.bern.autofocus\"\nversion = \"0.1.0\"\nname = { \"en\" = \"Auto Focus\" }\n[languages]\nsupported = [\"en\"]\ndefault = \"en\"\n[protocol]\npackage = \"autofocus-protocol\"\nsource = \"autofocus-protocol/src/lib.rs\"\n[engine]\npackage = \"autofocus-core\"\ntype = \"autofocus_core::Engine\"\n[ui]\npackage = \"autofocus-ui\"\nsources = [\"autofocus-ui/src/lib.rs\"]\nroot = \"app\"\n[targets.linux]\nplatform = \"linux\"\nui = \"qt\"\n",
+    )
+    .unwrap();
+    let config = bern_compiler::config::load(&dir.join("Bern.toml")).unwrap();
+    let compiled = bern_compiler::compile(&config).unwrap();
+    let app = compiled.app.on_platform("linux");
+    assert!(QtLinux.check(&app, &qt_target(vec![])).is_empty());
+    let ui_inl = Generator::new(&app).interface();
+    assert!(ui_inl.contains("B::DefaultFocus(c, \"go\");"), "{ui_inl}");
+    assert!(
+        ui_inl.contains("B::AutoFocus(c, \"focused_note\");"),
+        "{ui_inl}"
+    );
+    assert!(
+        ui_inl.contains("B::AutoFocus(c, \"focused_title\");"),
+        "{ui_inl}"
+    );
+    assert!(
+        ui_inl.contains("B::AutoFocus(c, \"focused_search\");"),
+        "{ui_inl}"
+    );
+    assert!(
+        !ui_inl.contains("B::AutoFocus(c, \"plain_note\");"),
+        "{ui_inl}"
+    );
+    assert!(
+        !ui_inl.contains("B::AutoFocus(c, \"plain_search\");"),
+        "{ui_inl}"
+    );
+    let qt_h = include_str!("../templates/cpp/bern_qt.h");
+    let controls_cpp = include_str!("../templates/cpp/bern_qt_controls.cpp");
+    assert!(qt_h.contains("void AutoFocus(Ctx const& c, char const* id);"));
+    assert!(controls_cpp.contains("void AutoFocus(Ctx const& c, char const* id) {"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

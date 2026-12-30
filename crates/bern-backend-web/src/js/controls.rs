@@ -179,6 +179,10 @@ impl Generator<'_> {
                 ("controlled", controlled.then(|| "true".into())),
                 ("prompt", self.text_prop(element, "prompt")),
                 ("kind", Self::keyword(element, "kind")),
+                (
+                    "autoFocus",
+                    (element.keyword("auto_focus") == Some("true")).then(|| "true".into())
+                ),
             ]),
             if controlled {
                 "null".into()

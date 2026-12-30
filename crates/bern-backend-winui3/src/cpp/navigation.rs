@@ -36,6 +36,13 @@ impl Generator<'_> {
                 other => content.push(other.clone()),
             }
         }
+        let search_auto_focus = search
+            .filter(|search| {
+                search.field("value").is_some()
+                    && search.keyword("style") != Some("palette")
+                    && search.keyword("auto_focus") == Some("true")
+            })
+            .map(|search| self.id(search));
         let search_results = search
             .filter(|search| search.field("value").is_some() && !search.children.is_empty())
             .map(|search| search.children.as_slice());
@@ -119,6 +126,9 @@ impl Generator<'_> {
             }
         });
         out.indent -= 1;
+        if let Some(id) = search_auto_focus {
+            out.line(format!("B::AutoFocus(c, {id});"));
+        }
     }
 
     pub(super) fn sidebar_item(&self, out: &mut Out, element: &Element) {

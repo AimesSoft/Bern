@@ -5010,3 +5010,135 @@ pub fn app(app: dynmenu::Client, windows: AppWindows) -> impl View {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn text_input_and_search_auto_focus_generate_for_compose_and_wear() {
+    let protocol = r#"
+#[bern::protocol(namespace = "autofocus", version = 1)]
+pub mod autofocus {
+    use bern::prelude::*;
+
+    #[state]
+    pub struct State {
+        pub title: String,
+    }
+
+    #[commands]
+    pub trait Commands {
+        fn rename(&mut self, title: String) -> Result<(), CommandError>;
+        fn submit(&mut self) -> Result<(), CommandError>;
+    }
+}
+"#;
+    let ui = r#"
+use bern::prelude::*;
+
+#[bern::session]
+pub struct Draft {
+    pub query: String,
+    pub note: String,
+    pub bar_query: String,
+}
+
+#[component]
+pub fn app(app: autofocus::Client, windows: AppWindows, #[session] draft: Draft) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Auto Focus" }, initial: open) {
+                Column {
+                    Toolbar {
+                        Search(id: bar_search, value: draft.bar_query, prompt: tr! { "en" => "Bar" }, auto_focus: true)
+                    }
+                    Button(id: go, label: tr! { "en" => "Go" }, default_focus: true) => app.submit()
+                    TextInput(id: focused_note, label: tr! { "en" => "Note" }, value: draft.note, auto_focus: true) => app.submit()
+                    TextInput(id: plain_note, label: tr! { "en" => "Plain" }, value: draft.note)
+                    TextInput(id: focused_title, label: tr! { "en" => "Title" }, current: app.title, auto_focus: true) => app.rename(app.title)
+                    Search(id: focused_search, value: draft.query, prompt: tr! { "en" => "Find" }, auto_focus: true)
+                    Search(id: plain_search, value: draft.query, prompt: tr! { "en" => "Other" })
+                }
+            }
+        }
+    }
+}
+"#;
+    let dir = std::env::temp_dir().join(format!("bern-compose-auto-focus-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for (package, source) in [
+        ("autofocus-protocol", protocol),
+        ("autofocus-ui", ui),
+        ("autofocus-core", ""),
+    ] {
+        std::fs::create_dir_all(dir.join(package).join("src")).unwrap();
+        std::fs::write(
+            dir.join(package).join("Cargo.toml"),
+            format!("[package]\nname = \"{package}\"\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join(package).join("src/lib.rs"), source).unwrap();
+    }
+    std::fs::write(
+        dir.join("Bern.toml"),
+        "[app]\nid = \"autofocus\"\nbundle_id = \"dev.bern.autofocus\"\nversion = \"0.1.0\"\nname = { \"en\" = \"Auto Focus\" }\n[languages]\nsupported = [\"en\"]\ndefault = \"en\"\n[protocol]\npackage = \"autofocus-protocol\"\nsource = \"autofocus-protocol/src/lib.rs\"\n[engine]\npackage = \"autofocus-core\"\ntype = \"autofocus_core::Engine\"\n[ui]\npackage = \"autofocus-ui\"\nsources = [\"autofocus-ui/src/lib.rs\"]\nroot = \"app\"\n[targets.android]\nplatform = \"android\"\n",
+    )
+    .unwrap();
+    let config = bern_compiler::config::load(&dir.join("Bern.toml")).unwrap();
+    let compiled = bern_compiler::compile(&config).unwrap();
+    assert!(
+        ComposeAndroid
+            .check(&compiled.app, &android(&config))
+            .is_empty()
+    );
+    let kotlin =
+        bern_backend_compose::Generator::new(&compiled.app).generate("dev.bern.autofocus", 0);
+    let wear_kotlin = bern_backend_compose::Generator::new(&compiled.app)
+        .with_watch(true)
+        .generate("dev.bern.autofocus", 0);
+    for generated in [&kotlin, &wear_kotlin] {
+        assert!(generated.contains("bernDefaultFocus()"), "{generated}");
+        assert!(
+            generated.lines().any(|line| line.contains("BernTextInput(")
+                && line.contains("focused_note")
+                && line.contains("autoFocus = true")),
+            "{generated}"
+        );
+        assert!(
+            generated.lines().any(|line| line.contains("BernTextInput(")
+                && line.contains("plain_note")
+                && !line.contains("autoFocus = true")),
+            "{generated}"
+        );
+        assert!(
+            generated
+                .lines()
+                .any(|line| line.contains("BernHeldTextInput(")
+                    && line.contains("focused_title")
+                    && line.contains("autoFocus = true")),
+            "{generated}"
+        );
+        assert!(
+            generated
+                .lines()
+                .any(|line| line.contains("BernSearchField(")
+                    && line.contains("focused_search")
+                    && line.contains("autoFocus = true")),
+            "{generated}"
+        );
+        assert!(
+            generated
+                .lines()
+                .any(|line| line.contains("BernSearchField(")
+                    && line.contains("plain_search")
+                    && !line.contains("autoFocus = true")),
+            "{generated}"
+        );
+        assert!(
+            generated
+                .lines()
+                .any(|line| line.contains("BernToolbarSearch(")
+                    && line.contains("bar_search")
+                    && line.contains("autoFocus = true")),
+            "{generated}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -2159,6 +2159,7 @@ fun BernSizedSearchField(
     width: Dp?,
     height: Dp?,
     fontSize: Float?,
+    autoFocus: Boolean = false,
 ) {
     val style = MaterialTheme.typography.bodyLarge.let { base ->
         if (fontSize != null) base.copy(fontSize = fontSize.sp, lineHeight = TextUnit.Unspecified) else base
@@ -2182,7 +2183,7 @@ fun BernSizedSearchField(
                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { submit?.invoke() }),
-                modifier = Modifier.bernEditingFocus().weight(1f).semantics { contentDescription = prompt },
+                modifier = Modifier.bernEditingFocus().then(bernAutoFocus(autoFocus)).weight(1f).semantics { contentDescription = prompt },
                 decorationBox = { field ->
                     Box(contentAlignment = Alignment.CenterStart) {
                         if (value.isEmpty()) Text(prompt, style = style, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)

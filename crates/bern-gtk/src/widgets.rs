@@ -1788,7 +1788,7 @@ pub fn TextInput(p: &Parent, ctx: &Ctx, props: TextInputProps, submit: Option<Ac
     let kind = props.kind.unwrap_or("text");
     let secure = kind == "secure";
 
-    if kind == "multiline" {
+    let focus = if kind == "multiline" {
         let view = gtk::TextView::new();
         view.set_wrap_mode(gtk::WrapMode::WordChar);
         view.set_accepts_tab(false);
@@ -1852,6 +1852,7 @@ pub fn TextInput(p: &Parent, ctx: &Ctx, props: TextInputProps, submit: Option<Ac
         } else {
             p.add(&stacked(shown, &frame));
         }
+        crate::features::focus_of(view.upcast_ref())
     } else if p.is_list() {
         let row: adw::EntryRow = if secure {
             adw::PasswordEntryRow::new().upcast()
@@ -1882,6 +1883,7 @@ pub fn TextInput(p: &Parent, ctx: &Ctx, props: TextInputProps, submit: Option<Ac
             row.connect_entry_activated(move |_| submit());
         }
         p.add(&row);
+        crate::features::focus_of(row.upcast_ref())
     } else {
         let entry = gtk::Entry::new();
         entry.set_visibility(!secure);
@@ -1918,7 +1920,8 @@ pub fn TextInput(p: &Parent, ctx: &Ctx, props: TextInputProps, submit: Option<Ac
         } else {
             p.add(&stacked(shown, &entry));
         }
-    }
+        crate::features::focus_of(entry.upcast_ref())
+    };
     let set = bound.clone();
     let edit: Rc<dyn Fn(String)> = Rc::new(move |value| set.set(Value::Text(value)));
     let value = bound.clone();
@@ -1934,6 +1937,7 @@ pub fn TextInput(p: &Parent, ctx: &Ctx, props: TextInputProps, submit: Option<Ac
             value: (!secure).then(|| {
                 Rc::new(move || Some(as_text(&value.peek()))) as Rc<dyn Fn() -> Option<String>>
             }),
+            focus: Some(focus),
             ..Actions::default()
         },
     );

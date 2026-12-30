@@ -6209,14 +6209,17 @@ func bernMarkdown(_ source: String) -> AttributedString {
 struct BernHeldText<Field: View>: View {
     let value: String
     let commit: @MainActor (String) -> Void
+    var autoFocus: Bool = false
     let field: (SwiftUI.Binding<String>) -> Field
     @State private var text: String
+    @State private var didAutoFocus = false
     @FocusState private var focused: Bool
 
-    init(value: String, commit: @escaping @MainActor (String) -> Void,
+    init(value: String, commit: @escaping @MainActor (String) -> Void, autoFocus: Bool = false,
          @ViewBuilder field: @escaping (SwiftUI.Binding<String>) -> Field) {
         self.value = value
         self.commit = commit
+        self.autoFocus = autoFocus
         self.field = field
         _text = State(initialValue: value)
     }
@@ -6224,6 +6227,11 @@ struct BernHeldText<Field: View>: View {
     var body: some View {
         field($text)
             .focused($focused)
+            .onAppear {
+                guard autoFocus, !didAutoFocus else { return }
+                didAutoFocus = true
+                DispatchQueue.main.async { focused = true }
+            }
             .onChange(of: text) { _, edited in
                 if edited != value { commit(edited) }
             }
