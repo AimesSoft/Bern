@@ -6235,3 +6235,58 @@ test("pseudo-fullscreen stays below dialog/menubar layers and guards Escape agai
     "onPseudoEscape must respect IME composition and open combobox/popover overlays",
   );
 });
+
+test("TextInput and Search autoFocus focus once on mount even when another control is focused, while startFocus still yields", () => {
+  const { B, Element, document, frames } = runtime();
+  const scope = new B.Scope();
+  const root = new Element("root");
+  const existing = new Element("button");
+  document.activeElement = existing;
+
+  B.within(scope, () => {
+    B.Button(root, { comp: "demo" }, { id: "btn", label: () => "Go", defaultFocus: true }, () => {});
+    B.TextInput(root, { comp: "demo" }, {
+      id: "focused_input",
+      label: () => "Note",
+      labelHidden: true,
+      field: B.cell(""),
+      autoFocus: true,
+    }, null);
+    B.TextInput(root, { comp: "demo" }, {
+      id: "plain_input",
+      label: () => "Plain",
+      labelHidden: true,
+      field: B.cell(""),
+    }, null);
+    B.Search(root, { comp: "demo" }, {
+      id: "focused_search",
+      field: B.cell(""),
+      prompt: () => "Find",
+      autoFocus: true,
+    }, null);
+    B.Search(root, { comp: "demo" }, {
+      id: "plain_search",
+      field: B.cell(""),
+      prompt: () => "Other",
+    }, null);
+  });
+
+  const [button, focusedInput, plainInput, focusedSearchBox, plainSearchBox] = root.children;
+  const focusedSearchInput = focusedSearchBox.children[1];
+  const plainSearchInput = plainSearchBox.children[1];
+  while (frames.length) frames.shift()(0);
+
+  assert.equal(button.focused, undefined, "defaultFocus / startFocus must still yield when another control is active");
+  assert.equal(focusedInput.focused, true, "TextInput(autoFocus: true) focuses even when another control is active");
+  assert.equal(plainInput.focused, undefined, "plain TextInput must not auto-focus");
+  assert.equal(focusedSearchInput.focused, true, "Search(autoFocus: true) focuses its inner search input");
+  assert.equal(plainSearchInput.focused, undefined, "plain Search must not auto-focus");
+
+  // Disconnected nodes must not steal focus when the animation frame fires.
+  const detached = new Element("input");
+  B.autoFocus(detached);
+  while (frames.length) frames.shift()(0);
+  assert.equal(detached.focused, undefined, "autoFocus skips disconnected nodes");
+
+  scope.dispose();
+});

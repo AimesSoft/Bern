@@ -48,6 +48,7 @@ pub(crate) fn search_md3e(
             kind: InputKind::Search,
             height: props.height,
             font_size: props.font_size,
+            auto_focus: props.auto_focus,
             ..InputProps::default()
         },
         field,

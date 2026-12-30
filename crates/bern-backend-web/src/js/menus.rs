@@ -29,6 +29,10 @@ impl Generator<'_> {
                 "iconOnly",
                 (palette && element.keyword("display") == Some("icon")).then(|| "true".into()),
             ),
+            (
+                "autoFocus",
+                (!palette && element.keyword("auto_focus") == Some("true")).then(|| "true".into()),
+            ),
         ]);
         let submit = self.action_fn(element);
         let function = if palette {

@@ -3334,3 +3334,71 @@ pub fn app(app: stage::Client, windows: AppWindows) -> impl View {
         );
     }
 }
+
+#[test]
+fn text_input_and_search_auto_focus_generate_for_gtk() {
+    let ui = r#"
+use bern::prelude::*;
+
+#[bern::session]
+pub struct Draft {
+    pub query: String,
+    pub note: String,
+}
+
+#[component]
+pub fn app(app: stage::Client, windows: AppWindows, #[session] draft: Draft) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Auto Focus" }, initial: open) {
+                Column {
+                    Button(id: go, label: tr! { "en" => "Go" }, default_focus: true) => app.add()
+                    TextInput(id: focused_note, label: tr! { "en" => "Note" }, value: draft.note, auto_focus: true)
+                    TextInput(id: plain_note, label: tr! { "en" => "Plain" }, value: draft.note)
+                    Search(id: focused_search, value: draft.query, prompt: tr! { "en" => "Find" }, auto_focus: true)
+                    Search(id: plain_search, value: draft.query, prompt: tr! { "en" => "Other" })
+                }
+            }
+        }
+    }
+}
+"#;
+    let root = workspace();
+    let (config, compiled) = stage_project(&root.join("target/bern-test/gtk-auto-focus-src"), ui);
+    let app = compiled.app.on_platform("linux");
+    let problems = GtkLinux.check(&app, &linux_target(&config));
+    assert!(problems.is_empty(), "{problems:?}");
+    let output = root.join("target/bern-test/gtk-auto-focus");
+    let _ = std::fs::remove_dir_all(&output);
+    let context = stage_context(&config, &compiled, &output);
+    let files = GtkLinux.generate(&app, &context).unwrap();
+    let generated = String::from_utf8(
+        files
+            .iter()
+            .find(|f| f.path == Path::new("app/src/ui.rs"))
+            .unwrap()
+            .contents
+            .clone(),
+    )
+    .unwrap();
+    assert!(
+        generated.contains("b::default_focus(c, \"go\");"),
+        "{generated}"
+    );
+    assert!(
+        generated.contains("b::auto_focus(c, \"focused_note\");"),
+        "{generated}"
+    );
+    assert!(
+        generated.contains("b::auto_focus(c, \"focused_search\");"),
+        "{generated}"
+    );
+    assert!(
+        !generated.contains("b::auto_focus(c, \"plain_note\");"),
+        "{generated}"
+    );
+    assert!(
+        !generated.contains("b::auto_focus(c, \"plain_search\");"),
+        "{generated}"
+    );
+}

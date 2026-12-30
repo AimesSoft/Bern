@@ -5,7 +5,8 @@ use bern_ir::{Element, Node, Prop};
 
 impl Generator<'_> {
     pub(super) fn search(&self, out: &mut Out, element: &Element) {
-        let (function, run) = if element.keyword("style") == Some("palette") {
+        let palette = element.keyword("style") == Some("palette");
+        let (function, run) = if palette {
             ("SearchPalette", "activate_target")
         } else {
             ("Search", "focus_target")
@@ -29,6 +30,9 @@ impl Generator<'_> {
             );
         }
         self.shortcut(out, element, &format!("b::{run}(c, {})", self.id(element)));
+        if !palette {
+            self.auto_focus(out, element);
+        }
     }
 
     pub(super) fn search_item(&self, out: &mut Out, element: &Element) {

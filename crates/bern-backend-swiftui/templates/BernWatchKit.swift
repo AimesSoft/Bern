@@ -514,11 +514,13 @@ struct BernSearchInput: View {
     var fontSize: CGFloat? = nil
     let editing: Binding<Bool>
     let focusRequest: Int
+    var autoFocus: Bool = false
     let up: () -> Void
     let down: () -> Void
     let submit: () -> Void
     let cancel: () -> Void
     @FocusState private var focused: Bool
+    @State private var didAutoFocus = false
 
     var body: some View {
         TextField(prompt, text: text)
@@ -528,6 +530,11 @@ struct BernSearchInput: View {
             .onSubmit(submit)
             .onChange(of: focused) { _, now in editing.wrappedValue = now }
             .onChange(of: focusRequest) { _, _ in focused = true }
+            .onAppear {
+                guard autoFocus, !didAutoFocus else { return }
+                didAutoFocus = true
+                DispatchQueue.main.async { focused = true }
+            }
     }
 }
 

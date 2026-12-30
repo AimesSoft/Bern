@@ -6358,3 +6358,157 @@ pub fn app(app: dynmenu::Client, windows: AppWindows) -> impl View {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn text_input_and_search_auto_focus_generate_for_macos_and_ios() {
+    let protocol = r#"
+#[bern::protocol(namespace = "autofocus", version = 1)]
+pub mod autofocus {
+    use bern::prelude::*;
+
+    #[state]
+    pub struct State {
+        pub title: String,
+    }
+
+    #[commands]
+    pub trait Commands {
+        fn rename(&mut self, title: String) -> Result<(), CommandError>;
+        fn submit(&mut self) -> Result<(), CommandError>;
+    }
+}
+"#;
+    let ui = r#"
+use bern::prelude::*;
+
+#[bern::session]
+pub struct Draft {
+    pub query: String,
+    pub note: String,
+    pub toolbar_query: String,
+}
+
+#[component]
+pub fn main_view(app: autofocus::Client, #[session] draft: Draft) -> impl View {
+    ui! {
+        Column(gap: 8) {
+            Toolbar {
+                Search(id: bar_search, value: draft.toolbar_query, prompt: tr! { "en" => "Bar" }, auto_focus: true)
+            }
+            Button(id: go, label: tr! { "en" => "Go" }, default_focus: true) => app.submit()
+            TextInput(id: focused_note, label: tr! { "en" => "Note" }, value: draft.note, auto_focus: true) => app.submit()
+            TextInput(id: plain_note, label: tr! { "en" => "Plain" }, value: draft.note)
+            TextInput(id: focused_title, label: tr! { "en" => "Title" }, current: app.title, auto_focus: true) => app.rename(app.title)
+            Search(id: focused_search, value: draft.query, prompt: tr! { "en" => "Find" }, auto_focus: true)
+            Search(id: plain_search, value: draft.query, prompt: tr! { "en" => "Other" })
+        }
+    }
+}
+
+#[component]
+pub fn app(app: autofocus::Client, windows: AppWindows) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Auto Focus" }, initial: open) {
+                main_view(app: app)
+            }
+        }
+    }
+}
+"#;
+    let root = workspace();
+    let dir = std::env::temp_dir().join(format!("bern-swiftui-auto-focus-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for (package, source) in [
+        ("autofocus-protocol", protocol),
+        ("autofocus-ui", ui),
+        ("autofocus-core", ""),
+    ] {
+        std::fs::create_dir_all(dir.join(package).join("src")).unwrap();
+        std::fs::write(
+            dir.join(package).join("Cargo.toml"),
+            format!("[package]\nname = \"{package}\"\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join(package).join("src/lib.rs"), source).unwrap();
+    }
+    std::fs::write(
+        dir.join("Bern.toml"),
+        "[app]\nid = \"autofocus\"\nbundle_id = \"dev.bern.autofocus\"\nversion = \"0.1.0\"\nname = { \"en\" = \"Auto Focus\" }\n[languages]\nsupported = [\"en\"]\ndefault = \"en\"\n[protocol]\npackage = \"autofocus-protocol\"\nsource = \"autofocus-protocol/src/lib.rs\"\n[engine]\npackage = \"autofocus-core\"\ntype = \"autofocus_core::Engine\"\n[ui]\npackage = \"autofocus-ui\"\nsources = [\"autofocus-ui/src/lib.rs\"]\nroot = \"app\"\n[targets.macos]\nplatform = \"macos\"\n[targets.ios]\nplatform = \"ios\"\n",
+    )
+    .unwrap();
+    let config = bern_compiler::config::load(&dir.join("Bern.toml")).unwrap();
+    let compiled = bern_compiler::compile(&config).unwrap();
+
+    for (platform_name, is_macos) in [("macos", true), ("ios", false)] {
+        let target = config
+            .targets
+            .iter()
+            .find(|t| t.platform == platform_name)
+            .unwrap()
+            .clone();
+        let output = dir.join(format!("out-{platform_name}"));
+        let context = BuildContext {
+            project_dir: config.dir.clone(),
+            workspace_dir: root.clone(),
+            output_dir: output.clone(),
+            target: target.clone(),
+            protocol_package: config.protocol_package.name.clone(),
+            protocol_path: config.protocol_package.dir.clone(),
+            protocol_module: compiled.protocol_module.clone(),
+            engine_package: config.engine_package.name.clone(),
+            engine_path: config.engine_package.dir.clone(),
+            engine_type: config.engine_type.clone(),
+            modules: Vec::new(),
+            framework: Framework::Path(root.join("crates")),
+            release: false,
+        };
+        let files = if is_macos {
+            assert!(SwiftUiMacos.check(&compiled.app, &target).is_empty());
+            SwiftUiMacos.generate(&compiled.app, &context).unwrap()
+        } else {
+            assert!(SwiftUiIos.check(&compiled.app, &target).is_empty());
+            SwiftUiIos.generate(&compiled.app, &context).unwrap()
+        };
+        for file in &files {
+            let path = output.join(&file.path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, &file.contents).unwrap();
+        }
+        let sources = output.join("Sources");
+        let generated = support::read_generated_swift(&sources);
+        assert!(generated.contains(".bernDefaultFocus()"), "{generated}");
+        assert!(
+            generated.contains("BernHeldText(")
+                && generated.contains(", autoFocus: true) { text in"),
+            "{generated}"
+        );
+        assert!(
+            generated.contains("BernSearchField(")
+                && generated.contains("target: \"main_view.focused_search\", autoFocus: true"),
+            "{generated}"
+        );
+        assert!(
+            generated.contains("target: \"main_view.bar_search\", autoFocus: true"),
+            "{generated}"
+        );
+        assert!(
+            !generated.contains("target: \"main_view.plain_search\", autoFocus: true"),
+            "{generated}"
+        );
+        if is_macos {
+            assert!(
+                generated.contains(".modifier(BernComposerFocus(autoFocus: true))"),
+                "{generated}"
+            );
+            assert!(
+                generated.contains(".modifier(BernComposerFocus())"),
+                "{generated}"
+            );
+        } else {
+            assert!(generated.contains(".bernAutoFocus()"), "{generated}");
+            assert!(!generated.contains("BernComposerFocus"), "{generated}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

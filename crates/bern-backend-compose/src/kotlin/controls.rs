@@ -293,6 +293,11 @@ impl Generator<'_> {
             } else {
                 format!(", value = {{ {value} }}")
             };
+            let auto_focus = if element.keyword("auto_focus") == Some("true") {
+                ", autoFocus = true"
+            } else {
+                ""
+            };
             if self.watch {
                 out.open("run {");
                 out.line("val bernInputFocus = remember { BernWearInputFocus() }");
@@ -300,7 +305,7 @@ impl Generator<'_> {
                     "BernControl({target}, \"text_input\", {label}, actions = BernControlActions(edit = {{ {change} }}, focus = {{ bernInputFocus.request() }}{value_action}))"
                 ));
                 out.line(format!(
-                    "BernHeldTextInput({value}, {{ {change} }}, {label}, {prompt}, {}, Modifier.testTag({target}){weight}, labelHidden = {}, inputFocus = bernInputFocus)",
+                    "BernHeldTextInput({value}, {{ {change} }}, {label}, {prompt}, {}, Modifier.testTag({target}){weight}, labelHidden = {}, inputFocus = bernInputFocus{auto_focus})",
                     string(kind),
                     element.keyword("label_hidden") == Some("true")
                 ));
@@ -310,7 +315,7 @@ impl Generator<'_> {
                     "BernControl({target}, \"text_input\", {label}, actions = BernControlActions(edit = {{ {change} }}{value_action}))"
                 ));
                 out.line(format!(
-                    "BernHeldTextInput({value}, {{ {change} }}, {label}, {prompt}, {}, Modifier.testTag({target}){weight}, labelHidden = {})",
+                    "BernHeldTextInput({value}, {{ {change} }}, {label}, {prompt}, {}, Modifier.testTag({target}){weight}, labelHidden = {}{auto_focus})",
                     string(kind),
                     element.keyword("label_hidden") == Some("true")
                 ));
@@ -333,6 +338,11 @@ impl Generator<'_> {
         } else {
             format!(", value = {{ {field} }}")
         };
+        let auto_focus = if element.keyword("auto_focus") == Some("true") {
+            ", autoFocus = true"
+        } else {
+            ""
+        };
         if self.watch {
             out.open("run {");
             out.line("val bernInputFocus = remember { BernWearInputFocus() }");
@@ -340,7 +350,7 @@ impl Generator<'_> {
                 "BernControl({target}, \"text_input\", {label}, actions = BernControlActions(edit = {{ {field} = it }}, focus = {{ bernInputFocus.request() }}{submit}{value}))"
             ));
             out.line(format!(
-                "BernTextInput({field}, {{ {field} = it }}, {label}, {prompt}, {}, {}, Modifier.testTag({target}){weight}, labelHidden = {}, inputFocus = bernInputFocus)",
+                "BernTextInput({field}, {{ {field} = it }}, {label}, {prompt}, {}, {}, Modifier.testTag({target}){weight}, labelHidden = {}, inputFocus = bernInputFocus{auto_focus})",
                 string(kind),
                 action
                     .map(|action| format!("{{ {action} }}"))
@@ -353,7 +363,7 @@ impl Generator<'_> {
                 "BernControl({target}, \"text_input\", {label}, actions = BernControlActions(edit = {{ {field} = it }}{submit}{value}))"
             ));
             out.line(format!(
-                "BernTextInput({field}, {{ {field} = it }}, {label}, {prompt}, {}, {}, Modifier.testTag({target}){weight}, labelHidden = {})",
+                "BernTextInput({field}, {{ {field} = it }}, {label}, {prompt}, {}, {}, Modifier.testTag({target}){weight}, labelHidden = {}{auto_focus})",
                 string(kind),
                 action
                     .map(|action| format!("{{ {action} }}"))

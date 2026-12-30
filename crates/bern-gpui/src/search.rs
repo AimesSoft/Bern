@@ -32,6 +32,15 @@ pub struct SearchProps {
     /// Results before anything is typed.
     pub suggest: bool,
     pub shortcut: Option<String>,
+    /// Focus the search field once when it mounts (`auto_focus`).
+    pub auto_focus: bool,
+}
+
+impl SearchProps {
+    pub fn auto_focus(mut self, auto_focus: bool) -> Self {
+        self.auto_focus = auto_focus;
+        self
+    }
 }
 
 /// The open palette: its search and the item the keyboard stands on.
@@ -269,6 +278,7 @@ pub(crate) fn default_search(
             kind: InputKind::Search,
             height: props.height,
             font_size: props.font_size,
+            auto_focus: props.auto_focus,
             ..InputProps::default()
         },
         field,

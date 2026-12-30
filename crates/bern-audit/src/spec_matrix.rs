@@ -424,6 +424,7 @@ pub const BUILTIN_PROPS_FIELDS: &[(&str, &[&str])] = &[
             "height",
             "font_size",
             "bare",
+            "auto_focus",
         ],
     ),
     (
@@ -661,6 +662,7 @@ pub const BUILTIN_PROPS_FIELDS: &[(&str, &[&str])] = &[
             "font_size",
             "suggest",
             "shortcut",
+            "auto_focus",
         ],
     ),
     (

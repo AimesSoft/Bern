@@ -129,6 +129,7 @@ impl Generator<'_> {
                 self.action(element)
             },
         ));
+        self.auto_focus(out, element);
     }
 
     pub(super) fn switch(&self, out: &mut Out, element: &Element) {
@@ -685,6 +686,13 @@ impl Generator<'_> {
     fn default_focus(&self, out: &mut Out, element: &Element) {
         if element.keyword("default_focus") == Some("true") {
             out.line(format!("b::default_focus(c, {});", self.id(element)));
+        }
+    }
+
+    /// `auto_focus`: focuses an input control once when it mounts.
+    pub(super) fn auto_focus(&self, out: &mut Out, element: &Element) {
+        if element.keyword("auto_focus") == Some("true") {
+            out.line(format!("b::auto_focus(c, {});", self.id(element)));
         }
     }
 }

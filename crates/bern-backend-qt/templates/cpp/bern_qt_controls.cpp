@@ -4357,6 +4357,19 @@ void DefaultFocus(Ctx const& c, char const* id) {
     });
 }
 
+void AutoFocus(Ctx const& c, char const* id) {
+    if (!id || !*id) return;
+    std::string target = c.Target(id);
+    Host::Post([target] {
+        for (auto const& [_, entry] : Controls::entries) {
+            if (entry.target == target && entry.IsShown() && entry.actions.focus) {
+                entry.actions.focus();
+                return;
+            }
+        }
+    });
+}
+
 void ScreenBrightness(Ctx const& c, Field available) {
     // Linux desktop backlight control is managed by the desktop environment / power daemon.
     c.Write(available, Value::Bool(false));

@@ -990,6 +990,7 @@ fun BernTextInput(
     submit: (() -> Unit)?,
     modifier: Modifier = Modifier,
     labelHidden: Boolean = false,
+    autoFocus: Boolean = false,
 ) {
     // `label_hidden`: the label names the field without showing.
     OutlinedTextField(
@@ -1006,7 +1007,7 @@ fun BernTextInput(
             imeAction = if (submit != null && kind != "multiline") ImeAction.Done else ImeAction.Default,
         ),
         keyboardActions = KeyboardActions(onDone = { submit?.invoke() }),
-        modifier = modifier.bernEditingFocus().fillMaxWidth().then(
+        modifier = modifier.bernEditingFocus().then(bernAutoFocus(autoFocus)).fillMaxWidth().then(
             if (labelHidden) Modifier.semantics { contentDescription = label } else Modifier
         ),
     )
@@ -1024,6 +1025,7 @@ fun BernHeldTextInput(
     kind: String,
     modifier: Modifier = Modifier,
     labelHidden: Boolean = false,
+    autoFocus: Boolean = false,
 ) {
     var held by remember { mutableStateOf<String?>(null) }
     BernTextInput(
@@ -1035,6 +1037,7 @@ fun BernHeldTextInput(
         null,
         modifier.onFocusChanged { if (!it.isFocused) held = null },
         labelHidden,
+        autoFocus,
     )
 }
 
@@ -1144,10 +1147,11 @@ fun BernSearchField(
     width: Dp? = null,
     height: Dp? = null,
     fontSize: Float? = null,
+    autoFocus: Boolean = false,
 ) {
     // A field of its own size stands in the page as it is.
     if (width != null || height != null || fontSize != null) {
-        BernSizedSearchField(value, onChange, prompt, submit, modifier, width, height, fontSize)
+        BernSizedSearchField(value, onChange, prompt, submit, modifier, width, height, fontSize, autoFocus)
         return
     }
     OutlinedTextField(
@@ -1158,7 +1162,7 @@ fun BernSearchField(
         singleLine = true,
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
         keyboardActions = KeyboardActions(onSearch = { submit?.invoke() }),
-        modifier = modifier.bernEditingFocus().fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+        modifier = modifier.bernEditingFocus().then(bernAutoFocus(autoFocus)).fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
     )
 }
 

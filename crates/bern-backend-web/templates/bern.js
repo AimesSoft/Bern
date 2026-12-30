@@ -2386,6 +2386,15 @@ export function startFocus(node) {
   });
 }
 
+/// `auto_focus`: focuses an input control once when it mounts, even if
+/// another control currently holds focus.
+export function autoFocus(node) {
+  requestAnimationFrame(() => {
+    if (!node.isConnected) return;
+    node.focus({ preventScroll: true });
+  });
+}
+
 export function Button(p, ctx, { id, label, icon: name, role, prominence, cursor, enabled, repeat, repeatDelay, repeatInterval, style, setFile, fileKinds, shape, height, fill, defaultFocus, menu, doubleTap }, action) {
   const kind = prominence ?? "standard";
   const text = el("span");
@@ -2826,7 +2835,7 @@ function editable(input, field, held = false) {
   }
 }
 
-export function TextInput(p, ctx, { id, label, field, prompt, kind, labelHidden, controlled }, submit) {
+export function TextInput(p, ctx, { id, label, field, prompt, kind, labelHidden, controlled, autoFocus: autoFocusFlag }, submit) {
   const input = kind === "multiline"
     ? el("textarea", { class: "bern-field", rows: 3 })
     : el("input", { class: "bern-field", type: kind === "secure" ? "password" : "text", autocomplete: "off" });
@@ -2840,13 +2849,14 @@ export function TextInput(p, ctx, { id, label, field, prompt, kind, labelHidden,
   mark(input, ctx, id);
   control(ctx, {
     target: () => target(ctx, id), role: "text_input", label,
-    actions: { edit: (value) => field.set(value), submit, value: kind === "secure" ? null : () => field.peek() },
+    actions: { edit: (value) => field.set(value), submit, value: kind === "secure" ? null : () => field.peek(), focus: () => input.focus() },
   });
   if (labelHidden) { bindAttr(input, "aria-label", label); p.append(input); }
   else p.append(labelled(input, label, true));
+  if (autoFocusFlag) autoFocus(input);
 }
 
-export function Search(p, ctx, { id, field, prompt, width, height, fontSize, suggest }, submit, results) {
+export function Search(p, ctx, { id, field, prompt, width, height, fontSize, suggest, autoFocus: autoFocusFlag }, submit, results) {
   const input = el("input", { class: "bern-search-input", type: "search", autocomplete: "off" });
   if (prompt) {
     bindAttr(input, "placeholder", prompt);
@@ -2889,6 +2899,7 @@ export function Search(p, ctx, { id, field, prompt, width, height, fontSize, sug
   if (fontSize !== undefined) input.style.fontSize = `${fontSize}px`;
   if (results) searchResults(box, input, field, ctx, results, suggest);
   p.append(box);
+  if (autoFocusFlag) autoFocus(input);
 }
 
 /// Results of a search field in a popover below it, shown while the field

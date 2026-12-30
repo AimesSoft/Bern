@@ -3062,6 +3062,25 @@ inline void DefaultFocus(Ctx const& ctx, char const* id) {
     });
 }
 
+/// `auto_focus`: focuses an input control `id` once when it mounts, even if
+/// another control in its window already holds focus.
+inline void AutoFocus(Ctx const& ctx, char const* id) {
+    if (!ctx.win || !ctx.win->root) return;
+    if (ctx.win->initialChromePending) ctx.win->initialFocusRequested = true;
+    auto target = ctx.Target(id);
+    Host::After(std::chrono::milliseconds(0), [target, root = winrt::make_weak(ctx.win->root)] {
+        auto element = root.get();
+        if (!element || !element.XamlRoot()) return;
+        for (auto const& [token, entry] : Controls::entries) {
+            if (!entry.IsShown()) continue;
+            if (entry.target == target && entry.actions.focus) {
+                entry.actions.focus();
+                return;
+            }
+        }
+    });
+}
+
 inline void ApplyButtonCursor(controls::Button const& button, char const* cursor) {
     if (!cursor || std::string_view(cursor) != "pointer") return;
 #if BERN_WINUI
@@ -3685,6 +3704,7 @@ inline void TextInput(Parent const& p, Ctx const& ctx, TextInputProps props) {
     std::string_view kind = props.kind ? props.kind : "";
     bool secure = kind == "secure", multiline = kind == "multiline";
     xaml::FrameworkElement control{nullptr};
+    std::function<void()> focus;
     // A field takes the free width of its row and gives way when the row
     // is narrow, as a text field does in a SwiftUI stack; in a column it
     // spans the column.
@@ -3708,6 +3728,7 @@ inline void TextInput(Parent const& p, Ctx const& ctx, TextInputProps props) {
                 *updating = false;
             });
         if (run) box.KeyDown([run](auto&&, xaml::Input::KeyRoutedEventArgs const& args) { if (IsEnter(args)) run(); });
+        focus = FocusOf(box);
         control = box;
     } else {
         controls::TextBox box;
@@ -3732,6 +3753,7 @@ inline void TextInput(Parent const& p, Ctx const& ctx, TextInputProps props) {
                 *updating = false;
             });
         if (run && !multiline) box.KeyDown([run](auto&&, xaml::Input::KeyRoutedEventArgs const& args) { if (IsEnter(args)) run(); });
+        focus = FocusOf(box);
         control = box;
     }
     BindName(control, text);
@@ -3753,7 +3775,7 @@ inline void TextInput(Parent const& p, Ctx const& ctx, TextInputProps props) {
         Mirror(stacked, control);
         p.Add(stacked);
     }
-    Actions actions{.edit = commit, .submit = run};
+    Actions actions{.edit = commit, .submit = run, .focus = std::move(focus)};
     if (!secure) actions.value = [source] { return std::optional<std::string>(Utf8(Reactive::Untrack([&] { return source(); }))); };
     Controls::Register(ctx, props.id, "text_input", text, nullptr, std::move(actions));
 }

@@ -768,6 +768,7 @@ impl Generator<'_> {
             .unwrap_or_else(|| "nil".into());
         let binding = self.binding_of(&field);
         let kind = element.keyword("kind").unwrap_or("plain");
+        let auto_focus = element.keyword("auto_focus") == Some("true");
         // An iOS form shows a text field's prompt, not its label: the label
         // goes beside a single line, as in Settings, and above several.
         let ios = self.platform.uikit() && element.keyword("label_hidden") != Some("true");
@@ -797,6 +798,9 @@ impl Generator<'_> {
         }
         if self.platform == Platform::Tvos {
             out.line(".bernFieldLook()");
+        }
+        if auto_focus && self.platform != Platform::Macos {
+            out.line(".bernAutoFocus()");
         }
         // `label_hidden`: the label names the field without showing, also
         // in a macOS form.
@@ -831,7 +835,11 @@ impl Generator<'_> {
             out.line(format!(".onSubmit {{ {action} }}"));
         }
         if self.platform == Platform::Macos {
-            out.line(".modifier(BernComposerFocus())");
+            if auto_focus {
+                out.line(".modifier(BernComposerFocus(autoFocus: true))");
+            } else {
+                out.line(".modifier(BernComposerFocus())");
+            }
         }
         if let Some(key) = element.expr("clear_key") {
             out.line(format!(
@@ -864,6 +872,11 @@ impl Generator<'_> {
             .map(|prompt| format!("SwiftUI.Text(verbatim: {prompt})"))
             .unwrap_or_else(|| "nil".into());
         let kind = element.keyword("kind").unwrap_or("plain");
+        let auto_focus = if element.keyword("auto_focus") == Some("true") {
+            ", autoFocus: true"
+        } else {
+            ""
+        };
         let ios = self.platform.uikit() && element.keyword("label_hidden") != Some("true");
         if ios {
             if kind == "multiline" {
@@ -874,7 +887,7 @@ impl Generator<'_> {
             }
         }
         out.open(format!(
-            "BernHeldText(value: {value}, commit: {setter}) {{ text in"
+            "BernHeldText(value: {value}, commit: {setter}{auto_focus}) {{ text in"
         ));
         match kind {
             "secure" => out.open(format!(

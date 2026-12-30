@@ -2188,6 +2188,7 @@ void Watch(Parent const& p, Ctx const& c, WatchProps props);
 void Shortcut(Ctx const& c, char const* keys, char const* id, char const* action);
 void Shortcut(Ctx const& c, Str boundKeys, char const* id, char const* action);
 void DefaultFocus(Ctx const& c, char const* id);
+void AutoFocus(Ctx const& c, char const* id);
 void ScreenBrightness(Ctx const& c, Field available);
 
 // --- Drawing, SVG, Video & WebPage ---

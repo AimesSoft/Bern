@@ -2153,8 +2153,10 @@ struct BernSearchable<Results: View>: ViewModifier {
     var submit: (@MainActor () -> Void)? = nil
     var shortcut: BernKeyboardShortcut? = nil
     var hasResults = false
+    var autoFocus = false
     @ViewBuilder let results: () -> Results
     @FocusState private var focused: Bool
+    @State private var didAutoFocus = false
 
     func body(content: Content) -> some View {
         #if os(iOS) || os(macOS)
@@ -2185,6 +2187,11 @@ struct BernSearchable<Results: View>: ViewModifier {
                 field
             }
             #endif
+        }
+        .onAppear {
+            guard autoFocus, !didAutoFocus else { return }
+            didAutoFocus = true
+            DispatchQueue.main.async { focused = true }
         }
         .bernHiddenShortcut(shortcut) { focused = true }
         .bernControl(
@@ -10232,6 +10239,7 @@ struct BernSearchField<Results: View>: View {
     /// use, and on a television, which types with the remote beside it,
     /// always.
     var suggest = false
+    var autoFocus = false
     var submit: (() -> Void)? = nil
     @ViewBuilder let results: () -> Results
     @State private var palette = BernPaletteState(inline: true)
@@ -10245,7 +10253,7 @@ struct BernSearchField<Results: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             BernSearchInput(
-                text: text, prompt: prompt, fontSize: fontSize, editing: $editing, focusRequest: focusRequest,
+                text: text, prompt: prompt, fontSize: fontSize, editing: $editing, focusRequest: focusRequest, autoFocus: autoFocus,
                 up: { palette.move(-1) }, down: { palette.move(1) }, submit: choose,
                 cancel: { text.wrappedValue = "" })
                 .bernSearchSurface(height: height)
@@ -12045,6 +12053,12 @@ extension View {
         modifier(BernDefaultFocus())
     }
 
+    /// `auto_focus`: focuses an input control once when it mounts, even if
+    /// another control currently holds focus.
+    func bernAutoFocus() -> some View {
+        modifier(BernAutoFocus())
+    }
+
     /// `cursor`: hover pointer style on desktop platforms.
     @ViewBuilder
     func bernCursor(_ cursor: String, enabled: Bool = true) -> some View {
@@ -12112,6 +12126,21 @@ private struct BernDefaultFocus: ViewModifier {
             // Shown later, the control takes the focus once it is in the
             // focus system.
             .onAppear { DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { focused = true } }
+    }
+}
+
+private struct BernAutoFocus: ViewModifier {
+    @FocusState private var focused: Bool
+    @State private var didFocus = false
+
+    func body(content: Content) -> some View {
+        content
+            .focused($focused)
+            .onAppear {
+                guard !didFocus else { return }
+                didFocus = true
+                DispatchQueue.main.async { focused = true }
+            }
     }
 }
 
