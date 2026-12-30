@@ -5,6 +5,7 @@
 
 #include "bern_qt.h"
 
+#include <QCoreApplication>
 #include <QFile>
 #include <QFileInfo>
 #include <QPropertyAnimation>
@@ -247,18 +248,43 @@ bool BernBoxItem::CachedYieldsWidth() const {
     return m_cachedYieldsW;
 }
 
-void BernBoxItem::MarkDirty() {
-    InvalidateFillCache();
-    setProperty("bernDirty", true);
-    polish();
-    for (QQuickItem* p = parentItem(); p; p = p->parentItem()) {
-        if (auto* parentBox = qobject_cast<BernBoxItem*>(p)) {
-            parentBox->setProperty("bernDirty", true);
-            parentBox->polish();
+namespace {
+
+uint64_t CurrentPolishEpoch() {
+    static uint64_t s_epoch = 1;
+    static bool s_resetQueued = false;
+    if (!s_resetQueued) {
+        s_resetQueued = true;
+        if (auto* app = QCoreApplication::instance()) {
+            QTimer::singleShot(0, app, [] {
+                ++s_epoch;
+                s_resetQueued = false;
+            });
         }
     }
-    if (auto* w = window()) {
-        w->update();
+    return s_epoch;
+}
+
+}  // namespace
+
+void BernBoxItem::MarkDirty() {
+    InvalidateFillCache();
+    m_dirty = true;
+    polish();
+    if (!isolatesParentLayout) {
+        for (QQuickItem* p = parentItem(); p; p = p->parentItem()) {
+            auto* parentBox = qobject_cast<BernBoxItem*>(p);
+            if (!parentBox) break;
+            bool alreadyDirty = parentBox->m_dirty;
+            parentBox->m_dirty = true;
+            parentBox->polish();
+            if (alreadyDirty || parentBox->isolatesParentLayout) break;
+        }
+    }
+    if (!m_layouting) {
+        if (auto* w = window()) {
+            w->update();
+        }
     }
 }
 
@@ -282,10 +308,17 @@ void BernBoxItem::InsertOrdered(int index, QQuickItem* child) {
         child->setParentItem(this);
         return;
     }
-    child->setParentItem(this);
+    bool alreadyKnown = false;
+    for (auto const& p : orderedChildren) {
+        if (p.data() == child) { alreadyKnown = true; break; }
+    }
     std::erase_if(orderedChildren, [child](QPointer<QQuickItem> const& p) { return !p || p.data() == child; });
     int clamped = std::clamp(index, 0, static_cast<int>(orderedChildren.size()));
     orderedChildren.insert(orderedChildren.begin() + clamped, QPointer<QQuickItem>(child));
+    if (!alreadyKnown) {
+        ConnectChildSignals(child);
+    }
+    child->setParentItem(this);
     // Keep z-order consistent with insertion order for Layers.
     if (mode == BoxMode::Layers) {
         for (size_t i = 0; i < orderedChildren.size(); ++i) {
@@ -294,7 +327,6 @@ void BernBoxItem::InsertOrdered(int index, QQuickItem* child) {
             }
         }
     }
-    ConnectChildSignals(child);
     MarkDirty();
 }
 
@@ -313,6 +345,7 @@ void BernBoxItem::geometryChange(QRectF const& newGeometry, QRectF const& oldGeo
     }
     if (!m_layouting && (std::abs(newGeometry.width() - oldGeometry.width()) >= 0.5 ||
                          std::abs(newGeometry.height() - oldGeometry.height()) >= 0.5)) {
+        m_geomDirty = true;
         polish();
     }
 }
@@ -341,8 +374,21 @@ void BernBoxItem::itemChange(ItemChange change, ItemChangeData const& value) {
 
 void BernBoxItem::updatePolish() {
     if (m_layouting) return;
+    if (!m_dirty && !m_geomDirty) return;
+    uint64_t const epoch = CurrentPolishEpoch();
+    if (m_polishEpoch != epoch) {
+        m_polishEpoch = epoch;
+        m_polishCountInEpoch = 0;
+    }
+    constexpr uint16_t kMaxPolishesPerTurn = 16;
+    if (++m_polishCountInEpoch > kMaxPolishesPerTurn) {
+        m_dirty = false;
+        m_geomDirty = false;
+        return;
+    }
     m_layouting = true;
-    setProperty("bernDirty", false);
+    m_dirty = false;
+    m_geomDirty = false;
     struct Guard {
         bool& flag;
         ~Guard() { flag = false; }
@@ -356,7 +402,7 @@ void BernBoxItem::updatePolish() {
     for (auto const& ch : orderedChildren) {
         if (!ch || !ch->isVisible()) continue;
         if (auto* childBox = qobject_cast<BernBoxItem*>(ch.data())) {
-            if (!childBox->m_layouting && childBox->property("bernDirty").toBool()) {
+            if (!childBox->m_layouting && (childBox->m_dirty || childBox->m_geomDirty)) {
                 childBox->updatePolish();
             }
         }
@@ -601,7 +647,9 @@ void BernBoxItem::LayoutGrid() {
     }
     if (!visible.empty()) y -= rGap;
     double impH = y + padBottom;
-    SetImplicitEpsilon(this, fixedWidth.value_or(availW + padLeft + padRight), fixedHeight.value_or(impH));
+    // Grid fills its parent's allocated width; never feed `availW` back into
+    // `implicitWidth` or it creates a width <-> implicitWidth polish cycle.
+    SetImplicitEpsilon(this, fixedWidth.value_or(minWidth.value_or(0.0)), fixedHeight.value_or(impH));
 }
 
 void BernBoxItem::LayoutFlow() {
@@ -649,7 +697,9 @@ void BernBoxItem::LayoutFlow() {
     }
     flushLine();
     double totalH = y > 0.0 ? (y - gap + padTop + padBottom) : (padTop + padBottom);
-    SetImplicitEpsilon(this, fixedWidth.value_or(availW + padLeft + padRight), fixedHeight.value_or(totalH));
+    // Flow fills its parent's allocated width; never feed `availW` (or the 400px
+    // unmeasured fallback) back into `implicitWidth` or it causes layout oscillation.
+    SetImplicitEpsilon(this, fixedWidth.value_or(minWidth.value_or(0.0)), fixedHeight.value_or(totalH));
 }
 
 void BernBoxItem::LayoutRail() {
@@ -2116,7 +2166,7 @@ Flickable {
     QQuickItem* sv = CreateQmlItem("qrc:/Bern/BernScrollView.qml", kFallbackScrollQml);
     if (!sv) return;
     sv->setProperty("bernFillW", true);
-    sv->setProperty("bernFillH", true);
+    sv->setProperty("bernFillH", !horizontal || both);
     // `ScrollBar.AsNeeded` == `Qt::ScrollBarAsNeeded` (0), `ScrollBar.AlwaysOff` == `Qt::ScrollBarAlwaysOff` (1).
     int offPolicy = static_cast<int>(Qt::ScrollBarAlwaysOff);
     int asNeeded = static_cast<int>(Qt::ScrollBarAsNeeded);
@@ -2144,6 +2194,7 @@ Flickable {
     if (!contentHost) contentHost = qobject_cast<QQuickItem*>(flick->property("contentItem").value<QObject*>());
     auto* inner = new BernBoxItem(horizontal ? BoxMode::Row : BoxMode::Column, contentHost ? contentHost : flick);
     inner->gap = 0.0;
+    inner->isolatesParentLayout = true;
     if (!horizontal) inner->fillWidth = true;
     else inner->fillHeight = true;
 
@@ -2169,6 +2220,11 @@ Flickable {
         }
         if (horizontal && !both) {
             double ih = weakInner->implicitHeight();
+            if (weakSv->property("explicitImplicitHeight").isValid()) {
+                if (ih > 0.0 && std::abs(weakSv->property("explicitImplicitHeight").toDouble() - ih) >= 0.5) {
+                    weakSv->setProperty("explicitImplicitHeight", ih);
+                }
+            }
             if (ih > 0.0 && std::abs(weakSv->implicitHeight() - ih) >= 0.5) {
                 weakSv->setImplicitHeight(ih);
             }
@@ -2182,7 +2238,7 @@ Flickable {
             }
         }
         double cw = (!horizontal && !both) ? std::max(fw, 0.0) : std::max(weakInner->implicitWidth(), fw);
-        double ch = (horizontal && !both) ? std::max(fh, 0.0) : std::max(weakInner->implicitHeight(), fh);
+        double ch = (horizontal && !both) ? std::max(weakInner->implicitHeight(), 0.0) : std::max(weakInner->implicitHeight(), fh);
         if (weakSv->property("contentWidthOverride").isValid()) {
             if (std::abs(weakSv->property("contentWidthOverride").toDouble() - cw) >= 0.5) {
                 weakSv->setProperty("contentWidthOverride", cw);
@@ -2724,9 +2780,11 @@ SplitView {
     auto* pane1 = new BernBoxItem(BoxMode::Layers, firstHost ? firstHost : split);
     pane1->fillWidth = true;
     pane1->fillHeight = true;
+    pane1->isolatesParentLayout = true;
     auto* pane2 = new BernBoxItem(BoxMode::Layers, secondHost ? secondHost : split);
     pane2->fillWidth = true;
     pane2->fillHeight = true;
+    pane2->isolatesParentLayout = true;
 
     auto bindHost = [](QQuickItem* host, BernBoxItem* pane) {
         if (!host || !pane) return;
@@ -2734,8 +2792,8 @@ SplitView {
         QPointer<BernBoxItem> wp(pane);
         auto sync = [wh, wp] {
             if (wh && wp) {
-                wp->setWidth(wh->width());
-                wp->setHeight(wh->height());
+                if (std::abs(wp->width() - wh->width()) >= 0.5) wp->setWidth(wh->width());
+                if (std::abs(wp->height() - wh->height()) >= 0.5) wp->setHeight(wh->height());
             }
         };
         QObject::connect(host, &QQuickItem::widthChanged, host, sync);

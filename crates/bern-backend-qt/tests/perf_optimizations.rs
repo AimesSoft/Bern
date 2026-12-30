@@ -461,10 +461,19 @@ fn layers_background_isolation_wrapper_forwarding_and_frame_sink_ffi() {
         "relayoutMounted",
         "ApplyShadow(weak, props.style, hovered);",
         "weakSv->setImplicitHeight(ih);",
+        "sv->setProperty(\"bernFillH\", !horizontal || both);",
+        "inner->isolatesParentLayout = true;",
+        "pane1->isolatesParentLayout = true;",
+        "kMaxPolishesPerTurn",
+        "explicitImplicitHeight",
     ] {
         assert!(
             layout.contains(expected),
             "bern_qt_layout.cpp missing `{expected}`"
         );
     }
+    assert!(
+        !layout.contains("property(\"bernDirty\")"),
+        "bern_qt_layout.cpp should use native m_dirty flag instead of dynamic QObject property"
+    );
 }

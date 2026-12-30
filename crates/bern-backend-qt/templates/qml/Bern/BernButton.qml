@@ -66,8 +66,6 @@ Button {
     Item {
         id: customContentHost
         visible: root.useCustomContent
-        implicitWidth: childrenRect.width
-        implicitHeight: childrenRect.height
         onChildrenChanged: root._syncContentItem()
     }
 

@@ -6569,13 +6569,24 @@ struct BernMacScrollView<Content: View>: NSViewRepresentable {
         func updateHeight(_ contentHeight: CGFloat) {
             guard contentHeight.isFinite, contentHeight >= 0 else { return }
             let targetH = ceil(contentHeight)
-            let targetW = max(1, lastMeasuredSize.width > 0 ? lastMeasuredSize.width : (enclosingScrollView?.contentView.bounds.width ?? frame.width))
+            let liveViewportW = enclosingScrollView?.contentView.bounds.width ?? 0
+            let fallbackW = lastMeasuredSize.width > 0 ? lastMeasuredSize.width : frame.width
+            let targetW = max(1, floor(liveViewportW > 1 ? liveViewportW : fallbackW))
             lastMeasuredSize = CGSize(width: targetW, height: targetH)
             if abs(frame.width - targetW) > 0.5 || abs(frame.height - targetH) > 0.5 {
                 let rect = NSRect(x: 0, y: 0, width: targetW, height: targetH)
                 frame = rect
                 hostingController.view.frame = rect
                 if let sv = enclosingScrollView {
+                    sv.tile()
+                    let tiledW = sv.contentView.bounds.width
+                    if tiledW > 1 && abs(frame.width - floor(tiledW)) > 0.5 {
+                        let adjustedW = max(1, floor(tiledW))
+                        let adjustedRect = NSRect(x: 0, y: 0, width: adjustedW, height: targetH)
+                        frame = adjustedRect
+                        hostingController.view.frame = adjustedRect
+                        lastMeasuredSize.width = adjustedW
+                    }
                     let minY = -sv.contentInsets.top
                     let maxY = max(minY, targetH + sv.contentInsets.bottom - sv.contentView.bounds.height)
                     if sv.contentView.bounds.origin.y > maxY + 0.5 {
@@ -6591,8 +6602,7 @@ struct BernMacScrollView<Content: View>: NSViewRepresentable {
         var onWidthChange: ((CGFloat) -> Void)?
         private var lastWidth: CGFloat = -1
 
-        override func layout() {
-            super.layout()
+        private func syncContentWidthIfNeeded() {
             let w = contentView.bounds.width
             if w > 1 && abs(w - lastWidth) > 0.5 {
                 lastWidth = w
@@ -6601,6 +6611,16 @@ struct BernMacScrollView<Content: View>: NSViewRepresentable {
                     callback?(w)
                 }
             }
+        }
+
+        override func tile() {
+            super.tile()
+            syncContentWidthIfNeeded()
+        }
+
+        override func layout() {
+            super.layout()
+            syncContentWidthIfNeeded()
         }
     }
 

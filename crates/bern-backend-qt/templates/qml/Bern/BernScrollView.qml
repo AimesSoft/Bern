@@ -12,6 +12,13 @@ ScrollView {
     property bool dragScroll: false
     property real contentWidthOverride: -1
     property real contentHeightOverride: -1
+    property real explicitImplicitWidth: -1
+    property real explicitImplicitHeight: -1
+
+    // Keep implicit size decoupled from scrollable content extent so vertical
+    // scroll views do not feed viewport/content height back into parent layout.
+    implicitWidth: explicitImplicitWidth >= 0 ? explicitImplicitWidth : 0
+    implicitHeight: explicitImplicitHeight >= 0 ? explicitImplicitHeight : 0
 
     // Let the explicit WheelHandler below own wheel scrolling and boundary
     // pass-through cleanly instead of colliding with Control's FINAL property.

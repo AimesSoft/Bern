@@ -892,6 +892,7 @@ public:
     bool isWindowRoot = false;
     bool isSpacer = false;
     bool yieldsWidth = false;
+    bool isolatesParentLayout = false;
 
     std::shared_ptr<Region> rootRegion;
     std::vector<QPointer<QQuickItem>> orderedChildren;
@@ -899,7 +900,10 @@ public:
     std::function<void(QQuickItem*)> onChildAdded;
 
     void MarkDirty();
-    void LayoutNow() { updatePolish(); }
+    void LayoutNow() {
+        m_dirty = true;
+        updatePolish();
+    }
     void InvalidateFillCache();
     bool CachedFillsWidth() const;
     bool CachedFillsHeight() const;
@@ -914,6 +918,10 @@ protected:
 
 private:
     bool m_layouting = false;
+    bool m_dirty = false;
+    bool m_geomDirty = false;
+    uint64_t m_polishEpoch = 0;
+    uint16_t m_polishCountInEpoch = 0;
     mutable bool m_fillCacheValid = false;
     mutable bool m_cachedFillsW = false;
     mutable bool m_cachedFillsH = false;

@@ -723,13 +723,21 @@ Button { }
         QPointer<BernBoxItem> weakBox(box);
         auto syncBoxSize = [weakHost, weakBox] {
             if (!weakHost || !weakBox) return;
-            if (weakHost->width() > 0.0) weakBox->setWidth(weakHost->width());
-            if (weakHost->height() > 0.0) weakBox->setHeight(weakHost->height());
+            if (weakHost->width() > 0.0 && std::abs(weakBox->width() - weakHost->width()) >= 0.5) {
+                weakBox->setWidth(weakHost->width());
+            }
+            if (weakHost->height() > 0.0 && std::abs(weakBox->height() - weakHost->height()) >= 0.5) {
+                weakBox->setHeight(weakHost->height());
+            }
         };
         auto syncImplicit = [weakHost, weakBox] {
             if (!weakHost || !weakBox) return;
-            weakHost->setImplicitWidth(weakBox->implicitWidth());
-            weakHost->setImplicitHeight(weakBox->implicitHeight());
+            if (std::abs(weakHost->implicitWidth() - weakBox->implicitWidth()) >= 0.5) {
+                weakHost->setImplicitWidth(weakBox->implicitWidth());
+            }
+            if (std::abs(weakHost->implicitHeight() - weakBox->implicitHeight()) >= 0.5) {
+                weakHost->setImplicitHeight(weakBox->implicitHeight());
+            }
         };
         QObject::connect(hostParent, &QQuickItem::widthChanged, hostParent, syncBoxSize);
         QObject::connect(hostParent, &QQuickItem::heightChanged, hostParent, syncBoxSize);
