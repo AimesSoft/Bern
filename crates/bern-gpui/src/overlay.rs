@@ -741,18 +741,6 @@ pub struct ModalProps {
 /// blocking what is under it.
 pub fn modal(c: &Ctx, props: ModalProps, content: Vec<El>) -> El {
     crate::controls::mark_modal_open();
-    #[cfg(target_os = "linux")]
-    let props = ModalProps {
-        dismiss: props.dismiss.map(|dismiss| {
-            // Outside-click handlers run in the capture phase even with a scrim above.
-            Rc::new(move |ctx: &Ctx| {
-                if ctx.win().pending_close.borrow().is_none() {
-                    dismiss(ctx);
-                }
-            }) as crate::ctx::Act
-        }),
-        ..props
-    };
     crate::kit::active().modal(c, props, content)
 }
 
@@ -788,24 +776,35 @@ pub(crate) fn default_modal(c: &Ctx, props: ModalProps, content: Vec<El>) -> El 
         .relative()
         .left(px(pose.x / scale))
         .top(px(pose.y / scale));
-    let card = if let Some(dismiss) = dismiss {
+    #[cfg(not(target_os = "linux"))]
+    let card = card.when_some(dismiss, |card, dismiss| {
         card.on_mouse_down_out(move |_, _, cx| dismiss(cx))
-    } else {
-        card
-    };
-    // Over the whole window, wherever it is declared.
+    });
     let top = c.win().title_bar.get() / scale;
     let inset = c.win().inset.get() / scale;
+    // Keep Linux title-bar controls usable while the modal covers the content.
+    #[cfg(target_os = "linux")]
+    let (scrim_top, scrim) = (
+        inset + top,
+        div()
+            .occlude()
+            .h(px(window_height))
+            .when_some(dismiss, |scrim, dismiss| {
+                scrim.on_any_mouse_down(move |_, _, cx| dismiss(cx))
+            }),
+    );
+    #[cfg(not(target_os = "linux"))]
+    let (scrim_top, scrim) = (
+        inset,
+        div().occlude().h(px(window_height + top)).pt(px(top)),
+    );
     deferred(
         anchored()
             .position_mode(gpui::AnchoredPositionMode::Window)
-            .position(point(px(inset), px(inset)))
+            .position(point(px(inset), px(scrim_top)))
             .child(
-                div()
-                    .occlude()
+                scrim
                     .w(px(window_width))
-                    .h(px(window_height + top))
-                    .pt(px(top))
                     .flex()
                     .items_center()
                     .justify_center()

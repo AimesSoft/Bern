@@ -599,24 +599,38 @@ pub(crate) fn modal(c: &Ctx, props: ModalProps, content: Vec<El>) -> El {
         }
     }
 
-    if let Some(dismiss) = dismiss {
-        card = card.on_mouse_down_out(move |_, _, cx| dismiss(cx));
-    }
+    #[cfg(not(target_os = "linux"))]
+    let card = card.when_some(dismiss, |card, dismiss| {
+        card.on_mouse_down_out(move |_, _, cx| dismiss(cx))
+    });
 
     let top = c.win().title_bar.get() / scale;
     let inset = c.win().inset.get() / scale;
     let scrim_color = mat_color(ColorRole::SCRIM).opacity(0.32);
+    // Keep Linux title-bar controls usable while the modal covers the content.
+    #[cfg(target_os = "linux")]
+    let (scrim_top, scrim) = (
+        inset + top,
+        div()
+            .occlude()
+            .h(px(window_height))
+            .when_some(dismiss, |scrim, dismiss| {
+                scrim.on_any_mouse_down(move |_, _, cx| dismiss(cx))
+            }),
+    );
+    #[cfg(not(target_os = "linux"))]
+    let (scrim_top, scrim) = (
+        inset,
+        div().occlude().h(px(window_height + top)).pt(px(top)),
+    );
 
     deferred(
         anchored()
             .position_mode(AnchoredPositionMode::Window)
-            .position(point(px(inset), px(inset)))
+            .position(point(px(inset), px(scrim_top)))
             .child(
-                div()
-                    .occlude()
+                scrim
                     .w(px(window_width))
-                    .h(px(window_height + top))
-                    .pt(px(top))
                     .flex()
                     .items_center()
                     .justify_center()
