@@ -263,13 +263,23 @@ fn protocol_types(
     let text = std::fs::read_to_string(&file)
         .map_err(|error| format!("cannot read {}: {error}", file.display()))?;
     files.push(file.clone());
-    let items = bern_syntax::items::parse_source_file_with_modules(&text, selection)
-        .map_err(|error| format!("{}: {error}", file.display()))?;
+    let items = bern_syntax::parse_source_file_at(&file, &text, selection).map_err(|err| {
+        let display = err.path.as_deref().unwrap_or(&file).display();
+        format!("{display}: {}", err.error)
+    })?;
     let Some((_, protocol)) = items.protocols.first() else {
         return Ok(Default::default());
     };
-    let descriptor = bern_syntax::lower::protocol_descriptor_with(protocol, &imported)
-        .map_err(|error| format!("{}: {error}", file.display()))?;
+    for subfile in &protocol.loaded_files {
+        if !files.contains(subfile) {
+            files.push(subfile.clone());
+        }
+    }
+    let descriptor = bern_syntax::lower::protocol_descriptor_with_files(protocol, &imported)
+        .map_err(|err| {
+            let display = err.path.as_deref().unwrap_or(&file).display();
+            format!("{display}: {}", err.error)
+        })?;
     Ok(descriptor.types)
 }
 
@@ -441,5 +451,81 @@ mod tests {
         let error = optional_modules_of(&manifest, "app-protocol").unwrap_err();
         assert!(error.contains("modules/sync/Bern.toml"), "{error}");
         let _ = std::fs::remove_dir_all(manifest.parent().unwrap());
+    }
+
+    #[test]
+    fn imported_types_loads_multi_file_module_protocols_and_tracks_subfiles() {
+        let root = std::env::temp_dir().join(format!(
+            "bern-macros-config-multifile-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let shared = root.join("modules/shared");
+        let editor = root.join("modules/editor");
+        std::fs::create_dir_all(shared.join("protocol/src/shared")).unwrap();
+        std::fs::create_dir_all(editor.join("protocol/src")).unwrap();
+
+        std::fs::write(
+            root.join("Bern.toml"),
+            "[app]\nid = \"demo\"\n\n\
+             [[modules]]\npath = \"modules/shared\"\n\n\
+             [[modules]]\npath = \"modules/editor\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            shared.join("Bern.toml"),
+            "[module]\nid = \"shared\"\n\n[module.protocol]\nsource = \"protocol/src/lib.rs\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            editor.join("Bern.toml"),
+            "[module]\nid = \"editor\"\ndepends = [\"shared\"]\n\n\
+             [module.protocol]\nsource = \"protocol/src/lib.rs\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            shared.join("protocol/src/lib.rs"),
+            r#"
+            #[bern::protocol(namespace = "shared", version = 1)]
+            pub mod shared {
+                mod types;
+                pub use types::*;
+
+                #[state]
+                pub struct State { pub active: Option<SharedTag> }
+
+                #[commands]
+                pub trait Commands { fn clear(&mut self) -> Result<(), CommandError>; }
+            }
+            "#,
+        )
+        .unwrap();
+        std::fs::write(
+            shared.join("protocol/src/shared/types.rs"),
+            r#"
+            #[value]
+            pub struct SharedTag {
+                pub id: i64,
+                pub label: String,
+            }
+            "#,
+        )
+        .unwrap();
+
+        let app = read(&root.join("Bern.toml")).unwrap();
+        let modules = module_manifests(&root.join("Bern.toml"), &app).unwrap();
+        let selection = bern_syntax::build::Modules::default();
+        let mut done = std::collections::BTreeMap::new();
+        let mut files = Vec::new();
+        let imported = imports_of("editor", &modules, &selection, &mut done, &mut files).unwrap();
+        assert!(
+            imported.record_def("SharedTag").is_some(),
+            "SharedTag from multi-file dependency protocol must be imported"
+        );
+        assert!(
+            files.iter().any(|p| p.ends_with("shared/types.rs")),
+            "multi-file dependency subfile must be tracked for include_bytes!: {files:?}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

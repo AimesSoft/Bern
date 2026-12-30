@@ -75,6 +75,28 @@ fn syn_error(file: &str, error: syn::Error) -> Vec<Diagnostic> {
         .collect()
 }
 
+fn protocol_file_display(root: &SourceFile, subfile: Option<&std::path::Path>) -> String {
+    let Some(subfile) = subfile else {
+        return root.display.clone();
+    };
+    let root_canon = bern_syntax::canonical_path(&root.path);
+    let sub_canon = bern_syntax::canonical_path(subfile);
+    if sub_canon == root_canon {
+        return root.display.clone();
+    }
+    if let Some(root_dir) = root_canon.parent()
+        && let Ok(rel) = sub_canon.strip_prefix(root_dir)
+    {
+        let display_dir = std::path::Path::new(&root.display).parent();
+        let joined = match display_dir {
+            Some(parent) if !parent.as_os_str().is_empty() => parent.join(rel),
+            _ => rel.to_path_buf(),
+        };
+        return joined.to_string_lossy().replace('\\', "/");
+    }
+    subfile.to_string_lossy().replace('\\', "/")
+}
+
 fn read(file: &SourceFile) -> Result<ast::SourceItems, Vec<Diagnostic>> {
     read_selected(file, &bern_syntax::build::Modules::default())
 }
@@ -89,8 +111,10 @@ fn read_selected(
             file.path.display()
         ))]
     })?;
-    bern_syntax::items::parse_source_file_with_modules(&text, modules)
-        .map_err(|error| syn_error(&file.display, error))
+    bern_syntax::parse_source_file_at(&file.path, &text, modules).map_err(|err| {
+        let display = protocol_file_display(file, err.path.as_deref());
+        syn_error(&display, err.error)
+    })
 }
 
 /// Resolve a UI-side type reference against the merged type table.
@@ -1263,8 +1287,11 @@ fn read_protocol(
             file.display
         ))]);
     };
-    let descriptor = bern_syntax::lower::protocol_descriptor_with(&item, imported)
-        .map_err(|error| syn_error(&file.display, error))?;
+    let descriptor =
+        bern_syntax::lower::protocol_descriptor_with_files(&item, imported).map_err(|err| {
+            let display = protocol_file_display(file, err.path.as_deref());
+            syn_error(&display, err.error)
+        })?;
     Ok(ProtocolSource {
         path,
         item,
@@ -1275,16 +1302,17 @@ fn read_protocol(
 /// Check the translations of the variant labels a protocol declares.
 fn check_protocol_labels(
     item: &ast::ProtocolItem,
-    file: &str,
+    file: &SourceFile,
     config: &Config,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
     let languages = Some((config.languages.as_slice(), config.strict));
     for value in &item.values {
+        let display = protocol_file_display(file, value.source_file.as_deref());
         if let ValueKind::Enum(variants) = &value.kind {
             for tr in variants.iter().filter_map(|variant| variant.label.as_ref()) {
                 for (span, message) in bern_syntax::lower::check_languages(tr, languages) {
-                    diagnostics.push(shared_diagnostic(file, span, &message));
+                    diagnostics.push(shared_diagnostic(&display, span, &message));
                 }
             }
         }
@@ -1312,7 +1340,7 @@ fn compose_protocols(
 ) -> Result<Protocols, Vec<Diagnostic>> {
     let protocol_file = &config.protocol_source;
     let shell = read_protocol(protocol_file, &config.build_modules, &TypeTable::default())?;
-    check_protocol_labels(&shell.item, &protocol_file.display, config, diagnostics);
+    check_protocol_labels(&shell.item, protocol_file, config, diagnostics);
     let mut clients = Clients {
         protocols: vec![(shell.name(), shell.descriptor.namespace.clone())],
     };
@@ -1342,7 +1370,7 @@ fn compose_protocols(
                 file.display, module.id, module.id, source.descriptor.namespace
             )));
         }
-        check_protocol_labels(&source.item, &file.display, config, diagnostics);
+        check_protocol_labels(&source.item, file, config, diagnostics);
         let name = source.name();
         if clients.protocols.iter().any(|(other, _)| *other == name) {
             diagnostics.push(Diagnostic::error(format!(

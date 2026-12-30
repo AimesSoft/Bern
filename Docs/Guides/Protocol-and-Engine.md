@@ -69,6 +69,54 @@ Key protocol attributes:
 - `#[idempotent]` — marks commands that can be safely retried with identical parameters.
 - `#[reads(field_a, field_b)]` — tells the runtime which `State` fields a query depends on so active `Query` views refresh automatically whenever those fields change.
 
+### Splitting large protocols across files and traits
+
+As an application grows, a single `#[bern::protocol]` module can be organized across Rust submodules and multiple `#[commands]`, `#[queries]`, or `#[events]` traits:
+
+- **External and inline submodules**: declare `mod types;`, `pub mod commands;`, nested `mod` trees, inline `mod sub { ... }`, explicit `#[path = "..."]` files, or build-gated `#[cfg(feature = "bern-module-...")] mod ext;` directly inside `#[bern::protocol]`. Files follow standard Rust module resolution (`<dir>/<protocol>/<sub>.rs` or `<dir>/<protocol>/<sub>/mod.rs`), stay within the protocol's source directory, and are automatically tracked for incremental rebuilds.
+- **Multiple command, query, and event traits**: split large catalogs into domain-specific traits such as `CanvasCommands` and `LayerCommands` (either in the root module or in submodules). Bern merges them in declaration order into one `ProtocolDescriptor`, one `Client`, one `calls`/`emit` surface, and one `Engine` trait whose supertraits require every declared command and query trait.
+- **Uniqueness guarantees**: each protocol still has exactly one `#[state]` struct; duplicate `#[value]` type names, duplicate command/query/event names across traits, or a name shared by both a command and a query fail at compile time with diagnostics pointing to the declaring subfile.
+
+```rust
+// workspace-protocol/src/lib.rs
+#[bern::protocol(namespace = "workspace", version = 1)]
+pub mod workspace {
+    use bern::prelude::*;
+
+    mod types;
+    pub use types::*;
+
+    mod state;
+    pub use state::*;
+
+    pub mod commands;
+    pub use commands::*;
+}
+
+// workspace-protocol/src/workspace/commands/mod.rs
+pub mod canvas;
+pub mod layers;
+pub use canvas::*;
+pub use layers::*;
+
+// workspace-protocol/src/workspace/commands/canvas.rs
+use bern::prelude::*;
+use super::super::Brush;
+
+#[commands]
+pub trait CanvasCommands {
+    fn set_brush(&mut self, brush: Brush) -> Result<(), CommandError>;
+}
+
+// workspace-protocol/src/workspace/commands/layers.rs
+use bern::prelude::*;
+
+#[commands]
+pub trait LayerCommands {
+    fn add_layer(&mut self, name: String) -> Result<i64, CommandError>;
+}
+```
+
 ## 2. Implementing the engine in plain Rust
 
 Your engine crate depends only on `bern` and your protocol crate. Implement `Commands`, `Engine`, and (if declared) `Queries`:

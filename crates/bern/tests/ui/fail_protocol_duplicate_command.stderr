@@ -1,0 +1,5 @@
+error: command `reset` is declared more than once in this protocol
+  --> tests/ui/fail_protocol_duplicate_command.rs:17:12
+   |
+17 |         fn reset(&mut self) -> Result<(), CommandError>;
+   |            ^^^^^
