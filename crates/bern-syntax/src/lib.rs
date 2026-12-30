@@ -10,6 +10,7 @@ pub mod build;
 mod expr;
 pub mod items;
 pub mod lower;
+pub mod protocol_files;
 pub mod style;
 mod ui;
 
@@ -20,8 +21,10 @@ pub use items::{
     ProtocolArgs, ProtocolItem, QueriesItem, QueryItem, SessionItem, SourceItems, StateItem,
     ValueItem, ValueKind, VariantItem, doc_comment, is_bern_attr, parse_component,
     parse_component_args, parse_component_with, parse_features, parse_players, parse_protocol,
-    parse_protocol_args, parse_session, parse_source_file, parse_value, parse_value_args, type_ref,
+    parse_protocol_args, parse_protocol_from_file, parse_session, parse_source_file,
+    parse_source_file_at, parse_value, parse_value_args, type_ref,
 };
+pub use protocol_files::{FileError, LoadedProtocol, canonical_path, file_base_dir};
 pub use style::{
     CornerBlock, MotionDecl, StyleArg, StyleItem, StyleProp, StyleRuleItem, StyleValue, parse_style,
 };

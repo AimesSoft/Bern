@@ -1,0 +1,5 @@
+error: file not found for module `missing_part`; looked for `fail_protocol_missing_submodule/demo/missing_part.rs` and `fail_protocol_missing_submodule/demo/missing_part/mod.rs`
+ --> tests/ui/fail_protocol_missing_submodule.rs:5:9
+  |
+5 |     mod missing_part;
+  |         ^^^^^^^^^^^^

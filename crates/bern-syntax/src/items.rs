@@ -3,7 +3,12 @@
 
 use crate::ast::*;
 use crate::expr::{FullExpr, TrBody};
+use crate::protocol_files::{
+    FileError, LoadedProtocol, canonical_path, file_base_dir, load_protocol_module,
+};
 use proc_macro2::{Span, TokenStream};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 use syn::spanned::Spanned;
 use syn::{Attribute, Ident, Item, ItemFn, ItemMod, Meta};
 
@@ -58,6 +63,10 @@ pub struct ValueItem {
     /// page slot, which modules extend with their pages.
     pub pages: Option<String>,
     pub span: Span,
+    /// Submodule path inside a protocol module (empty at root or standalone).
+    pub module_path: Vec<Ident>,
+    /// Source file declaring this value, when loaded from disk.
+    pub source_file: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug)]
@@ -65,6 +74,10 @@ pub struct StateItem {
     pub name: Ident,
     pub fields: Vec<FieldItem>,
     pub span: Span,
+    /// Submodule path inside the protocol module (empty at root).
+    pub module_path: Vec<Ident>,
+    /// Source file declaring this state, when loaded from disk.
+    pub source_file: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug)]
@@ -103,6 +116,8 @@ pub struct EventsItem {
     pub name: Ident,
     pub methods: Vec<EventItem>,
     pub span: Span,
+    pub module_path: Vec<Ident>,
+    pub source_file: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug)]
@@ -110,6 +125,8 @@ pub struct CommandsItem {
     pub name: Ident,
     pub methods: Vec<CommandItem>,
     pub span: Span,
+    pub module_path: Vec<Ident>,
+    pub source_file: Option<PathBuf>,
 }
 
 /// A read-only query: `fn search(&self, text: String, answer: Answer<Vec<Item>>);`
@@ -132,10 +149,13 @@ pub struct QueriesItem {
     pub name: Ident,
     pub methods: Vec<QueryItem>,
     pub span: Span,
+    pub module_path: Vec<Ident>,
+    pub source_file: Option<PathBuf>,
 }
 
-/// A `#[bern::protocol]` module: value types, one state struct, one
-/// command trait and an optional query trait.
+/// A `#[bern::protocol]` module: value types, one state struct, one or more
+/// command traits, optional query traits and optional event traits (which may
+/// be organized across submodules).
 #[derive(Clone, Debug)]
 pub struct ProtocolItem {
     pub args: ProtocolArgs,
@@ -143,10 +163,34 @@ pub struct ProtocolItem {
     pub doc: String,
     pub values: Vec<ValueItem>,
     pub state: StateItem,
-    pub commands: CommandsItem,
-    pub queries: Option<QueriesItem>,
-    pub events: Option<EventsItem>,
+    pub commands: Vec<CommandsItem>,
+    pub queries: Vec<QueriesItem>,
+    pub events: Vec<EventsItem>,
     pub uses: Vec<syn::ItemUse>,
+    /// `use` items collected inside protocol submodules, keyed by relative
+    /// submodule path (e.g. `["commands", "canvas"]`).
+    pub submodule_uses: BTreeMap<Vec<String>, Vec<syn::ItemUse>>,
+    /// External subfiles loaded while expanding this protocol, in load order.
+    pub loaded_files: Vec<PathBuf>,
+    /// Span in the root module that led to loading each subfile path.
+    pub file_anchors: BTreeMap<PathBuf, Span>,
+}
+
+impl ProtocolItem {
+    /// Every command across all `#[commands]` traits, in declaration order.
+    pub fn all_commands(&self) -> impl Iterator<Item = &CommandItem> {
+        self.commands.iter().flat_map(|group| &group.methods)
+    }
+
+    /// Every query across all `#[queries]` traits, in declaration order.
+    pub fn all_queries(&self) -> impl Iterator<Item = &QueryItem> {
+        self.queries.iter().flat_map(|group| &group.methods)
+    }
+
+    /// Every event across all `#[events]` traits, in declaration order.
+    pub fn all_events(&self) -> impl Iterator<Item = &EventItem> {
+        self.events.iter().flat_map(|group| &group.methods)
+    }
 }
 
 /// A `#[bern::session]` struct: typed drafts owned by a UI session.
@@ -630,6 +674,8 @@ pub fn parse_value(item: &Item) -> syn::Result<ValueItem> {
                 doc: doc_comment(&item.attrs),
                 pages: value_pages(&item.attrs)?,
                 span: item.ident.span(),
+                module_path: Vec::new(),
+                source_file: None,
             })
         }
         Item::Struct(item) => {
@@ -651,6 +697,8 @@ pub fn parse_value(item: &Item) -> syn::Result<ValueItem> {
                 )?),
                 doc: doc_comment(&item.attrs),
                 span: item.ident.span(),
+                module_path: Vec::new(),
+                source_file: None,
             })
         }
         other => Err(error(
@@ -1007,161 +1055,449 @@ fn strip_marker(item: &Item, marker: &str) -> Item {
 
 /// Parse a protocol module (protocol attribute already removed).
 pub fn parse_protocol(args: ProtocolArgs, module: ItemMod) -> syn::Result<ProtocolItem> {
-    let Some((_, items)) = &module.content else {
-        return Err(error(
-            module.ident.span(),
-            "the protocol module must be declared inline: `mod name { … }`",
+    parse_protocol_from_file(args, module, None, &crate::build::Modules::default())
+        .map_err(FileError::into_syn_error)
+}
+
+/// Parse a protocol module, recursively loading external `mod sub;` files
+/// relative to `source_file` and applying `modules` build-feature selection.
+pub fn parse_protocol_from_file(
+    args: ProtocolArgs,
+    module: ItemMod,
+    source_file: Option<&Path>,
+    modules: &crate::build::Modules,
+) -> Result<ProtocolItem, FileError> {
+    parse_protocol_from_file_in(args, module, source_file, None, modules)
+}
+
+fn parse_protocol_from_file_in(
+    args: ProtocolArgs,
+    module: ItemMod,
+    source_file: Option<&Path>,
+    enclosing_dir: Option<&Path>,
+    modules: &crate::build::Modules,
+) -> Result<ProtocolItem, FileError> {
+    let root_file = source_file.map(canonical_path);
+    if module.content.is_none() {
+        return Err(FileError::new(
+            root_file,
+            error(
+                module.ident.span(),
+                "the protocol module must be declared inline: `mod name { … }`",
+            ),
         ));
-    };
-    reject_cfg(&module.attrs, "protocol modules")?;
-    let mut values = Vec::new();
-    let mut state = None;
-    let mut commands = None;
-    let mut queries = None;
-    let mut events = None;
-    let mut uses = Vec::new();
-    for item in items {
-        match item {
-            Item::Use(item_use) => uses.push(item_use.clone()),
-            Item::Enum(syn::ItemEnum { attrs, .. })
-            | Item::Struct(syn::ItemStruct { attrs, .. })
-                if find_attr(attrs, "value").is_some() =>
-            {
-                values.push(parse_value(&strip_marker(item, "value"))?);
-            }
-            Item::Struct(item_struct) if find_attr(&item_struct.attrs, "state").is_some() => {
-                if state.is_some() {
-                    return Err(error(
-                        item_struct.ident.span(),
-                        "a protocol has exactly one `#[state]` struct",
-                    ));
-                }
-                let stripped = strip_marker(item, "state");
-                let Item::Struct(stripped) = stripped else {
-                    unreachable!()
-                };
-                reject_generics(&stripped.generics, &stripped.ident)?;
-                check_known_attrs(&stripped.attrs, &[], "state")?;
-                state = Some(StateItem {
-                    name: stripped.ident.clone(),
-                    fields: parse_named_fields(
-                        &stripped.fields,
-                        &stripped.ident,
-                        FieldPlace::State,
-                    )?,
-                    span: stripped.ident.span(),
-                });
-            }
-            Item::Trait(item_trait) if find_attr(&item_trait.attrs, "commands").is_some() => {
-                if commands.is_some() {
-                    return Err(error(
-                        item_trait.ident.span(),
-                        "a protocol has exactly one `#[commands]` trait",
-                    ));
-                }
-                reject_generics(&item_trait.generics, &item_trait.ident)?;
-                let mut methods = Vec::new();
-                for trait_item in &item_trait.items {
-                    match trait_item {
-                        syn::TraitItem::Fn(method) => methods.push(parse_command(method)?),
-                        other => {
-                            return Err(error(
-                                other.span(),
-                                "the command trait only contains command methods",
-                            ));
-                        }
-                    }
-                }
-                commands = Some(CommandsItem {
-                    name: item_trait.ident.clone(),
-                    methods,
-                    span: item_trait.ident.span(),
-                });
-            }
-            Item::Trait(item_trait) if find_attr(&item_trait.attrs, "queries").is_some() => {
-                if queries.is_some() {
-                    return Err(error(
-                        item_trait.ident.span(),
-                        "a protocol has at most one `#[queries]` trait",
-                    ));
-                }
-                reject_generics(&item_trait.generics, &item_trait.ident)?;
-                let mut methods = Vec::new();
-                for trait_item in &item_trait.items {
-                    match trait_item {
-                        syn::TraitItem::Fn(method) => methods.push(parse_query(method)?),
-                        other => {
-                            return Err(error(
-                                other.span(),
-                                "the query trait only contains query methods",
-                            ));
-                        }
-                    }
-                }
-                queries = Some(QueriesItem {
-                    name: item_trait.ident.clone(),
-                    methods,
-                    span: item_trait.ident.span(),
-                });
-            }
-            Item::Trait(item_trait) if find_attr(&item_trait.attrs, "events").is_some() => {
-                if events.is_some() {
-                    return Err(error(
-                        item_trait.ident.span(),
-                        "a protocol has at most one `#[events]` trait",
-                    ));
-                }
-                reject_generics(&item_trait.generics, &item_trait.ident)?;
-                let mut methods = Vec::new();
-                for trait_item in &item_trait.items {
-                    match trait_item {
-                        syn::TraitItem::Fn(method) => methods.push(parse_event(method)?),
-                        other => {
-                            return Err(error(
-                                other.span(),
-                                "the events trait only contains event methods",
-                            ));
-                        }
-                    }
-                }
-                events = Some(EventsItem {
-                    name: item_trait.ident.clone(),
-                    methods,
-                    span: item_trait.ident.span(),
-                });
-            }
-            other => {
-                return Err(error(
-                    other.span(),
-                    "a protocol module contains `use` items, `#[value]` types, one `#[state]` \
-                     struct, one `#[commands]` trait, an optional `#[queries]` trait and an \
-                     optional `#[events]` trait",
-                ));
-            }
+    }
+    reject_cfg(&module.attrs, "protocol modules")
+        .map_err(|err| FileError::new(root_file.clone(), err))?;
+
+    let loaded = load_protocol_module(module, source_file, enclosing_dir, modules)?;
+    parse_protocol_loaded(args, loaded, root_file)
+}
+
+struct ProtocolCollector {
+    values: Vec<ValueItem>,
+    seen_values: BTreeSet<String>,
+    state: Option<StateItem>,
+    commands: Vec<CommandsItem>,
+    seen_commands: BTreeSet<String>,
+    queries: Vec<QueriesItem>,
+    seen_queries: BTreeSet<String>,
+    events: Vec<EventsItem>,
+    seen_events: BTreeSet<String>,
+    uses: Vec<syn::ItemUse>,
+    submodule_uses: BTreeMap<Vec<String>, Vec<syn::ItemUse>>,
+}
+
+impl ProtocolCollector {
+    fn new() -> Self {
+        Self {
+            values: Vec::new(),
+            seen_values: BTreeSet::new(),
+            state: None,
+            commands: Vec::new(),
+            seen_commands: BTreeSet::new(),
+            queries: Vec::new(),
+            seen_queries: BTreeSet::new(),
+            events: Vec::new(),
+            seen_events: BTreeSet::new(),
+            uses: Vec::new(),
+            submodule_uses: BTreeMap::new(),
         }
     }
-    let state = state.ok_or_else(|| {
-        error(
-            module.ident.span(),
-            "the protocol needs a `#[state] pub struct State { … }`",
+
+    fn file_err(file: &Option<PathBuf>, anchor: Option<Span>, err: syn::Error) -> FileError {
+        match anchor {
+            Some(anchor) => FileError::with_anchor(file.clone(), anchor, err),
+            None => FileError::new(file.clone(), err),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn walk(
+        &mut self,
+        items: &[Item],
+        mod_path: &mut Vec<Ident>,
+        current_file: &Option<PathBuf>,
+        current_anchor: Option<Span>,
+        module_files: &BTreeMap<Vec<String>, PathBuf>,
+        module_anchors: &BTreeMap<Vec<String>, Span>,
+    ) -> Result<(), FileError> {
+        let str_path: Vec<String> = mod_path.iter().map(ToString::to_string).collect();
+        for item in items {
+            match item {
+                Item::Use(item_use) => {
+                    if mod_path.is_empty() {
+                        self.uses.push(item_use.clone());
+                    } else {
+                        self.submodule_uses
+                            .entry(str_path.clone())
+                            .or_default()
+                            .push(item_use.clone());
+                    }
+                }
+                Item::Mod(sub) => {
+                    if find_attr(&sub.attrs, "protocol").is_some() {
+                        return Err(Self::file_err(
+                            current_file,
+                            current_anchor,
+                            error(
+                                sub.ident.span(),
+                                "nested `#[bern::protocol]` modules are not supported",
+                            ),
+                        ));
+                    }
+                    let Some((_, children)) = &sub.content else {
+                        return Err(Self::file_err(
+                            current_file,
+                            current_anchor,
+                            error(
+                                sub.ident.span(),
+                                format!("unresolved external module `{}`", sub.ident),
+                            ),
+                        ));
+                    };
+                    mod_path.push(sub.ident.clone());
+                    let next_str: Vec<String> = mod_path.iter().map(ToString::to_string).collect();
+                    let next_file = module_files
+                        .get(&next_str)
+                        .cloned()
+                        .or_else(|| current_file.clone());
+                    let next_anchor = module_anchors.get(&next_str).copied().or(current_anchor);
+                    self.walk(
+                        children,
+                        mod_path,
+                        &next_file,
+                        next_anchor,
+                        module_files,
+                        module_anchors,
+                    )?;
+                    mod_path.pop();
+                }
+                Item::Enum(syn::ItemEnum { attrs, .. })
+                | Item::Struct(syn::ItemStruct { attrs, .. })
+                    if find_attr(attrs, "value").is_some() =>
+                {
+                    let mut value = parse_value(&strip_marker(item, "value"))
+                        .map_err(|err| Self::file_err(current_file, current_anchor, err))?;
+                    let name = value.name.to_string();
+                    if !self.seen_values.insert(name.clone()) {
+                        return Err(Self::file_err(
+                            current_file,
+                            current_anchor,
+                            error(
+                                value.span,
+                                format!(
+                                    "type `{name}` is declared more than once in this protocol"
+                                ),
+                            ),
+                        ));
+                    }
+                    value.module_path = mod_path.clone();
+                    value.source_file = current_file.clone();
+                    self.values.push(value);
+                }
+                Item::Struct(item_struct) if find_attr(&item_struct.attrs, "state").is_some() => {
+                    if self.state.is_some() {
+                        return Err(Self::file_err(
+                            current_file,
+                            current_anchor,
+                            error(
+                                item_struct.ident.span(),
+                                "a protocol has exactly one `#[state]` struct",
+                            ),
+                        ));
+                    }
+                    let stripped = strip_marker(item, "state");
+                    let Item::Struct(stripped) = stripped else {
+                        unreachable!()
+                    };
+                    reject_generics(&stripped.generics, &stripped.ident)
+                        .map_err(|err| Self::file_err(current_file, current_anchor, err))?;
+                    check_known_attrs(&stripped.attrs, &[], "state")
+                        .map_err(|err| Self::file_err(current_file, current_anchor, err))?;
+                    let fields =
+                        parse_named_fields(&stripped.fields, &stripped.ident, FieldPlace::State)
+                            .map_err(|err| Self::file_err(current_file, current_anchor, err))?;
+                    self.state = Some(StateItem {
+                        name: stripped.ident.clone(),
+                        fields,
+                        span: stripped.ident.span(),
+                        module_path: mod_path.clone(),
+                        source_file: current_file.clone(),
+                    });
+                }
+                Item::Trait(item_trait) if find_attr(&item_trait.attrs, "commands").is_some() => {
+                    reject_cfg(&item_trait.attrs, "command traits")
+                        .map_err(|err| Self::file_err(current_file, current_anchor, err))?;
+                    reject_generics(&item_trait.generics, &item_trait.ident)
+                        .map_err(|err| Self::file_err(current_file, current_anchor, err))?;
+                    let mut methods = Vec::new();
+                    for trait_item in &item_trait.items {
+                        match trait_item {
+                            syn::TraitItem::Fn(method) => {
+                                let cmd = parse_command(method).map_err(|err| {
+                                    Self::file_err(current_file, current_anchor, err)
+                                })?;
+                                let cmd_name = cmd.name.to_string();
+                                if !self.seen_commands.insert(cmd_name.clone()) {
+                                    return Err(Self::file_err(
+                                        current_file,
+                                        current_anchor,
+                                        error(
+                                            cmd.span,
+                                            format!(
+                                                "command `{cmd_name}` is declared more than once in this protocol"
+                                            ),
+                                        ),
+                                    ));
+                                }
+                                if self.seen_queries.contains(&cmd_name) {
+                                    return Err(Self::file_err(
+                                        current_file,
+                                        current_anchor,
+                                        error(
+                                            cmd.span,
+                                            format!(
+                                                "`{cmd_name}` is declared as both a command and a query in this protocol"
+                                            ),
+                                        ),
+                                    ));
+                                }
+                                methods.push(cmd);
+                            }
+                            other => {
+                                return Err(Self::file_err(
+                                    current_file,
+                                    current_anchor,
+                                    error(
+                                        other.span(),
+                                        "the command trait only contains command methods",
+                                    ),
+                                ));
+                            }
+                        }
+                    }
+                    self.commands.push(CommandsItem {
+                        name: item_trait.ident.clone(),
+                        methods,
+                        span: item_trait.ident.span(),
+                        module_path: mod_path.clone(),
+                        source_file: current_file.clone(),
+                    });
+                }
+                Item::Trait(item_trait) if find_attr(&item_trait.attrs, "queries").is_some() => {
+                    reject_cfg(&item_trait.attrs, "query traits")
+                        .map_err(|err| Self::file_err(current_file, current_anchor, err))?;
+                    reject_generics(&item_trait.generics, &item_trait.ident)
+                        .map_err(|err| Self::file_err(current_file, current_anchor, err))?;
+                    let mut methods = Vec::new();
+                    for trait_item in &item_trait.items {
+                        match trait_item {
+                            syn::TraitItem::Fn(method) => {
+                                let query = parse_query(method).map_err(|err| {
+                                    Self::file_err(current_file, current_anchor, err)
+                                })?;
+                                let query_name = query.name.to_string();
+                                if !self.seen_queries.insert(query_name.clone()) {
+                                    return Err(Self::file_err(
+                                        current_file,
+                                        current_anchor,
+                                        error(
+                                            query.span,
+                                            format!(
+                                                "query `{query_name}` is declared more than once in this protocol"
+                                            ),
+                                        ),
+                                    ));
+                                }
+                                if self.seen_commands.contains(&query_name) {
+                                    return Err(Self::file_err(
+                                        current_file,
+                                        current_anchor,
+                                        error(
+                                            query.span,
+                                            format!(
+                                                "`{query_name}` is declared as both a command and a query in this protocol"
+                                            ),
+                                        ),
+                                    ));
+                                }
+                                methods.push(query);
+                            }
+                            other => {
+                                return Err(Self::file_err(
+                                    current_file,
+                                    current_anchor,
+                                    error(
+                                        other.span(),
+                                        "the query trait only contains query methods",
+                                    ),
+                                ));
+                            }
+                        }
+                    }
+                    self.queries.push(QueriesItem {
+                        name: item_trait.ident.clone(),
+                        methods,
+                        span: item_trait.ident.span(),
+                        module_path: mod_path.clone(),
+                        source_file: current_file.clone(),
+                    });
+                }
+                Item::Trait(item_trait) if find_attr(&item_trait.attrs, "events").is_some() => {
+                    reject_cfg(&item_trait.attrs, "event traits")
+                        .map_err(|err| Self::file_err(current_file, current_anchor, err))?;
+                    reject_generics(&item_trait.generics, &item_trait.ident)
+                        .map_err(|err| Self::file_err(current_file, current_anchor, err))?;
+                    let mut methods = Vec::new();
+                    for trait_item in &item_trait.items {
+                        match trait_item {
+                            syn::TraitItem::Fn(method) => {
+                                let event = parse_event(method).map_err(|err| {
+                                    Self::file_err(current_file, current_anchor, err)
+                                })?;
+                                let event_name = event.name.to_string();
+                                if !self.seen_events.insert(event_name.clone()) {
+                                    return Err(Self::file_err(
+                                        current_file,
+                                        current_anchor,
+                                        error(
+                                            event.span,
+                                            format!(
+                                                "event `{event_name}` is declared more than once in this protocol"
+                                            ),
+                                        ),
+                                    ));
+                                }
+                                methods.push(event);
+                            }
+                            other => {
+                                return Err(Self::file_err(
+                                    current_file,
+                                    current_anchor,
+                                    error(
+                                        other.span(),
+                                        "the events trait only contains event methods",
+                                    ),
+                                ));
+                            }
+                        }
+                    }
+                    self.events.push(EventsItem {
+                        name: item_trait.ident.clone(),
+                        methods,
+                        span: item_trait.ident.span(),
+                        module_path: mod_path.clone(),
+                        source_file: current_file.clone(),
+                    });
+                }
+                other => {
+                    return Err(Self::file_err(
+                        current_file,
+                        current_anchor,
+                        error(
+                            other.span(),
+                            "a protocol module contains `use` items, submodules (`mod`), `#[value]` \
+                             types, one `#[state]` struct, one or more `#[commands]` traits, \
+                             optional `#[queries]` traits and optional `#[events]` traits",
+                        ),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn parse_protocol_loaded(
+    args: ProtocolArgs,
+    loaded: LoadedProtocol,
+    root_file: Option<PathBuf>,
+) -> Result<ProtocolItem, FileError> {
+    let LoadedProtocol {
+        module,
+        loaded_files,
+        module_files,
+        module_anchors,
+    } = loaded;
+    let Some((_, items)) = &module.content else {
+        return Err(FileError::new(
+            root_file,
+            error(
+                module.ident.span(),
+                "the protocol module must be declared inline: `mod name { … }`",
+            ),
+        ));
+    };
+    let mut collector = ProtocolCollector::new();
+    collector.walk(
+        items,
+        &mut Vec::new(),
+        &root_file,
+        None,
+        &module_files,
+        &module_anchors,
+    )?;
+
+    let state = collector.state.ok_or_else(|| {
+        FileError::new(
+            root_file.clone(),
+            error(
+                module.ident.span(),
+                "the protocol needs a `#[state] pub struct State { … }`",
+            ),
         )
     })?;
-    let commands = commands.ok_or_else(|| {
-        error(
-            module.ident.span(),
-            "the protocol needs a `#[commands] pub trait Commands { … }`",
-        )
-    })?;
+    if collector.commands.is_empty() {
+        return Err(FileError::new(
+            root_file,
+            error(
+                module.ident.span(),
+                "the protocol needs a `#[commands] pub trait Commands { … }`",
+            ),
+        ));
+    }
+
+    let mut file_anchors = BTreeMap::new();
+    for (mod_path, file) in &module_files {
+        if let Some(&anchor) = module_anchors.get(mod_path) {
+            file_anchors.entry(file.clone()).or_insert(anchor);
+        }
+    }
+
     Ok(ProtocolItem {
         args,
         doc: doc_comment(&module.attrs),
         module,
-        values,
+        values: collector.values,
         state,
-        commands,
-        queries,
-        events,
-        uses,
+        commands: collector.commands,
+        queries: collector.queries,
+        events: collector.events,
+        uses: collector.uses,
+        submodule_uses: collector.submodule_uses,
+        loaded_files,
+        file_anchors,
     })
 }
 
@@ -1483,7 +1819,15 @@ fn strip_fn_marker(func: &ItemFn) -> ItemFn {
     func
 }
 
-fn collect(items: &[Item], path: &mut Vec<String>, out: &mut SourceItems) -> syn::Result<()> {
+fn collect(
+    items: &[Item],
+    path: &mut Vec<String>,
+    source_file: Option<&Path>,
+    enclosing_dir: Option<&Path>,
+    modules: &crate::build::Modules,
+    out: &mut SourceItems,
+) -> Result<(), FileError> {
+    let root_file = source_file.map(canonical_path);
     for item in items {
         match item {
             Item::Mod(module) => {
@@ -1492,16 +1836,31 @@ fn collect(items: &[Item], path: &mut Vec<String>, out: &mut SourceItems) -> syn
                         Meta::List(list) => list.tokens.clone(),
                         _ => TokenStream::new(),
                     };
-                    let args = parse_protocol_args(args, attr.span())?;
+                    let args = parse_protocol_args(args, attr.span())
+                        .map_err(|err| FileError::new(root_file.clone(), err))?;
                     let mut stripped = module.clone();
                     stripped
                         .attrs
                         .retain(|attr| !is_bern_attr(attr, "protocol"));
-                    out.protocols
-                        .push((path.clone(), parse_protocol(args, stripped)?));
+                    let parsed = parse_protocol_from_file_in(
+                        args,
+                        stripped,
+                        source_file,
+                        enclosing_dir,
+                        modules,
+                    )?;
+                    out.protocols.push((path.clone(), parsed));
                 } else if let Some((_, content)) = &module.content {
                     path.push(module.ident.to_string());
-                    collect(content, path, out)?;
+                    let next_dir = enclosing_dir.map(|dir| dir.join(module.ident.to_string()));
+                    collect(
+                        content,
+                        path,
+                        source_file,
+                        next_dir.as_deref(),
+                        modules,
+                        out,
+                    )?;
                     path.pop();
                 }
             }
@@ -1509,30 +1868,37 @@ fn collect(items: &[Item], path: &mut Vec<String>, out: &mut SourceItems) -> syn
             | Item::Struct(syn::ItemStruct { attrs, .. })
                 if find_attr(attrs, "value").is_some() =>
             {
-                reject_cfg(attrs, "value types")?;
+                reject_cfg(attrs, "value types")
+                    .map_err(|err| FileError::new(root_file.clone(), err))?;
                 // The marker stays: it may carry `pages = "slot"`.
-                out.values.push((path.clone(), parse_value(item)?));
+                let value =
+                    parse_value(item).map_err(|err| FileError::new(root_file.clone(), err))?;
+                out.values.push((path.clone(), value));
             }
             Item::Struct(syn::ItemStruct { attrs, .. })
                 if find_attr(attrs, "session").is_some() =>
             {
-                reject_cfg(attrs, "session state")?;
-                out.sessions
-                    .push((path.clone(), parse_session(&strip_marker(item, "session"))?));
+                reject_cfg(attrs, "session state")
+                    .map_err(|err| FileError::new(root_file.clone(), err))?;
+                let session = parse_session(&strip_marker(item, "session"))
+                    .map_err(|err| FileError::new(root_file.clone(), err))?;
+                out.sessions.push((path.clone(), session));
             }
             Item::Struct(syn::ItemStruct { attrs, .. })
                 if find_attr(attrs, "players").is_some() =>
             {
-                reject_cfg(attrs, "player catalogs")?;
-                out.players
-                    .push((path.clone(), parse_players(&strip_marker(item, "players"))?));
+                reject_cfg(attrs, "player catalogs")
+                    .map_err(|err| FileError::new(root_file.clone(), err))?;
+                let players = parse_players(&strip_marker(item, "players"))
+                    .map_err(|err| FileError::new(root_file.clone(), err))?;
+                out.players.push((path.clone(), players));
             }
             Item::Enum(syn::ItemEnum { attrs, .. }) if find_attr(attrs, "features").is_some() => {
-                reject_cfg(attrs, "feature contracts")?;
-                out.features.push((
-                    path.clone(),
-                    parse_features(&strip_marker(item, "features"))?,
-                ));
+                reject_cfg(attrs, "feature contracts")
+                    .map_err(|err| FileError::new(root_file.clone(), err))?;
+                let features = parse_features(&strip_marker(item, "features"))
+                    .map_err(|err| FileError::new(root_file.clone(), err))?;
+                out.features.push((path.clone(), features));
             }
             Item::Macro(item)
                 if item
@@ -1542,19 +1908,20 @@ fn collect(items: &[Item], path: &mut Vec<String>, out: &mut SourceItems) -> syn
                     .last()
                     .is_some_and(|segment| segment.ident == "style") =>
             {
-                out.styles
-                    .push((path.clone(), crate::parse_style(item.mac.tokens.clone())?));
+                let style = crate::parse_style(item.mac.tokens.clone())
+                    .map_err(|err| FileError::new(root_file.clone(), err))?;
+                out.styles.push((path.clone(), style));
             }
             Item::Fn(func) if find_attr(&func.attrs, "component").is_some() => {
                 let args = match &find_attr(&func.attrs, "component").map(|attr| &attr.meta) {
                     Some(Meta::List(list)) => list.tokens.clone(),
                     _ => TokenStream::new(),
                 };
-                let args = parse_component_args(args)?;
-                out.components.push((
-                    path.clone(),
-                    parse_component_with(strip_fn_marker(func), args)?,
-                ));
+                let args = parse_component_args(args)
+                    .map_err(|err| FileError::new(root_file.clone(), err))?;
+                let component = parse_component_with(strip_fn_marker(func), args)
+                    .map_err(|err| FileError::new(root_file.clone(), err))?;
+                out.components.push((path.clone(), component));
             }
             _ => {}
         }
@@ -1574,9 +1941,41 @@ pub fn parse_source_file_with_modules(
     let mut file = syn::parse_file(source)?;
     modules.items(&mut file.items)?;
     let mut out = SourceItems::default();
-    collect(&file.items, &mut Vec::new(), &mut out)?;
+    collect(&file.items, &mut Vec::new(), None, None, modules, &mut out)
+        .map_err(FileError::into_syn_error)?;
     for (_, component) in &mut out.components {
         modules.component(component)?;
+    }
+    Ok(out)
+}
+
+/// Collect Bern declarations from one Rust source file on disk, recursively
+/// loading any external `mod sub;` files inside `#[bern::protocol]` modules.
+pub fn parse_source_file_at(
+    path: &Path,
+    source: &str,
+    modules: &crate::build::Modules,
+) -> Result<SourceItems, FileError> {
+    let canonical = canonical_path(path);
+    let mut file =
+        syn::parse_file(source).map_err(|err| FileError::new(Some(canonical.clone()), err))?;
+    modules
+        .items(&mut file.items)
+        .map_err(|err| FileError::new(Some(canonical.clone()), err))?;
+    let base_dir = file_base_dir(&canonical);
+    let mut out = SourceItems::default();
+    collect(
+        &file.items,
+        &mut Vec::new(),
+        Some(&canonical),
+        Some(&base_dir),
+        modules,
+        &mut out,
+    )?;
+    for (_, component) in &mut out.components {
+        modules
+            .component(component)
+            .map_err(|err| FileError::new(Some(canonical.clone()), err))?;
     }
     Ok(out)
 }

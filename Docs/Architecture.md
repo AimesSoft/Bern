@@ -23,7 +23,7 @@ Every Bern application separates into three distinct layers:
 
 | Layer | Responsibility | Hard invariant |
 | --- | --- | --- |
-| **Protocol** (`#[bern::protocol]`) | Value types, read-only state snapshot, typed commands, queries, and events | Single source of truth for state schema and command catalog |
+| **Protocol** (`#[bern::protocol]`) | Value types, read-only state snapshot, typed commands, queries, and events (single-file or split across submodules and multiple traits) | Single source of truth for state schema and command catalog |
 | **Engine** (plain Rust) | Implements command/query traits and owns business state | Never depends on windows, controls, or transports; runs headlessly under `cargo test` |
 | **Interface** (`#[component]` + `ui!`) | Declarative UI structure, local window drafts (`#[bern::session]`), and bindings | Restricted analyzable syntax; cannot mutate engine state directly or attach arbitrary Rust closures to buttons |
 

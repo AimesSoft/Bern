@@ -1,7 +1,7 @@
 //! Lowering of declarations to protocol schema, shared by the macros and
 //! the build tool so both derive identical descriptors.
 
-use crate::{ProtocolItem, TypeRef, ValueKind};
+use crate::{FileError, ProtocolItem, TypeRef, ValueKind};
 use bern_protocol::format::{self, Use};
 use bern_protocol::{
     CommandPolicy, CommandSpec, Concurrency, DESCRIPTOR_VERSION, EnumDef, EventSpec, ExternalNames,
@@ -9,20 +9,71 @@ use bern_protocol::{
     StateField, Type, TypeTable, VariantDef,
 };
 use proc_macro2::Span;
+use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 /// Resolve a syntax type against a self-contained type table.
 pub fn resolve(ty: &TypeRef, types: &TypeTable, span: Span) -> syn::Result<Type> {
+    resolve_in_module(ty, types, span, &BTreeMap::new(), &[])
+}
+
+fn resolve_local_submodule_path(
+    path: &[String],
+    local_values: &BTreeMap<String, Vec<String>>,
+    current_mod: &[String],
+) -> Option<String> {
+    let (name, prefix) = path.split_last()?;
+    let expected = local_values.get(name)?;
+    let mut target = current_mod.to_vec();
+    for (idx, segment) in prefix.iter().enumerate() {
+        match segment.as_str() {
+            "self" if idx == 0 => {}
+            "super" => {
+                target.pop()?;
+            }
+            "crate" => return None,
+            other => target.push(other.to_string()),
+        }
+    }
+    if &target == expected {
+        Some(name.clone())
+    } else {
+        None
+    }
+}
+
+fn resolve_in_module(
+    ty: &TypeRef,
+    types: &TypeTable,
+    span: Span,
+    local_values: &BTreeMap<String, Vec<String>>,
+    current_mod: &[String],
+) -> syn::Result<Type> {
     Ok(match ty {
         TypeRef::Unit => Type::Unit,
         TypeRef::Bool => Type::Bool,
         TypeRef::Int => Type::Int,
         TypeRef::Float => Type::Float,
         TypeRef::Text => Type::Text,
-        TypeRef::Optional(inner) => Type::optional(resolve(inner, types, span)?),
-        TypeRef::List(inner) => Type::list(resolve(inner, types, span)?),
+        TypeRef::Optional(inner) => Type::optional(resolve_in_module(
+            inner,
+            types,
+            span,
+            local_values,
+            current_mod,
+        )?),
+        TypeRef::List(inner) => Type::list(resolve_in_module(
+            inner,
+            types,
+            span,
+            local_values,
+            current_mod,
+        )?),
         TypeRef::Named(path) => {
             let name = path.last().unwrap();
-            if path.len() > 1 {
+            if path.len() > 1
+                && resolve_local_submodule_path(path, local_values, current_mod).is_none()
+            {
                 return Err(syn::Error::new(
                     span,
                     format!(
@@ -160,14 +211,14 @@ fn protocol_types(protocol: &ProtocolItem) -> Vec<&TypeRef> {
         }
     }
     types.extend(protocol.state.fields.iter().map(|field| &field.ty));
-    for method in &protocol.commands.methods {
+    for method in protocol.all_commands() {
         types.extend(method.params.iter().map(|param| &param.ty));
         types.push(&method.result);
     }
-    for method in protocol.events.iter().flat_map(|events| &events.methods) {
+    for method in protocol.all_events() {
         types.extend(method.params.iter().map(|param| &param.ty));
     }
-    for method in protocol.queries.iter().flat_map(|queries| &queries.methods) {
+    for method in protocol.all_queries() {
         types.extend(method.params.iter().map(|param| &param.ty));
         types.push(&method.result);
     }
@@ -188,6 +239,20 @@ fn named_types<'a>(ty: &'a Type, names: &mut Vec<&'a str>) {
     }
 }
 
+fn located_error(
+    source_file: &Option<PathBuf>,
+    anchors: &BTreeMap<PathBuf, Span>,
+    err: syn::Error,
+) -> FileError {
+    let anchor = source_file
+        .as_ref()
+        .and_then(|path| anchors.get(path).copied());
+    match anchor {
+        Some(anchor) => FileError::with_anchor(source_file.clone(), anchor, err),
+        None => FileError::new(source_file.clone(), err),
+    }
+}
+
 /// [`protocol_descriptor`] for the protocol of a module, which may also
 /// use the value types of the protocols of the modules it depends on:
 /// `imported`. Each it uses is copied into its own table, with the types
@@ -196,19 +261,38 @@ pub fn protocol_descriptor_with(
     protocol: &ProtocolItem,
     imported: &TypeTable,
 ) -> syn::Result<ProtocolDescriptor> {
+    protocol_descriptor_with_files(protocol, imported).map_err(FileError::into_syn_error)
+}
+
+/// File-aware variant of [`protocol_descriptor_with`], preserving the exact
+/// subfile path on every lowering error for multi-file protocols.
+pub fn protocol_descriptor_with_files(
+    protocol: &ProtocolItem,
+    imported: &TypeTable,
+) -> Result<ProtocolDescriptor, FileError> {
+    let anchors = &protocol.file_anchors;
     // Names first, so field types can refer to any declared value.
     let mut types = TypeTable::default();
+    let mut local_values: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for value in &protocol.values {
         for framework in [bern_media::MEDIA_SOURCE, format::CALENDAR_DATE] {
             if value.name == framework {
-                return Err(syn::Error::new(
-                    value.span,
-                    format!(
-                        "`{framework}` is a framework type; use it from `bern::prelude` instead of declaring it"
+                return Err(located_error(
+                    &value.source_file,
+                    anchors,
+                    syn::Error::new(
+                        value.span,
+                        format!(
+                            "`{framework}` is a framework type; use it from `bern::prelude` instead of declaring it"
+                        ),
                     ),
                 ));
             }
         }
+        local_values.insert(
+            value.name.to_string(),
+            value.module_path.iter().map(ToString::to_string).collect(),
+        );
     }
     // Framework value types join the table when the protocol uses them.
     let used = protocol_types(protocol);
@@ -265,22 +349,35 @@ pub fn protocol_descriptor_with(
     let lookup = types.clone();
     for value in &protocol.values {
         let name = value.name.to_string();
+        let current_mod: Vec<String> = value.module_path.iter().map(ToString::to_string).collect();
         match &value.kind {
             ValueKind::Enum(variants) => {
                 let mut defs = Vec::new();
                 for variant in variants {
                     let mut fields = Vec::new();
                     for field in &variant.fields {
-                        let ty = resolve(&field.ty, &lookup, field.span)?;
+                        let ty = resolve_in_module(
+                            &field.ty,
+                            &lookup,
+                            field.span,
+                            &local_values,
+                            &current_mod,
+                        )
+                        .map_err(|err| located_error(&value.source_file, anchors, err))?;
+                        let is_content = content(field, &ty)
+                            .map_err(|err| located_error(&value.source_file, anchors, err))?;
                         fields.push(FieldDef {
                             name: field.name.to_string(),
-                            content: content(field, &ty)?,
+                            content: is_content,
                             ty,
                             doc: field.doc.clone(),
                         });
                     }
                     let text = match &variant.label {
-                        Some(tr) => Some(label(&name, &variant.name.to_string(), tr, &fields)?),
+                        Some(tr) => Some(
+                            label(&name, &variant.name.to_string(), tr, &fields)
+                                .map_err(|err| located_error(&value.source_file, anchors, err))?,
+                        ),
                         None => None,
                     };
                     defs.push(VariantDef {
@@ -299,10 +396,19 @@ pub fn protocol_descriptor_with(
             ValueKind::Record(fields) => {
                 let mut defs = Vec::new();
                 for field in fields {
-                    let ty = resolve(&field.ty, &lookup, field.span)?;
+                    let ty = resolve_in_module(
+                        &field.ty,
+                        &lookup,
+                        field.span,
+                        &local_values,
+                        &current_mod,
+                    )
+                    .map_err(|err| located_error(&value.source_file, anchors, err))?;
+                    let is_content = content(field, &ty)
+                        .map_err(|err| located_error(&value.source_file, anchors, err))?;
                     defs.push(FieldDef {
                         name: field.name.to_string(),
-                        content: content(field, &ty)?,
+                        content: is_content,
                         ty,
                         doc: field.doc.clone(),
                     });
@@ -317,57 +423,83 @@ pub fn protocol_descriptor_with(
         }
     }
     let mut state = Vec::new();
+    let state_mod: Vec<String> = protocol
+        .state
+        .module_path
+        .iter()
+        .map(ToString::to_string)
+        .collect();
     for field in &protocol.state.fields {
-        let ty = resolve(&field.ty, &types, field.span)?;
+        let ty = resolve_in_module(&field.ty, &types, field.span, &local_values, &state_mod)
+            .map_err(|err| located_error(&protocol.state.source_file, anchors, err))?;
         let keyed = match &field.keyed {
             None => None,
             Some(key) => {
                 let key_name = key.to_string();
                 let Type::List { inner } = &ty else {
-                    return Err(syn::Error::new(
-                        key.span(),
-                        format!(
-                            "`#[keyed({key_name})]` applies to a `Vec` of a record type, found {}",
-                            ty.display()
+                    return Err(located_error(
+                        &protocol.state.source_file,
+                        anchors,
+                        syn::Error::new(
+                            key.span(),
+                            format!(
+                                "`#[keyed({key_name})]` applies to a `Vec` of a record type, found {}",
+                                ty.display()
+                            ),
                         ),
                     ));
                 };
                 let Type::Record { name: rec_name } = inner.as_ref() else {
-                    return Err(syn::Error::new(
-                        key.span(),
-                        format!(
-                            "`#[keyed({key_name})]` applies to a `Vec` of a record type, found {}",
-                            ty.display()
+                    return Err(located_error(
+                        &protocol.state.source_file,
+                        anchors,
+                        syn::Error::new(
+                            key.span(),
+                            format!(
+                                "`#[keyed({key_name})]` applies to a `Vec` of a record type, found {}",
+                                ty.display()
+                            ),
                         ),
                     ));
                 };
                 let Some(def) = types.record_def(rec_name) else {
-                    return Err(syn::Error::new(
-                        key.span(),
-                        format!("unknown record `{rec_name}`"),
+                    return Err(located_error(
+                        &protocol.state.source_file,
+                        anchors,
+                        syn::Error::new(key.span(), format!("unknown record `{rec_name}`")),
                     ));
                 };
                 let Some(key_field) = def.fields.iter().find(|f| f.name == key_name) else {
-                    return Err(syn::Error::new(
-                        key.span(),
-                        format!("`{rec_name}` has no field `{key_name}`"),
+                    return Err(located_error(
+                        &protocol.state.source_file,
+                        anchors,
+                        syn::Error::new(
+                            key.span(),
+                            format!("`{rec_name}` has no field `{key_name}`"),
+                        ),
                     ));
                 };
                 if !matches!(key_field.ty, Type::Int | Type::Text) {
-                    return Err(syn::Error::new(
-                        key.span(),
-                        format!(
-                            "key field `{key_name}` of `{rec_name}` must be `i64` or `String`, found {}",
-                            key_field.ty.display()
+                    return Err(located_error(
+                        &protocol.state.source_file,
+                        anchors,
+                        syn::Error::new(
+                            key.span(),
+                            format!(
+                                "key field `{key_name}` of `{rec_name}` must be `i64` or `String`, found {}",
+                                key_field.ty.display()
+                            ),
                         ),
                     ));
                 }
                 Some(key_name)
             }
         };
+        let is_content = content(field, &ty)
+            .map_err(|err| located_error(&protocol.state.source_file, anchors, err))?;
         state.push(StateField {
             name: field.name.to_string(),
-            content: content(field, &ty)?,
+            content: is_content,
             stream: field.stream,
             keyed,
             per_session: field.per_session,
@@ -377,102 +509,155 @@ pub fn protocol_descriptor_with(
     }
     let namespace = protocol.args.namespace.clone();
     let mut commands = Vec::new();
-    for method in &protocol.commands.methods {
-        let name = method.name.to_string();
-        let mut params = Vec::new();
-        for param in &method.params {
-            params.push(ParamSpec {
-                name: param.name.to_string(),
-                ty: resolve(&param.ty, &types, param.name.span())?,
-                doc: String::new(),
+    for group in &protocol.commands {
+        let group_mod: Vec<String> = group.module_path.iter().map(ToString::to_string).collect();
+        for method in &group.methods {
+            let name = method.name.to_string();
+            let mut params = Vec::new();
+            for param in &method.params {
+                let ty = resolve_in_module(
+                    &param.ty,
+                    &types,
+                    param.name.span(),
+                    &local_values,
+                    &group_mod,
+                )
+                .map_err(|err| located_error(&group.source_file, anchors, err))?;
+                params.push(ParamSpec {
+                    name: param.name.to_string(),
+                    ty,
+                    doc: String::new(),
+                });
+            }
+            let result = resolve_in_module(
+                &method.result,
+                &types,
+                method.span,
+                &local_values,
+                &group_mod,
+            )
+            .map_err(|err| located_error(&group.source_file, anchors, err))?;
+            commands.push(CommandSpec {
+                id: format!("{namespace}.{name}"),
+                external: ExternalNames::derive(&namespace, &name),
+                reads: vec![],
+                on: method
+                    .on
+                    .as_ref()
+                    .map(|(module, event)| format!("{module}.{event}")),
+                name,
+                doc: method.doc.clone(),
+                kind: OperationKind::Command,
+                scope: Scope::Engine,
+                params,
+                result,
+                errors: method.errors.clone(),
+                policy: CommandPolicy {
+                    retry: if method.idempotent {
+                        Retry::Idempotent
+                    } else {
+                        Retry::Never
+                    },
+                    ..CommandPolicy::default()
+                },
             });
         }
-        commands.push(CommandSpec {
-            id: format!("{namespace}.{name}"),
-            external: ExternalNames::derive(&namespace, &name),
-            reads: vec![],
-            on: method
-                .on
-                .as_ref()
-                .map(|(module, event)| format!("{module}.{event}")),
-            name,
-            doc: method.doc.clone(),
-            kind: OperationKind::Command,
-            scope: Scope::Engine,
-            params,
-            result: resolve(&method.result, &types, method.span)?,
-            errors: method.errors.clone(),
-            policy: CommandPolicy {
-                retry: if method.idempotent {
-                    Retry::Idempotent
-                } else {
-                    Retry::Never
-                },
-                ..CommandPolicy::default()
-            },
-        });
     }
     // Queries follow the commands in the catalog, so adding one never
     // renumbers a command.
-    for method in protocol.queries.iter().flat_map(|queries| &queries.methods) {
-        let name = method.name.to_string();
-        let mut params = Vec::new();
-        for param in &method.params {
-            params.push(ParamSpec {
-                name: param.name.to_string(),
-                ty: resolve(&param.ty, &types, param.name.span())?,
-                doc: String::new(),
+    for group in &protocol.queries {
+        let group_mod: Vec<String> = group.module_path.iter().map(ToString::to_string).collect();
+        for method in &group.methods {
+            let name = method.name.to_string();
+            let mut params = Vec::new();
+            for param in &method.params {
+                let ty = resolve_in_module(
+                    &param.ty,
+                    &types,
+                    param.name.span(),
+                    &local_values,
+                    &group_mod,
+                )
+                .map_err(|err| located_error(&group.source_file, anchors, err))?;
+                params.push(ParamSpec {
+                    name: param.name.to_string(),
+                    ty,
+                    doc: String::new(),
+                });
+            }
+            let mut reads = Vec::new();
+            for field in &method.reads {
+                if !state.iter().any(|state| *field == state.name) {
+                    return Err(located_error(
+                        &group.source_file,
+                        anchors,
+                        syn::Error::new(
+                            field.span(),
+                            format!(
+                                "`{field}` is not a field of the protocol state; `#[reads(…)]` names \
+                                 the state fields the query's answer depends on"
+                            ),
+                        ),
+                    ));
+                }
+                reads.push(field.to_string());
+            }
+            let result = resolve_in_module(
+                &method.result,
+                &types,
+                method.span,
+                &local_values,
+                &group_mod,
+            )
+            .map_err(|err| located_error(&group.source_file, anchors, err))?;
+            commands.push(CommandSpec {
+                id: format!("{namespace}.{name}"),
+                external: ExternalNames::derive(&namespace, &name),
+                reads,
+                on: None,
+                name,
+                doc: method.doc.clone(),
+                kind: OperationKind::Query,
+                scope: Scope::Engine,
+                params,
+                result,
+                errors: method.errors.clone(),
+                // Reads can always be repeated; answers may overlap and a
+                // superseded request is cancelled.
+                policy: CommandPolicy {
+                    concurrency: Concurrency::Overlapping,
+                    retry: Retry::Idempotent,
+                    cancellable: true,
+                },
             });
         }
-        let mut reads = Vec::new();
-        for field in &method.reads {
-            if !state.iter().any(|state| *field == state.name) {
-                return Err(syn::Error::new(
-                    field.span(),
-                    format!(
-                        "`{field}` is not a field of the protocol state; `#[reads(…)]` names \
-                         the state fields the query's answer depends on"
-                    ),
-                ));
-            }
-            reads.push(field.to_string());
-        }
-        commands.push(CommandSpec {
-            id: format!("{namespace}.{name}"),
-            external: ExternalNames::derive(&namespace, &name),
-            reads,
-            on: None,
-            name,
-            doc: method.doc.clone(),
-            kind: OperationKind::Query,
-            scope: Scope::Engine,
-            params,
-            result: resolve(&method.result, &types, method.span)?,
-            errors: method.errors.clone(),
-            // Reads can always be repeated; answers may overlap and a
-            // superseded request is cancelled.
-            policy: CommandPolicy {
-                concurrency: Concurrency::Overlapping,
-                retry: Retry::Idempotent,
-                cancellable: true,
-            },
-        });
     }
     let mut events = Vec::new();
-    for event in protocol.events.iter().flat_map(|events| &events.methods) {
-        let mut params = Vec::new();
-        for param in &event.params {
-            params.push(ParamSpec {
-                name: param.name.to_string(),
-                ty: resolve(&param.ty, &types, param.name.span())?,
-                doc: String::new(),
+    for group in &protocol.events {
+        let group_mod: Vec<String> = group.module_path.iter().map(ToString::to_string).collect();
+        for event in &group.methods {
+            let mut params = Vec::new();
+            for param in &event.params {
+                let ty = resolve_in_module(
+                    &param.ty,
+                    &types,
+                    param.name.span(),
+                    &local_values,
+                    &group_mod,
+                )
+                .map_err(|err| located_error(&group.source_file, anchors, err))?;
+                params.push(ParamSpec {
+                    name: param.name.to_string(),
+                    ty,
+                    doc: String::new(),
+                });
+            }
+            events.push(EventSpec {
+                name: event.name.to_string(),
+                doc: event.doc.clone(),
+                params,
             });
         }
-        events.push(EventSpec {
-            name: event.name.to_string(),
-            doc: event.doc.clone(),
-            params,
-        });
     }
     let descriptor = ProtocolDescriptor {
         modules: Vec::new(),
@@ -486,7 +671,7 @@ pub fn protocol_descriptor_with(
     };
     descriptor
         .validate()
-        .map_err(|error| syn::Error::new(protocol.args.span, error.0))?;
+        .map_err(|error| FileError::new(None, syn::Error::new(protocol.args.span, error.0)))?;
     Ok(descriptor)
 }
 

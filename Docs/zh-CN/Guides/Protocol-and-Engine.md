@@ -69,6 +69,54 @@ pub mod tasks {
 - `#[idempotent]` — 标明相同参数可安全重试的幂等命令。
 - `#[reads(field_a, field_b)]` — 声明查询依赖的 `State` 字段；当这些字段发生变化时，所有活跃的 `Query` 视图会自动刷新。
 
+### 拆分大型协议到多文件与多个 trait
+
+当应用规模增长时，单个 `#[bern::protocol]` 模块可以拆分为多个 Rust 子模块，并将 `#[commands]`、`#[queries]`、`#[events]` 拆成多个 trait：
+
+- **外部与内联子模块**：可在 `#[bern::protocol]` 内直接声明 `mod types;`、`pub mod commands;`、多层嵌套子模块、内联 `mod sub { ... }`、显式 `#[path = "..."]` 路径，或带构建期模块裁剪的 `#[cfg(feature = "bern-module-...")] mod ext;`。子文件遵循标准 Rust 模块查找规则（`<dir>/<protocol>/<sub>.rs` 或 `<dir>/<protocol>/<sub>/mod.rs`），限定在协议源码目录内，并自动纳入 `rustc` 增量编译依赖追踪。
+- **多个命令、查询与事件 trait**：可将庞大的命令集按领域拆分为 `CanvasCommands`、`LayerCommands` 等多个 trait（放在根模块或各自子文件中）。Bern 会按声明顺序将它们合并为同一份 `ProtocolDescriptor`、同一个 `Client`、统一的 `calls`/`emit` 模块，以及要求实现全部命令/查询 trait 的 `Engine` trait。
+- **唯一性保障**：每个协议仍保持唯一一个 `#[state]` 结构体；跨文件或跨 trait 的重复 `#[value]` 类型名、重复命令/查询/事件名，以及命令与查询重名，都会在编译期报错并定位到实际子文件。
+
+```rust
+// workspace-protocol/src/lib.rs
+#[bern::protocol(namespace = "workspace", version = 1)]
+pub mod workspace {
+    use bern::prelude::*;
+
+    mod types;
+    pub use types::*;
+
+    mod state;
+    pub use state::*;
+
+    pub mod commands;
+    pub use commands::*;
+}
+
+// workspace-protocol/src/workspace/commands/mod.rs
+pub mod canvas;
+pub mod layers;
+pub use canvas::*;
+pub use layers::*;
+
+// workspace-protocol/src/workspace/commands/canvas.rs
+use bern::prelude::*;
+use super::super::Brush;
+
+#[commands]
+pub trait CanvasCommands {
+    fn set_brush(&mut self, brush: Brush) -> Result<(), CommandError>;
+}
+
+// workspace-protocol/src/workspace/commands/layers.rs
+use bern::prelude::*;
+
+#[commands]
+pub trait LayerCommands {
+    fn add_layer(&mut self, name: String) -> Result<i64, CommandError>;
+}
+```
+
 ## 2. 用普通 Rust 实现引擎
 
 引擎 crate 只依赖 `bern` 与协议 crate，实现 `Commands`、`Engine` 以及（如有声明的）`Queries` 即可：

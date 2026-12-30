@@ -8040,3 +8040,234 @@ pub fn app(app: demo::Client, windows: AppWindows) -> impl View {{
         "expected Menu child error for Text:\n{errs}"
     );
 }
+
+#[test]
+fn multi_file_protocol_compiles_and_attributes_diagnostics_to_subfiles() {
+    let dir = write_project(
+        r#"
+#[bern::protocol(namespace = "demo", version = 1)]
+pub mod demo {
+    use bern::prelude::*;
+
+    mod types;
+    pub use types::*;
+
+    mod state;
+    pub use state::*;
+
+    pub mod commands;
+    pub use commands::*;
+
+    #[path = "custom_queries.rs"]
+    mod queries;
+    pub use queries::*;
+}
+"#,
+        r#"
+use bern::prelude::*;
+use demo_protocol::demo;
+
+#[component]
+pub fn app(app: demo::Client) -> impl View {
+    ui! {
+        WindowSet(handle: Windows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Editor", "ja" => "エディタ" }, initial: open) {
+                Column {
+                    Text(content: app.title)
+                    Button(id: pen_btn, label: tr! { "en" => "Pen", "ja" => "ペン" }) => app.select_tool(Tool::Pen)
+                    Button(id: layer_btn, label: tr! { "en" => "Add Layer", "ja" => "レイヤー追加" }) => app.add_layer(app.title)
+                    Query(id: q, query: app.layer_summary()) |summary| {
+                        Text(content: summary)
+                    }
+                }
+            }
+        }
+    }
+}
+"#,
+        "",
+    );
+
+    let proto_dir = dir.join("demo-protocol/src/demo");
+    std::fs::create_dir_all(proto_dir.join("commands")).unwrap();
+    std::fs::write(
+        proto_dir.join("types.rs"),
+        r#"
+use bern::prelude::*;
+
+#[value]
+pub enum Tool {
+    #[label(tr! { "en" => "Pen", "ja" => "ペン" })]
+    Pen,
+    #[label(tr! { "en" => "Eraser", "ja" => "消しゴム" })]
+    Eraser,
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        proto_dir.join("state.rs"),
+        r#"
+use super::Tool;
+
+#[state]
+pub struct State {
+    #[content]
+    pub title: String,
+    pub tool: Tool,
+    pub layer_count: i64,
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        proto_dir.join("commands/mod.rs"),
+        "pub mod canvas;\npub mod layers;\npub use canvas::*;\npub use layers::*;\n",
+    )
+    .unwrap();
+    std::fs::write(
+        proto_dir.join("commands/canvas.rs"),
+        r#"
+use bern::prelude::*;
+use super::super::Tool;
+
+#[commands]
+pub trait CanvasCommands {
+    fn select_tool(&mut self, tool: Tool) -> Result<(), CommandError>;
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        proto_dir.join("commands/layers.rs"),
+        r#"
+use bern::prelude::*;
+
+#[commands]
+pub trait LayerCommands {
+    fn add_layer(&mut self, name: String) -> Result<i64, CommandError>;
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        proto_dir.join("custom_queries.rs"),
+        r#"
+use bern::prelude::*;
+
+#[queries]
+pub trait LayerQueries {
+    #[reads(layer_count)]
+    fn layer_summary(&self, answer: Answer<i64>);
+}
+"#,
+    )
+    .unwrap();
+
+    let cfg = config::load(&dir.join("Bern.toml")).unwrap();
+    let compiled = compile(&cfg).unwrap_or_else(|errs| {
+        panic!(
+            "multi-file protocol should compile:\n{}",
+            errs.iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
+        )
+    });
+    let cmd_ids: Vec<&str> = compiled
+        .app
+        .protocol
+        .commands
+        .iter()
+        .map(|c| c.id.as_str())
+        .collect();
+    assert_eq!(
+        cmd_ids,
+        ["demo.select_tool", "demo.add_layer", "demo.layer_summary"]
+    );
+
+    // 1. Missing translation in `types.rs` reports `demo-protocol/src/demo/types.rs`.
+    std::fs::write(
+        proto_dir.join("types.rs"),
+        r#"
+use bern::prelude::*;
+
+#[value]
+pub enum Tool {
+    #[label(tr! { "en" => "Pen" })]
+    Pen,
+    #[label(tr! { "en" => "Eraser", "ja" => "消しゴム" })]
+    Eraser,
+}
+"#,
+    )
+    .unwrap();
+    let errs = compile(&cfg).err().expect("missing ja translation");
+    assert!(
+        errs.iter().any(|d| d
+            .location
+            .as_ref()
+            .is_some_and(|loc| loc.file == "demo-protocol/src/demo/types.rs" && loc.line == 6)),
+        "expected error located in types.rs:6, got: {errs:#?}"
+    );
+
+    // Restore `types.rs` and introduce a lowering error in `custom_queries.rs`.
+    std::fs::write(
+        proto_dir.join("types.rs"),
+        r#"
+use bern::prelude::*;
+
+#[value]
+pub enum Tool {
+    #[label(tr! { "en" => "Pen", "ja" => "ペン" })]
+    Pen,
+    #[label(tr! { "en" => "Eraser", "ja" => "消しゴム" })]
+    Eraser,
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        proto_dir.join("custom_queries.rs"),
+        r#"
+use bern::prelude::*;
+
+#[queries]
+pub trait LayerQueries {
+    #[reads(nonexistent_field)]
+    fn layer_summary(&self, answer: Answer<i64>);
+}
+"#,
+    )
+    .unwrap();
+    let errs = compile(&cfg).err().expect("invalid #[reads] field");
+    assert!(
+        errs.iter().any(|d| d.location.as_ref().is_some_and(|loc| {
+            loc.file == "demo-protocol/src/demo/custom_queries.rs" && loc.line == 6
+        })),
+        "expected error located in custom_queries.rs:6, got: {errs:#?}"
+    );
+
+    // Introduce a parse error (unsupported `i32`) in `commands/canvas.rs`.
+    std::fs::write(
+        proto_dir.join("commands/canvas.rs"),
+        r#"
+use bern::prelude::*;
+
+#[commands]
+pub trait CanvasCommands {
+    fn select_tool(&mut self, id: i32) -> Result<(), CommandError>;
+}
+"#,
+    )
+    .unwrap();
+    let errs = compile(&cfg).err().expect("unsupported i32 param");
+    assert!(
+        errs.iter().any(|d| d.location.as_ref().is_some_and(|loc| {
+            loc.file == "demo-protocol/src/demo/commands/canvas.rs" && loc.line == 6
+        })),
+        "expected error located in commands/canvas.rs:6, got: {errs:#?}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

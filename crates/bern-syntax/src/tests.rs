@@ -190,9 +190,10 @@ fn collects_protocol_session_values_and_components() {
     assert_eq!(protocol.args.namespace, "showcase");
     assert_eq!(protocol.state.fields.len(), 2);
     assert_eq!(protocol.state.fields[0].doc, "Most recent action");
-    assert_eq!(protocol.commands.methods.len(), 2);
-    assert_eq!(protocol.commands.methods[0].errors, vec!["busy"]);
-    assert!(protocol.commands.methods[1].idempotent);
+    assert_eq!(protocol.commands.len(), 1);
+    assert_eq!(protocol.commands[0].methods.len(), 2);
+    assert_eq!(protocol.commands[0].methods[0].errors, vec!["busy"]);
+    assert!(protocol.commands[0].methods[1].idempotent);
     let ValueKind::Enum(variants) = &protocol.values[0].kind else {
         panic!()
     };
@@ -272,7 +273,7 @@ const QUERY_PROTOCOL: &str = r#"
 fn queries_lower_after_commands_as_read_only_overlapping_operations() {
     let items = parse_source_file(QUERY_PROTOCOL).unwrap();
     let protocol = &items.protocols[0].1;
-    let queries = protocol.queries.as_ref().unwrap();
+    let queries = &protocol.queries[0];
     assert_eq!(queries.methods[0].name, "search");
     assert_eq!(queries.methods[0].reads[0], "items");
     let descriptor = lower::protocol_descriptor(protocol).unwrap();
@@ -431,4 +432,485 @@ fn a_cached_component_body_is_one_stack_without_under_bars() {
         error(quote!(Stack(under_bars: true) { Spacer }))
             .contains("cannot cache a `Stack` with `under_bars`")
     );
+}
+
+fn write_temp_tree(name: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let root = std::env::temp_dir().join(format!(
+        "bern-syntax-multi-{name}-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    for (rel, content) in files {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, content).unwrap();
+    }
+    root
+}
+
+#[test]
+fn multi_file_protocol_and_multiple_traits_match_single_file_descriptor() {
+    let single_source = r#"
+        #[bern::protocol(namespace = "workspace", version = 1)]
+        pub mod workspace {
+            use bern::prelude::*;
+
+            #[value]
+            pub enum Tool {
+                #[label(tr! { "en" => "Pen", "ja" => "ペン" })]
+                Pen,
+                #[label(tr! { "en" => "Eraser", "ja" => "消しゴム" })]
+                Eraser,
+            }
+
+            #[value]
+            pub struct Brush {
+                pub tool: Tool,
+                pub size: f64,
+            }
+
+            #[state]
+            pub struct State {
+                pub brush: Brush,
+                pub layers: i64,
+            }
+
+            #[commands]
+            pub trait Commands {
+                fn set_brush(&mut self, brush: Brush) -> Result<(), CommandError>;
+                fn add_layer(&mut self, name: String) -> Result<i64, CommandError>;
+            }
+
+            #[queries]
+            pub trait Queries {
+                #[reads(brush)]
+                fn current_tool(&self, answer: Answer<Tool>);
+                #[reads(layers)]
+                fn layer_count(&self, answer: Answer<i64>);
+            }
+
+            #[events]
+            pub trait Events {
+                fn layer_added(&self, id: i64);
+                fn brush_changed(&self, brush: Brush);
+            }
+        }
+    "#;
+    let single =
+        lower::protocol_descriptor(&parse_source_file(single_source).unwrap().protocols[0].1)
+            .unwrap();
+
+    let dir = write_temp_tree(
+        "parity",
+        &[
+            (
+                "src/lib.rs",
+                r#"
+                #[bern::protocol(namespace = "workspace", version = 1)]
+                pub mod workspace {
+                    use bern::prelude::*;
+
+                    mod types;
+                    pub use types::*;
+
+                    mod state;
+                    pub use state::*;
+
+                    pub mod commands;
+                    pub use commands::*;
+
+                    #[path = "custom_queries.rs"]
+                    mod queries;
+                    pub use queries::*;
+
+                    mod inline_events {
+                        use super::Brush;
+
+                        #[events]
+                        pub trait CanvasEvents {
+                            fn brush_changed(&self, brush: Brush);
+                        }
+                    }
+
+                    #[cfg(feature = "bern-module-extra")]
+                    mod extra;
+                }
+                "#,
+            ),
+            (
+                "src/workspace/types.rs",
+                r#"
+                use bern::prelude::*;
+
+                #[value]
+                pub enum Tool {
+                    #[label(tr! { "en" => "Pen", "ja" => "ペン" })]
+                    Pen,
+                    #[label(tr! { "en" => "Eraser", "ja" => "消しゴム" })]
+                    Eraser,
+                }
+
+                mod geometry;
+                pub use geometry::*;
+                "#,
+            ),
+            (
+                "src/workspace/types/geometry.rs",
+                r#"
+                use super::Tool;
+
+                #[value]
+                pub struct Brush {
+                    pub tool: Tool,
+                    pub size: f64,
+                }
+                "#,
+            ),
+            (
+                "src/workspace/state.rs",
+                r#"
+                use super::types::geometry::Brush;
+
+                #[state]
+                pub struct State {
+                    pub brush: Brush,
+                    pub layers: i64,
+                }
+                "#,
+            ),
+            (
+                "src/workspace/commands/mod.rs",
+                r#"
+                pub mod canvas;
+                pub mod layers;
+                pub use canvas::*;
+                pub use layers::*;
+                "#,
+            ),
+            (
+                "src/workspace/commands/canvas.rs",
+                r#"
+                use bern::prelude::*;
+
+                #[commands]
+                pub trait CanvasCommands {
+                    fn set_brush(&mut self, brush: super::super::types::geometry::Brush) -> Result<(), CommandError>;
+                }
+                "#,
+            ),
+            (
+                "src/workspace/commands/layers.rs",
+                r#"
+                use bern::prelude::*;
+
+                #[commands]
+                pub trait LayerCommands {
+                    fn add_layer(&mut self, name: String) -> Result<i64, CommandError>;
+                }
+
+                #[events]
+                pub trait LayerEvents {
+                    fn layer_added(&self, id: i64);
+                }
+                "#,
+            ),
+            (
+                "src/workspace/custom_queries.rs",
+                r#"
+                use bern::prelude::*;
+                use super::Tool;
+
+                #[queries]
+                pub trait CanvasQueries {
+                    #[reads(brush)]
+                    fn current_tool(&self, answer: Answer<Tool>);
+                }
+
+                #[queries]
+                pub trait LayerQueries {
+                    #[reads(layers)]
+                    fn layer_count(&self, answer: Answer<i64>);
+                }
+                "#,
+            ),
+            (
+                "src/workspace/extra.rs",
+                r#"
+                use bern::prelude::*;
+
+                #[commands]
+                pub trait ExtraCommands {
+                    fn extra_action(&mut self) -> Result<(), CommandError>;
+                }
+                "#,
+            ),
+        ],
+    );
+
+    let lib_rs = dir.join("src/lib.rs");
+    let text = std::fs::read_to_string(&lib_rs).unwrap();
+
+    // With `extra` disabled, `extra.rs` is not loaded and descriptor matches single-file exactly.
+    let disabled = build::Modules(std::collections::BTreeMap::from([("extra".into(), false)]));
+    let items = parse_source_file_at(&lib_rs, &text, &disabled).unwrap();
+    let proto = &items.protocols[0].1;
+    assert_eq!(proto.commands.len(), 2);
+    assert_eq!(proto.queries.len(), 2);
+    assert_eq!(proto.events.len(), 2);
+    assert_eq!(proto.loaded_files.len(), 7);
+    assert!(!proto.loaded_files.iter().any(|p| p.ends_with("extra.rs")));
+
+    let multi =
+        lower::protocol_descriptor_with_files(proto, &bern_protocol::TypeTable::default()).unwrap();
+    assert_eq!(multi, single);
+    assert_eq!(multi.fingerprint(), single.fingerprint());
+
+    // With `extra` enabled, `extra.rs` is loaded and merged in order.
+    let enabled = build::Modules(std::collections::BTreeMap::from([("extra".into(), true)]));
+    let items_enabled = parse_source_file_at(&lib_rs, &text, &enabled).unwrap();
+    let proto_enabled = &items_enabled.protocols[0].1;
+    assert_eq!(proto_enabled.commands.len(), 3);
+    assert!(
+        proto_enabled
+            .loaded_files
+            .iter()
+            .any(|p| p.ends_with("extra.rs"))
+    );
+    let desc_enabled = lower::protocol_descriptor(proto_enabled).unwrap();
+    assert!(desc_enabled.command("workspace.extra_action").is_some());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn multi_file_protocol_rejects_duplicates_cycles_escapes_and_reports_subfile() {
+    // 1. Duplicate command across submodules points to the offending subfile.
+    let dup_dir = write_temp_tree(
+        "dup-cmd",
+        &[
+            (
+                "src/lib.rs",
+                r#"
+                #[bern::protocol(namespace = "editor", version = 1)]
+                pub mod editor {
+                    mod a;
+                    mod b;
+                }
+                "#,
+            ),
+            (
+                "src/editor/a.rs",
+                r#"
+                #[state]
+                pub struct State { pub count: i64 }
+                #[commands]
+                pub trait First {
+                    fn reset(&mut self) -> Result<(), CommandError>;
+                }
+                "#,
+            ),
+            (
+                "src/editor/b.rs",
+                r#"
+                #[commands]
+                pub trait Second {
+                    fn reset(&mut self) -> Result<(), CommandError>;
+                }
+                "#,
+            ),
+        ],
+    );
+    let lib = dup_dir.join("src/lib.rs");
+    let err = parse_source_file_at(
+        &lib,
+        &std::fs::read_to_string(&lib).unwrap(),
+        &build::Modules::default(),
+    )
+    .unwrap_err();
+    assert!(
+        err.error
+            .to_string()
+            .contains("command `reset` is declared more than once"),
+        "{}",
+        err.error
+    );
+    assert!(
+        err.path.as_ref().is_some_and(|p| p.ends_with("b.rs")),
+        "{:?}",
+        err.path
+    );
+    let _ = std::fs::remove_dir_all(&dup_dir);
+
+    // 2. Command/query name collision & duplicate event name & duplicate state.
+    let collision = parse_source_file(
+        r#"
+        #[bern::protocol(namespace = "editor", version = 1)]
+        pub mod editor {
+            #[state]
+            pub struct State { pub count: i64 }
+            #[commands]
+            pub trait Commands { fn find(&mut self) -> Result<(), CommandError>; }
+            #[queries]
+            pub trait Queries { fn find(&self, answer: Answer<i64>); }
+        }
+        "#,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        collision.contains("both a command and a query"),
+        "{collision}"
+    );
+
+    let dup_event = parse_source_file(
+        r#"
+        #[bern::protocol(namespace = "editor", version = 1)]
+        pub mod editor {
+            #[state]
+            pub struct State { pub count: i64 }
+            #[commands]
+            pub trait Commands { fn bump(&mut self) -> Result<(), CommandError>; }
+            #[events]
+            pub trait EventsA { fn changed(&self); }
+            #[events]
+            pub trait EventsB { fn changed(&self); }
+        }
+        "#,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        dup_event.contains("event `changed` is declared more than once"),
+        "{dup_event}"
+    );
+
+    // 3. Circular module inclusion.
+    let cycle_dir = write_temp_tree(
+        "cycle",
+        &[
+            (
+                "src/lib.rs",
+                r#"
+                #[bern::protocol(namespace = "editor", version = 1)]
+                pub mod editor {
+                    mod a;
+                }
+                "#,
+            ),
+            (
+                "src/editor/a.rs",
+                r#"
+                #[path = "../b.rs"]
+                mod b;
+                "#,
+            ),
+            (
+                "src/editor/b.rs",
+                r#"
+                #[path = "a.rs"]
+                mod a;
+                "#,
+            ),
+        ],
+    );
+    let lib = cycle_dir.join("src/lib.rs");
+    let err = parse_source_file_at(
+        &lib,
+        &std::fs::read_to_string(&lib).unwrap(),
+        &build::Modules::default(),
+    )
+    .unwrap_err();
+    assert!(
+        err.error.to_string().contains("circular module inclusion"),
+        "{}",
+        err.error
+    );
+    let _ = std::fs::remove_dir_all(&cycle_dir);
+
+    // 4. Escaping `#[path = "..."]` and absolute `#[path = "..."]`.
+    let escape_dir = write_temp_tree(
+        "escape",
+        &[
+            ("outside.rs", "pub struct Secret;"),
+            (
+                "src/lib.rs",
+                r#"
+                #[bern::protocol(namespace = "editor", version = 1)]
+                pub mod editor {
+                    #[path = "../../outside.rs"]
+                    mod secret;
+                }
+                "#,
+            ),
+        ],
+    );
+    let lib = escape_dir.join("src/lib.rs");
+    let err = parse_source_file_at(
+        &lib,
+        &std::fs::read_to_string(&lib).unwrap(),
+        &build::Modules::default(),
+    )
+    .unwrap_err();
+    assert!(
+        err.error
+            .to_string()
+            .contains("escapes the protocol source directory"),
+        "{}",
+        err.error
+    );
+
+    let abs_err = parse_source_file_at(
+        &lib,
+        r#"
+        #[bern::protocol(namespace = "editor", version = 1)]
+        pub mod editor {
+            #[path = "/etc/passwd"]
+            mod secret;
+        }
+        "#,
+        &build::Modules::default(),
+    )
+    .unwrap_err();
+    assert!(
+        abs_err
+            .error
+            .to_string()
+            .contains("must be a relative path"),
+        "{}",
+        abs_err.error
+    );
+    let _ = std::fs::remove_dir_all(&escape_dir);
+
+    // 5. Missing submodule file and ambiguous submodule (both `sub.rs` and `sub/mod.rs`).
+    let ambig_dir = write_temp_tree(
+        "ambig",
+        &[
+            (
+                "src/lib.rs",
+                r#"
+                #[bern::protocol(namespace = "editor", version = 1)]
+                pub mod editor {
+                    mod both;
+                }
+                "#,
+            ),
+            ("src/editor/both.rs", ""),
+            ("src/editor/both/mod.rs", ""),
+        ],
+    );
+    let lib = ambig_dir.join("src/lib.rs");
+    let err = parse_source_file_at(
+        &lib,
+        &std::fs::read_to_string(&lib).unwrap(),
+        &build::Modules::default(),
+    )
+    .unwrap_err();
+    assert!(
+        err.error.to_string().contains("found at both"),
+        "{}",
+        err.error
+    );
+    let _ = std::fs::remove_dir_all(&ambig_dir);
 }
