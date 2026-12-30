@@ -899,12 +899,12 @@ impl MiscKit for Md3eKit {
 
     fn close_dialog_overlay(
         &self,
-        _c: &Ctx,
+        c: &Ctx,
         message: String,
         can_save: bool,
         decide: CloseDecisionFn,
     ) -> El {
-        misc::close_dialog_overlay_md3e(message, can_save, decide)
+        misc::close_dialog_overlay_md3e(c, message, can_save, decide)
     }
 
     fn query_loading(&self, c: &Ctx, id: &str, label: String) -> El {

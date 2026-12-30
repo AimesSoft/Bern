@@ -863,6 +863,9 @@ pub(crate) fn run(def: &'static AppDef, start: StartEngine) {
         crate::kit::active().init_app(def.brand_seed, cx);
         install_menus(def, cx);
         crate::native::show_icon(def.app_icon);
+        #[cfg(target_os = "linux")]
+        cx.intercept_keystrokes(crate::windows::intercept_close_confirmation)
+            .detach();
         // Buttons' shortcuts, wherever the keyboard is.
         cx.observe_keystrokes(|event, _, cx| {
             crate::controls::keystroke_pressed(&event.keystroke, cx);

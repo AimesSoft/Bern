@@ -80,6 +80,7 @@ pub(crate) type CloseDecisionFn = bern_gpui::kit::CloseDecisionFn;
 /// Material 3 Expressive window close-confirmation dialog (28dp rounded `SURFACE_CONTAINER_HIGH`
 /// with `MaterialButton` actions).
 pub(crate) fn close_dialog_overlay_md3e(
+    ctx: &Ctx,
     message: String,
     can_save: bool,
     decide: CloseDecisionFn,
@@ -102,6 +103,12 @@ pub(crate) fn close_dialog_overlay_md3e(
             decide(decision, window, cx);
         }
     };
+    let keyboard_ring = |decision| {
+        div().when(
+            ctx.close_confirmation_keyboard_choice() == Some(decision),
+            |button| button.rounded_full().border_2().border_color(on_surface),
+        )
+    };
 
     let mut buttons = div()
         .flex()
@@ -112,7 +119,7 @@ pub(crate) fn close_dialog_overlay_md3e(
         .pt(px(8.0));
 
     buttons = buttons.child(
-        div()
+        keyboard_ring(2)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 MaterialButton::new("bern-close-cancel")
@@ -123,7 +130,7 @@ pub(crate) fn close_dialog_overlay_md3e(
             ),
     );
     buttons = buttons.child(
-        div()
+        keyboard_ring(1)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 MaterialButton::new("bern-close-discard")
@@ -140,7 +147,7 @@ pub(crate) fn close_dialog_overlay_md3e(
     );
     if can_save {
         buttons = buttons.child(
-            div()
+            keyboard_ring(0)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
                     MaterialButton::new("bern-close-save")

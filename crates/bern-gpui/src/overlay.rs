@@ -741,6 +741,18 @@ pub struct ModalProps {
 /// blocking what is under it.
 pub fn modal(c: &Ctx, props: ModalProps, content: Vec<El>) -> El {
     crate::controls::mark_modal_open();
+    #[cfg(target_os = "linux")]
+    let props = ModalProps {
+        dismiss: props.dismiss.map(|dismiss| {
+            // Outside-click handlers run in the capture phase even with a scrim above.
+            Rc::new(move |ctx: &Ctx| {
+                if ctx.win().pending_close.borrow().is_none() {
+                    dismiss(ctx);
+                }
+            }) as crate::ctx::Act
+        }),
+        ..props
+    };
     crate::kit::active().modal(c, props, content)
 }
 

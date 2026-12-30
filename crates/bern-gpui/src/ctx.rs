@@ -134,6 +134,8 @@ pub struct Win {
     pub(crate) hidden_by_deactivate: Cell<bool>,
     /// Pending close confirmation dialog, if the window asked before closing.
     pub(crate) pending_close: RefCell<Option<crate::windows::PendingClose>>,
+    #[cfg(target_os = "linux")]
+    pub(crate) close_decision_key: Cell<Option<&'static str>>,
     /// The close protocol approved closing this window without asking again.
     pub(crate) allow_close: Cell<bool>,
     /// True once `cleanup_closed` has run for this window instance.
@@ -205,6 +207,8 @@ impl Win {
             applied_hides_on_deactivate: Cell::new(None),
             hidden_by_deactivate: Cell::new(false),
             pending_close: RefCell::new(None),
+            #[cfg(target_os = "linux")]
+            close_decision_key: Cell::new(None),
             allow_close: Cell::new(false),
             cleaned_up: Cell::new(false),
             last_facts: Cell::new(None),
@@ -1026,6 +1030,20 @@ impl Ctx {
 
     pub fn win(&self) -> &Rc<Win> {
         &self.win
+    }
+
+    #[doc(hidden)]
+    pub fn close_confirmation_keyboard_choice(&self) -> Option<u32> {
+        #[cfg(target_os = "linux")]
+        {
+            self.win
+                .pending_close
+                .borrow()
+                .as_ref()
+                .and_then(|pending| pending.keyboard_choice)
+        }
+        #[cfg(not(target_os = "linux"))]
+        None
     }
 
     /// The control target of `id` here: `component.id`, with the row keys

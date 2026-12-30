@@ -10,6 +10,8 @@ use crate::protocol::{Value, Writer, decode};
 use crate::session::Control;
 use crate::units::px;
 use crate::{Appearance, CloseCheck, Ctx, Failure, WindowDef, text, theme};
+#[cfg(target_os = "linux")]
+use gpui::deferred;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyWindowHandle, App, AppContext, Bounds, Context, FontWeight, InteractiveElement, IntoElement,
@@ -27,6 +29,8 @@ pub(crate) struct PendingClose {
     pub(crate) message: String,
     pub(crate) can_save: bool,
     pub(crate) draft_revision: u64,
+    #[cfg(target_os = "linux")]
+    pub(crate) keyboard_choice: Option<u32>,
 }
 
 /// Outcome of `window.close` / `window.confirm_close`, matching the session
@@ -685,6 +689,8 @@ fn request_close_inner(
         message: check.map(|check| check.message).unwrap_or_default(),
         can_save,
         draft_revision: reader.u64().map_err(malformed)?,
+        #[cfg(target_os = "linux")]
+        keyboard_choice: None,
     };
     *win.pending_close.borrow_mut() = Some(pending.clone());
     crate::host::redraw_window(win.id.as_ref());
@@ -890,6 +896,68 @@ pub(crate) fn request_quit(cx: &mut App) {
     continue_quit(cx);
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) fn intercept_close_confirmation(
+    event: &gpui::KeystrokeEvent,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let window_id = window.window_handle().window_id();
+    let Some(win) = OPEN_WINS.with(|wins| wins.borrow().get(&window_id).cloned()) else {
+        return;
+    };
+    let stroke = &event.keystroke;
+    if win.close_decision_key.get() == Some(stroke.key.as_str()) {
+        cx.stop_propagation();
+        return;
+    }
+    let mut pending = win.pending_close.borrow_mut();
+    let Some(pending_close) = pending.as_mut() else {
+        return;
+    };
+    cx.stop_propagation();
+    let mut modifiers = stroke.modifiers;
+    let reverse = modifiers.shift;
+    if stroke.key == "tab" {
+        modifiers.shift = false;
+    }
+    if modifiers.modified() {
+        return;
+    }
+    let (key, decision) = match stroke.key.as_str() {
+        "escape" => ("escape", 2),
+        "enter" => ("enter", pending_close.keyboard_choice.unwrap_or(2)),
+        "space" => ("space", pending_close.keyboard_choice.unwrap_or(2)),
+        "tab" => {
+            // Decisions are displayed in descending order: Cancel, Discard, Save.
+            let last = u32::from(!pending_close.can_save);
+            let next = match (pending_close.keyboard_choice, reverse) {
+                (None | Some(2), true) => last,
+                (Some(choice), true) => choice + 1,
+                (None, false) => 2,
+                (Some(choice), false) if choice == last => 2,
+                (Some(choice), false) => choice - 1,
+            };
+            pending_close.keyboard_choice = Some(next);
+            window.refresh();
+            return;
+        }
+        _ => return,
+    };
+    win.close_decision_key.set(Some(key));
+    let confirmation = pending_close.id.clone();
+    drop(pending);
+    confirm_close_inner(
+        &host().def.windows[win.kind],
+        &win,
+        CloseTarget::Current(window),
+        &confirmation,
+        decision,
+        cx,
+        Box::new(|_| {}),
+    );
+}
+
 /// Render the in-window close confirmation sheet over the window content.
 fn close_dialog_overlay(
     ctx: &Ctx,
@@ -911,12 +979,18 @@ fn close_dialog_overlay(
             Box::new(|_| {}),
         );
     });
-    crate::kit::active().close_dialog_overlay(
+    let overlay = crate::kit::active().close_dialog_overlay(
         ctx,
         pending.message.clone(),
         pending.can_save,
         decide,
-    )
+    );
+    // Keep the close confirmation above all deferred content in this window.
+    #[cfg(target_os = "linux")]
+    let overlay = deferred(overlay)
+        .with_priority(usize::MAX)
+        .into_any_element();
+    overlay
 }
 
 pub(crate) fn default_close_dialog_overlay(
@@ -947,6 +1021,12 @@ pub(crate) fn default_close_dialog_overlay(
     let primary_fg = ctx.slot("button.prominent", "rest", "foreground");
 
     let mut buttons = div().flex().flex_row().justify_end().gap(px(8.0));
+    let keyboard_ring = |button: gpui::Stateful<gpui::Div>, decision| {
+        button.when(
+            ctx.close_confirmation_keyboard_choice() == Some(decision),
+            |button| button.border_2().border_color(ctx.color("text.primary")),
+        )
+    };
     buttons = buttons.child(
         div()
             .id("bern-close-cancel")
@@ -963,7 +1043,8 @@ pub(crate) fn default_close_dialog_overlay(
             .text_size(px(13.0))
             .font_weight(FontWeight::MEDIUM)
             .child(text::tr("bern.close.cancel"))
-            .on_click(decide(2)),
+            .on_click(decide(2))
+            .map(|button| keyboard_ring(button, 2)),
     );
     buttons = buttons.child(
         div()
@@ -983,7 +1064,8 @@ pub(crate) fn default_close_dialog_overlay(
             } else {
                 text::tr("bern.close.discard")
             })
-            .on_click(decide(1)),
+            .on_click(decide(1))
+            .map(|button| keyboard_ring(button, 1)),
     );
     if can_save {
         buttons = buttons.child(
@@ -1000,7 +1082,8 @@ pub(crate) fn default_close_dialog_overlay(
                 .text_size(px(13.0))
                 .font_weight(FontWeight::MEDIUM)
                 .child(text::tr("bern.close.save"))
-                .on_click(decide(0)),
+                .on_click(decide(0))
+                .map(|button| keyboard_ring(button, 0)),
         );
     }
 
@@ -1288,8 +1371,18 @@ impl Render for WindowView {
                     }
                 }
             })
-            .on_key_up(|event: &KeyUpEvent, _, cx| {
-                crate::controls::key_up(&event.keystroke, cx);
+            .on_key_up({
+                #[cfg(target_os = "linux")]
+                let win = Rc::clone(&self.win);
+                move |event: &KeyUpEvent, _, cx| {
+                    #[cfg(target_os = "linux")]
+                    if win.close_decision_key.get() == Some(event.keystroke.key.as_str()) {
+                        win.close_decision_key.set(None);
+                        cx.stop_propagation();
+                        return;
+                    }
+                    crate::controls::key_up(&event.keystroke, cx);
+                }
             })
             .on_hover({
                 let win = Rc::clone(&self.win);
@@ -2453,6 +2546,8 @@ fn open_with_anchor(
                     #[cfg(target_os = "windows")]
                     cx.defer(|cx| restore_hidden_on_deactivate(cx));
                 } else {
+                    #[cfg(target_os = "linux")]
+                    act_win.close_decision_key.set(None);
                     crate::controls::cancel_hold();
                     cx.defer(hide_if_app_inactive);
                 }
@@ -3598,6 +3693,8 @@ mod modal_occlusion_tests {
             message: "Save changes?".into(),
             can_save: true,
             draft_revision: 1,
+            #[cfg(target_os = "linux")]
+            keyboard_choice: None,
         });
         assert!(
             !win.idle(),
