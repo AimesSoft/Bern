@@ -316,6 +316,7 @@ fn palette_md3e(
                 }),
         );
 
+    let close_win = Rc::clone(c.win());
     let panel = div()
         .id(gpui::ElementId::Name(format!("{key}.palette").into()))
         .occlude()
@@ -331,7 +332,11 @@ fn palette_md3e(
         .shadow(elevation::level4())
         .overflow_hidden()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_mouse_down_out(|_, _, _| search::close())
+        .on_mouse_down_out(move |_, _, _| {
+            if !close_win.has_pending_close() {
+                search::close();
+            }
+        })
         .child(
             div()
                 .flex()

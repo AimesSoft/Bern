@@ -903,7 +903,7 @@ pub(crate) fn bar_strip(c: &Ctx, inline_in_titlebar: Option<(f32, f32, f32)>) ->
             );
         track = track.child(button);
 
-        if is_open {
+        if is_open && !c.has_pending_close() {
             let anchor = BUTTON_BOUNDS.with(|slot| slot.borrow().get(idx).copied().flatten());
             open_dropdown = Some(render_menu_panel(
                 &entries,

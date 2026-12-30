@@ -899,12 +899,12 @@ impl MiscKit for Md3eKit {
 
     fn close_dialog_overlay(
         &self,
-        _c: &Ctx,
+        c: &Ctx,
         message: String,
         can_save: bool,
         decide: CloseDecisionFn,
     ) -> El {
-        misc::close_dialog_overlay_md3e(message, can_save, decide)
+        misc::close_dialog_overlay_md3e(c, message, can_save, decide)
     }
 
     fn query_loading(&self, c: &Ctx, id: &str, label: String) -> El {
@@ -1431,6 +1431,327 @@ mod tests {
             seg_overflow <= 0.5,
             "labeled segmented picker must not overflow 480px container, got overflow={seg_overflow}"
         );
+    }
+
+    #[gpui::test]
+    fn md3e_modal_scrim_blocks_top_bar_and_close_dialog_works_over_nested_popover(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui::{
+            Bounds, InputEvent as _, InteractiveElement, Modifiers, MouseButton, MouseDownEvent,
+            MouseUpEvent, Pixels, StatefulInteractiveElement, canvas, deferred, point, px, size,
+        };
+        use std::cell::Cell;
+
+        bern_gpui::host_kit::host::install_test_host(Vec::new());
+        bern_gpui::kit::install::<Md3eKit>();
+        cx.update(|cx| {
+            super::init(Some((0x3B, 0x6A, 0xA8)), cx);
+        });
+
+        struct State {
+            topbar_clicks: Cell<usize>,
+            modal_dismisses: Cell<usize>,
+            popover_dismisses: Cell<usize>,
+            close_decision: Cell<Option<u32>>,
+            topbar_bounds: Cell<Option<Bounds<Pixels>>>,
+            caption_close_bounds: Cell<Option<Bounds<Pixels>>>,
+            show_close_dialog: Cell<bool>,
+        }
+
+        struct Harness {
+            win: Rc<Win>,
+            state: Rc<State>,
+        }
+
+        impl Render for Harness {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                theme::sync_window_theme(false, Some((0x3B, 0x6A, 0xA8)), window, cx);
+                let viewport = window.viewport_size();
+                let top = 46.0;
+                self.win.title_bar.set(top);
+                self.win.inset.set(0.0);
+                self.win.width.set(f32::from(viewport.width));
+                self.win.height.set(f32::from(viewport.height) - top);
+                let ctx = Ctx::root(
+                    bern_gpui::host_kit::theme::of(false, Some((0x3B, 0x6A, 0xA8))),
+                    (Some((0x3B, 0x6A, 0xA8)), Some((0x3B, 0x6A, 0xA8))),
+                    Rc::clone(&self.win),
+                    "main",
+                    None,
+                );
+
+                let s_top = Rc::clone(&self.state);
+                let s_top_bounds = Rc::clone(&self.state);
+                let topbar = div()
+                    .h(px(top))
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .px(px(12.0))
+                    .child(
+                        div()
+                            .id("md3e-topbar-btn")
+                            .relative()
+                            .w(px(120.0))
+                            .h(px(28.0))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(move |_, _, cx| {
+                                cx.stop_propagation();
+                                s_top.topbar_clicks.set(s_top.topbar_clicks.get() + 1);
+                            })
+                            .child(
+                                canvas(
+                                    move |bounds, _, _| {
+                                        s_top_bounds.topbar_bounds.set(Some(bounds))
+                                    },
+                                    |_, _, _, _| {},
+                                )
+                                .absolute()
+                                .inset_0(),
+                            ),
+                    );
+
+                let s_pop = Rc::clone(&self.state);
+                let nested_popover = overlay::panel_with(
+                    &ctx,
+                    "md3e-nested-popover",
+                    div().w(px(500.0)).h(px(360.0)).into_any_element(),
+                    Some(Rc::new(move |_| {
+                        s_pop
+                            .popover_dismisses
+                            .set(s_pop.popover_dismisses.get() + 1);
+                    })),
+                    None,
+                    None,
+                );
+
+                let s_modal = Rc::clone(&self.state);
+                let modal_el = overlay::modal(
+                    &ctx,
+                    bern_gpui::ModalProps {
+                        width: Some(380.0),
+                        height: Some(220.0),
+                        dismiss: Some(bern_gpui::act(move |_: &Ctx| {
+                            s_modal
+                                .modal_dismisses
+                                .set(s_modal.modal_dismisses.get() + 1);
+                        })),
+                        ..bern_gpui::ModalProps::default()
+                    },
+                    vec![nested_popover],
+                );
+
+                let s_cap = Rc::clone(&self.state);
+                let s_cap_bounds = Rc::clone(&self.state);
+                let win_cap = Rc::clone(&self.win);
+                let caption = deferred(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .h(px(top))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_end()
+                        .px(px(10.0))
+                        .child(
+                            div()
+                                .id("md3e-caption-close")
+                                .relative()
+                                .size(px(24.0))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(move |_, window, cx| {
+                                    cx.stop_propagation();
+                                    s_cap.show_close_dialog.set(true);
+                                    win_cap.set_test_pending_close(Some("md3e-confirm"), false);
+                                    window.refresh();
+                                })
+                                .child(
+                                    canvas(
+                                        move |bounds, _, _| {
+                                            s_cap_bounds.caption_close_bounds.set(Some(bounds))
+                                        },
+                                        |_, _, _, _| {},
+                                    )
+                                    .absolute()
+                                    .inset_0(),
+                                ),
+                        ),
+                )
+                .with_priority(10);
+
+                let close_el = self.state.show_close_dialog.get().then(|| {
+                    let s_dec = Rc::clone(&self.state);
+                    let win_dec = Rc::clone(&self.win);
+                    deferred(misc::close_dialog_overlay_md3e(
+                        &ctx,
+                        "Unsaved changes".into(),
+                        false,
+                        Rc::new(move |decision, window, _| {
+                            s_dec.close_decision.set(Some(decision));
+                            s_dec.show_close_dialog.set(false);
+                            win_dec.set_test_pending_close(None, false);
+                            window.refresh();
+                        }),
+                    ))
+                    .with_priority(usize::MAX)
+                    .into_any_element()
+                });
+
+                div()
+                    .relative()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .child(topbar)
+                    .child(modal_el)
+                    .child(caption)
+                    .children(close_el)
+            }
+        }
+
+        let win = Win::new(
+            0,
+            1,
+            Rc::from("md3e-modal-close"),
+            Vec::new(),
+            (800.0, 600.0),
+            None,
+        );
+        let state = Rc::new(State {
+            topbar_clicks: Cell::new(0),
+            modal_dismisses: Cell::new(0),
+            popover_dismisses: Cell::new(0),
+            close_decision: Cell::new(None),
+            topbar_bounds: Cell::new(None),
+            caption_close_bounds: Cell::new(None),
+            show_close_dialog: Cell::new(false),
+        });
+        let window = cx.open_window(size(px(800.0), px(600.0)), {
+            let win = Rc::clone(&win);
+            let state = Rc::clone(&state);
+            move |_, _| Harness { win, state }
+        });
+        let handle = gpui::AnyWindowHandle::from(window);
+        cx.simulate_window_active_status_change(handle, true);
+        cx.simulate_window_hover_status_change(handle, true);
+
+        let redraw = |cx: &mut TestAppContext| {
+            cx.update_window(handle, |_, window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        let click = |cx: &mut TestAppContext, pos: gpui::Point<Pixels>, button: MouseButton| {
+            cx.update_window(handle, |_, window, cx| {
+                window.dispatch_event(
+                    MouseDownEvent {
+                        button,
+                        position: pos,
+                        modifiers: Modifiers::default(),
+                        click_count: 1,
+                        first_mouse: false,
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+                window.dispatch_event(
+                    MouseUpEvent {
+                        button,
+                        position: pos,
+                        modifiers: Modifiers::default(),
+                        click_count: 1,
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+
+        redraw(cx);
+
+        // 1. Caption close button (priority 10) must not dismiss MD3E modal and activates pending_close.
+        let cap_pos = state
+            .caption_close_bounds
+            .get()
+            .expect("caption close laid out")
+            .center();
+        click(cx, cap_pos, MouseButton::Left);
+        assert_eq!(state.modal_dismisses.get(), 0);
+        assert!(state.show_close_dialog.get());
+        assert!(win.has_pending_close());
+
+        // 2. While pending_close is active, MD3E close dialog backdrop blocks left/right clicks,
+        //    nested popover is suppressed (no round-2 hitbox occlusion), and Discard/Cancel buttons
+        //    fire their decisions with popover_dismisses == 0 and modal_dismisses == 0.
+        state.popover_dismisses.set(0);
+        redraw(cx);
+        click(cx, point(px(20.0), px(20.0)), MouseButton::Left);
+        click(cx, point(px(20.0), px(20.0)), MouseButton::Right);
+        assert_eq!(state.modal_dismisses.get(), 0);
+        assert_eq!(state.popover_dismisses.get(), 0);
+
+        for expected in [1u32, 2u32] {
+            state.close_decision.set(None);
+            state.show_close_dialog.set(true);
+            win.set_test_pending_close(Some("md3e-confirm"), false);
+            redraw(cx);
+            let mut hit = false;
+            for y in (310..=395).step_by(8) {
+                for x in (220..=580).step_by(14) {
+                    click(cx, point(px(x as f32), px(y as f32)), MouseButton::Left);
+                    if state.close_decision.get() == Some(expected) {
+                        hit = true;
+                        break;
+                    }
+                    if !state.show_close_dialog.get() {
+                        state.close_decision.set(None);
+                        state.show_close_dialog.set(true);
+                        win.set_test_pending_close(Some("md3e-confirm"), false);
+                        redraw(cx);
+                    }
+                }
+                if hit {
+                    break;
+                }
+            }
+            assert_eq!(
+                state.close_decision.get(),
+                Some(expected),
+                "MD3E close confirmation decision {expected} must be clickable over modal + nested popover"
+            );
+            assert_eq!(
+                state.popover_dismisses.get(),
+                0,
+                "clicking MD3E close confirmation must not dismiss underlying nested popover"
+            );
+            assert_eq!(
+                state.modal_dismisses.get(),
+                0,
+                "clicking MD3E close confirmation must not dismiss underlying modal"
+            );
+        }
+
+        // 3. Clicking top-bar content while only Modal is open is blocked by full-window scrim.
+        state.show_close_dialog.set(false);
+        win.set_test_pending_close(None, false);
+        redraw(cx);
+        let top_pos = state
+            .topbar_bounds
+            .get()
+            .expect("topbar button laid out")
+            .center();
+        click(cx, top_pos, MouseButton::Left);
+        assert_eq!(state.topbar_clicks.get(), 0);
+        assert_eq!(state.modal_dismisses.get(), 1);
     }
 }
 

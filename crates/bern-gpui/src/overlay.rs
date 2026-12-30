@@ -247,8 +247,15 @@ pub(crate) fn default_panel_with(
     style: Option<&'static Style>,
     placement: Option<&'static str>,
 ) -> El {
+    // While an in-window close confirmation is active, suppress transient popup
+    // deferred panels without mutating model-backed open state so nested
+    // round-2 deferred hitboxes cannot occlude the confirmation dialog.
+    if c.has_pending_close() {
+        return div().into_any_element();
+    }
     {
         let close = target.to_string();
+        let win = Rc::clone(c.win());
         // Just above or below its button: from the button's trailing edge when the
         // button is in the window's trailing half, else from its leading edge,
         // so the panel stays by it instead of being pushed back from the
@@ -351,7 +358,7 @@ pub(crate) fn default_panel_with(
             .occlude()
             .max_h(px(max_height))
             .on_mouse_down_out(move |_, _, cx| {
-                if has_open_descendant(&close) {
+                if win.has_pending_close() || has_open_descendant(&close) {
                     return;
                 }
                 clear_open_popover(&close);
@@ -775,32 +782,40 @@ pub(crate) fn default_modal(c: &Ctx, props: ModalProps, content: Vec<El>) -> El 
         .when(!cover, |el| el.max_h(px(window_height - 32.0)))
         .relative()
         .left(px(pose.x / scale))
-        .top(px(pose.y / scale));
-    let card = if let Some(dismiss) = dismiss {
-        card.on_mouse_down_out(move |_, _, cx| dismiss(cx))
-    } else {
-        card
-    };
-    // Over the whole window, wherever it is declared.
+        .top(px(pose.y / scale))
+        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation());
     let top = c.win().title_bar.get() / scale;
     let inset = c.win().inset.get() / scale;
+    // Cover the entire window (including unified/inline title-bar content) so
+    // underlying chrome items are dimmed and cannot be clicked through, while
+    // dismissing only on bubble-phase left clicks on the scrim so higher-priority
+    // window caption buttons (priority 10) and close confirmations (usize::MAX)
+    // can stop propagation without dismissing the modal.
+    let scrim = div()
+        .id("bern-modal-scrim")
+        .occlude()
+        .w(px(window_width))
+        .h(px(window_height + top))
+        .pt(px(top))
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(c.slot("dialog", "open", "scrim"))
+        .opacity(pose.opacity)
+        .on_any_mouse_down(move |event, _, cx| {
+            cx.stop_propagation();
+            if event.button == gpui::MouseButton::Left
+                && let Some(dismiss) = &dismiss
+            {
+                dismiss(cx);
+            }
+        })
+        .child(card.children(content));
     deferred(
         anchored()
             .position_mode(gpui::AnchoredPositionMode::Window)
             .position(point(px(inset), px(inset)))
-            .child(
-                div()
-                    .occlude()
-                    .w(px(window_width))
-                    .h(px(window_height + top))
-                    .pt(px(top))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .bg(c.slot("dialog", "open", "scrim"))
-                    .opacity(pose.opacity)
-                    .child(card.children(content)),
-            ),
+            .child(scrim),
     )
     .with_priority(2)
     .into_any_element()

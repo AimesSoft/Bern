@@ -134,6 +134,12 @@ pub struct Win {
     pub(crate) hidden_by_deactivate: Cell<bool>,
     /// Pending close confirmation dialog, if the window asked before closing.
     pub(crate) pending_close: RefCell<Option<crate::windows::PendingClose>>,
+    pub(crate) close_decision_key: Cell<Option<&'static str>>,
+    /// Dedicated focus handle used to isolate keyboard/IME focus while close
+    /// confirmation is active (and while filtering held repeats of its decision key).
+    pub(crate) close_focus: RefCell<Option<gpui::FocusHandle>>,
+    pub(crate) close_focus_active: Cell<bool>,
+    pub(crate) close_previous_focus: RefCell<Option<gpui::FocusHandle>>,
     /// The close protocol approved closing this window without asking again.
     pub(crate) allow_close: Cell<bool>,
     /// True once `cleanup_closed` has run for this window instance.
@@ -205,6 +211,10 @@ impl Win {
             applied_hides_on_deactivate: Cell::new(None),
             hidden_by_deactivate: Cell::new(false),
             pending_close: RefCell::new(None),
+            close_decision_key: Cell::new(None),
+            close_focus: RefCell::new(None),
+            close_focus_active: Cell::new(false),
+            close_previous_focus: RefCell::new(None),
             allow_close: Cell::new(false),
             cleaned_up: Cell::new(false),
             last_facts: Cell::new(None),
@@ -217,6 +227,36 @@ impl Win {
     /// only on the first call so repeated close notifications stay idempotent.
     pub(crate) fn take_cleanup(&self) -> bool {
         !self.cleaned_up.replace(true)
+    }
+
+    /// Whether an in-window close confirmation sheet is currently active.
+    pub fn has_pending_close(&self) -> bool {
+        self.pending_close.borrow().is_some()
+    }
+
+    /// Set or clear a synthetic `pending_close` state in unit tests (used by
+    /// external kit crates such as `bern-gpui-md3e`).
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn set_test_pending_close(&self, id: Option<&str>, can_save: bool) {
+        *self.pending_close.borrow_mut() = id.map(|id| crate::windows::PendingClose {
+            id: id.to_string(),
+            message: "Unsaved changes".into(),
+            can_save,
+            draft_revision: 1,
+            keyboard_choice: None,
+        });
+    }
+
+    /// Return (creating lazily) the dedicated non-tab-stop focus handle used by
+    /// the close confirmation overlay.
+    pub(crate) fn ensure_close_focus(&self, cx: &mut gpui::App) -> gpui::FocusHandle {
+        if let Some(handle) = self.close_focus.borrow().as_ref() {
+            return handle.clone();
+        }
+        let handle = cx.focus_handle().tab_stop(false);
+        *self.close_focus.borrow_mut() = Some(handle.clone());
+        handle
     }
 
     /// Whether the window has gone without input for its `idle_after` (or the
@@ -1026,6 +1066,20 @@ impl Ctx {
 
     pub fn win(&self) -> &Rc<Win> {
         &self.win
+    }
+
+    #[doc(hidden)]
+    pub fn has_pending_close(&self) -> bool {
+        self.win.has_pending_close()
+    }
+
+    #[doc(hidden)]
+    pub fn close_confirmation_keyboard_choice(&self) -> Option<u32> {
+        self.win
+            .pending_close
+            .borrow()
+            .as_ref()
+            .and_then(|pending| pending.keyboard_choice)
     }
 
     /// The control target of `id` here: `component.id`, with the row keys

@@ -80,6 +80,7 @@ pub(crate) type CloseDecisionFn = bern_gpui::kit::CloseDecisionFn;
 /// Material 3 Expressive window close-confirmation dialog (28dp rounded `SURFACE_CONTAINER_HIGH`
 /// with `MaterialButton` actions).
 pub(crate) fn close_dialog_overlay_md3e(
+    ctx: &Ctx,
     message: String,
     can_save: bool,
     decide: CloseDecisionFn,
@@ -102,6 +103,17 @@ pub(crate) fn close_dialog_overlay_md3e(
             decide(decision, window, cx);
         }
     };
+    let keyboard_ring = |decision| {
+        let selected = ctx.close_confirmation_keyboard_choice() == Some(decision);
+        div().rounded_full().border_2().border_color(if selected {
+            on_surface
+        } else {
+            gpui::Rgba {
+                a: 0.0,
+                ..on_surface
+            }
+        })
+    };
 
     let mut buttons = div()
         .flex()
@@ -112,7 +124,7 @@ pub(crate) fn close_dialog_overlay_md3e(
         .pt(px(8.0));
 
     buttons = buttons.child(
-        div()
+        keyboard_ring(2)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 MaterialButton::new("bern-close-cancel")
@@ -123,7 +135,7 @@ pub(crate) fn close_dialog_overlay_md3e(
             ),
     );
     buttons = buttons.child(
-        div()
+        keyboard_ring(1)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 MaterialButton::new("bern-close-discard")
@@ -140,7 +152,7 @@ pub(crate) fn close_dialog_overlay_md3e(
     );
     if can_save {
         buttons = buttons.child(
-            div()
+            keyboard_ring(0)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
                     MaterialButton::new("bern-close-save")
@@ -163,7 +175,7 @@ pub(crate) fn close_dialog_overlay_md3e(
         .items_center()
         .justify_center()
         .bg(scrim)
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
         .child(
             div()
                 .w(px(400.0))
