@@ -104,10 +104,15 @@ pub(crate) fn close_dialog_overlay_md3e(
         }
     };
     let keyboard_ring = |decision| {
-        div().when(
-            ctx.close_confirmation_keyboard_choice() == Some(decision),
-            |button| button.rounded_full().border_2().border_color(on_surface),
-        )
+        let selected = ctx.close_confirmation_keyboard_choice() == Some(decision);
+        div().rounded_full().border_2().border_color(if selected {
+            on_surface
+        } else {
+            gpui::Rgba {
+                a: 0.0,
+                ..on_surface
+            }
+        })
     };
 
     let mut buttons = div()
@@ -170,7 +175,7 @@ pub(crate) fn close_dialog_overlay_md3e(
         .items_center()
         .justify_center()
         .bg(scrim)
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
         .child(
             div()
                 .w(px(400.0))

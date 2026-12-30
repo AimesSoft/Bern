@@ -526,6 +526,7 @@ fn palette(
         PALETTE.with(|palette| palette.borrow_mut().take());
         crate::host::redraw();
     }
+    let close_win = Rc::clone(c.win());
     let panel = panel_box
         .map(|b| crate::surface::apply_box(c, div(), b))
         .unwrap_or_else(div)
@@ -533,7 +534,11 @@ fn palette(
         .occlude()
         .w(px(width))
         .h(px(height))
-        .on_mouse_down_out(|_, _, _| close())
+        .on_mouse_down_out(move |_, _, _| {
+            if !close_win.has_pending_close() {
+                close();
+            }
+        })
         .child(
             div()
                 .flex()

@@ -825,10 +825,14 @@ impl RenderOnce for Recorder {
         let clicked = focus.clone();
         let state_click = state.clone();
         let state_outside = state.clone();
+        let outside_win = Rc::clone(self.c.win());
         let state_key = state;
         element
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down_out(move |_, window, cx| {
+                if outside_win.has_pending_close() {
+                    return;
+                }
                 if state_outside.read(cx).active.get() {
                     RECORDING_SHORTCUT.with(|flag| flag.set(false));
                     state_outside.read(cx).set_active(false);
@@ -1164,6 +1168,7 @@ pub fn focus_on_appear(c: &Ctx, id: &str, child: El) -> El {
 #[derive(IntoElement)]
 struct Region {
     key: gpui::SharedString,
+    win: Rc<crate::ctx::Win>,
     content: Vec<El>,
 }
 
@@ -1172,11 +1177,15 @@ impl RenderOnce for Region {
         let handle = window.use_keyed_state(self.key, cx, |_, cx| cx.focus_handle());
         let handle: FocusHandle = handle.read(cx).clone();
         let inside = handle.clone();
+        let win = self.win;
         div()
             .flex()
             .flex_col()
             .track_focus(&handle)
             .on_mouse_down_out(move |_, window, cx| {
+                if win.has_pending_close() {
+                    return;
+                }
                 if inside.contains_focused(window, cx) {
                     window.blur(cx);
                     cx.stop_propagation();
@@ -1191,6 +1200,7 @@ pub fn focus_region(c: &Ctx, id: &str, content: Vec<El>) -> El {
     c.grow()
         .apply(div().flex().flex_col().child(Region {
             key: c.key(id).into(),
+            win: Rc::clone(c.win()),
             content,
         }))
         .into_any_element()

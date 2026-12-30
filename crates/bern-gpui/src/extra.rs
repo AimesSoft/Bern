@@ -383,7 +383,7 @@ pub fn standard_tooltip(c: &Ctx, key: &'static str, props: TooltipProps, child: 
     )
     .absolute()
     .inset_0();
-    if !tooltips_enabled() {
+    if !tooltips_enabled() || c.has_pending_close() {
         return c
             .grow()
             .apply(div().id(c.element_id(key)).relative())
@@ -403,7 +403,7 @@ pub fn standard_tooltip(c: &Ctx, key: &'static str, props: TooltipProps, child: 
     let keys = formatted_keys;
     let tooltip_id = gpui::ElementId::Name(format!("{}|tooltip", c.key(key)).into());
     let build_tooltip = move |_: &mut Window, cx: &mut App| {
-        if !tooltips_enabled() {
+        if !tooltips_enabled() || bubble_c.has_pending_close() {
             return cx.new(|_| EmptyTooltip).into();
         }
         #[cfg(all(test, feature = "test-support"))]

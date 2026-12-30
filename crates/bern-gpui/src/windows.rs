@@ -10,14 +10,13 @@ use crate::protocol::{Value, Writer, decode};
 use crate::session::Control;
 use crate::units::px;
 use crate::{Appearance, CloseCheck, Ctx, Failure, WindowDef, text, theme};
-#[cfg(target_os = "linux")]
 use gpui::deferred;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyWindowHandle, App, AppContext, Bounds, Context, FontWeight, InteractiveElement, IntoElement,
-    KeyDownEvent, KeyUpEvent, MouseButton, ParentElement, Render, StatefulInteractiveElement,
-    Styled, TitlebarOptions, WeakEntity, Window, WindowAppearance, WindowBounds, WindowOptions,
-    div, point, size,
+    KeyDownEvent, KeyUpEvent, ParentElement, Render, StatefulInteractiveElement, Styled,
+    TitlebarOptions, WeakEntity, Window, WindowAppearance, WindowBounds, WindowOptions, div, point,
+    size,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -29,7 +28,6 @@ pub(crate) struct PendingClose {
     pub(crate) message: String,
     pub(crate) can_save: bool,
     pub(crate) draft_revision: u64,
-    #[cfg(target_os = "linux")]
     pub(crate) keyboard_choice: Option<u32>,
 }
 
@@ -656,6 +654,88 @@ fn remove_window_and_cleanup(win: &Win, target: CloseTarget<'_>, cx: &mut App) {
     cleanup_closed(win, cx);
 }
 
+fn apply_pending_close(
+    win: &Win,
+    id: String,
+    message: String,
+    can_save: bool,
+    draft_revision: u64,
+) -> PendingClose {
+    let keyboard_choice = win
+        .pending_close
+        .borrow()
+        .as_ref()
+        .filter(|existing| existing.id == id)
+        .and_then(|existing| existing.keyboard_choice);
+    win.close_decision_key.set(None);
+    // Dismiss transient popups/menus so nested deferred layers never steal
+    // hit-testing from the close confirmation sheet, while preserving any
+    // underlying Modal/Alert/BottomSheet or model-backed state.
+    crate::overlay::close_all();
+    #[cfg(not(target_os = "macos"))]
+    let _ = crate::bar::close_menu();
+    let pending = PendingClose {
+        id,
+        message,
+        can_save,
+        draft_revision,
+        keyboard_choice,
+    };
+    *win.pending_close.borrow_mut() = Some(pending.clone());
+    pending
+}
+
+fn release_close_focus(win: &Win, window: &mut Window, cx: &mut App) {
+    if !win.close_focus_active.replace(false) {
+        return;
+    }
+    let previous = win.close_previous_focus.borrow_mut().take();
+    let holding_close_focus = win
+        .close_focus
+        .borrow()
+        .as_ref()
+        .is_some_and(|handle| handle.is_focused(window));
+    if holding_close_focus || window.focused(cx).is_none() {
+        if let Some(prev) = previous {
+            window.focus(&prev, cx);
+        } else if holding_close_focus {
+            window.blur(cx);
+        }
+    }
+}
+
+/// Synchronize keyboard/IME focus isolation for the in-window close
+/// confirmation sheet. Returns `true` when the root window element should
+/// keep tracking `close_focus` while filtering held repeats of the key that
+/// dismissed the confirmation.
+fn sync_close_focus(win: &Win, window: &mut Window, cx: &mut App) -> bool {
+    if win.has_pending_close() {
+        let close_focus = win.ensure_close_focus(cx);
+        if !win.close_focus_active.get() {
+            let prev = window.focused(cx).filter(|focused| focused != &close_focus);
+            *win.close_previous_focus.borrow_mut() = prev;
+            win.close_focus_active.set(true);
+        }
+        if !close_focus.is_focused(window) {
+            window.focus(&close_focus, cx);
+        }
+        false
+    } else if win.close_focus_active.get() {
+        if win.close_decision_key.get().is_some() {
+            let close_focus = win.ensure_close_focus(cx);
+            if !close_focus.is_focused(window) {
+                window.focus(&close_focus, cx);
+            }
+            true
+        } else {
+            release_close_focus(win, window, cx);
+            false
+        }
+    } else {
+        false
+    }
+}
+
 fn request_close_inner(
     def: &'static WindowDef,
     win: &Rc<Win>,
@@ -679,20 +759,21 @@ fn request_close_inner(
     if reader.u8().map_err(malformed)? == 0 {
         win.allow_close.set(true);
         win.pending_close.borrow_mut().take();
+        win.close_decision_key.set(None);
         if let Some((target, cx)) = close_target {
             remove_window_and_cleanup(win, target, cx);
         }
         return Ok(CloseResult::closed(&win.id, 0));
     }
-    let pending = PendingClose {
-        id: reader.text().map_err(malformed)?,
-        message: check.map(|check| check.message).unwrap_or_default(),
+    let id = reader.text().map_err(malformed)?;
+    let draft_revision = reader.u64().map_err(malformed)?;
+    let pending = apply_pending_close(
+        win,
+        id,
+        check.map(|check| check.message).unwrap_or_default(),
         can_save,
-        draft_revision: reader.u64().map_err(malformed)?,
-        #[cfg(target_os = "linux")]
-        keyboard_choice: None,
-    };
-    *win.pending_close.borrow_mut() = Some(pending.clone());
+        draft_revision,
+    );
     crate::host::redraw_window(win.id.as_ref());
     Ok(CloseResult {
         outcome: CONFIRMATION_REQUIRED,
@@ -748,6 +829,10 @@ fn confirm_close_inner(
                     .is_some_and(|pending| pending.id == confirmation)
             {
                 win.pending_close.borrow_mut().take();
+                win.close_decision_key.set(None);
+                if let CloseTarget::Current(window) = target {
+                    release_close_focus(win, window, cx);
+                }
                 changed_window(cx, &win.id);
             }
             cancel_quit_if_pending();
@@ -760,12 +845,18 @@ fn confirm_close_inner(
     changed_window(cx, &win.id);
     match step {
         0 => {
+            win.close_decision_key.set(None);
             win.allow_close.set(true);
             remove_window_and_cleanup(win, target, cx);
             completion(Ok(CloseResult::closed(&win.id, revision)));
             cx.defer(continue_quit_if_pending);
         }
         1 => {
+            if let CloseTarget::Current(window) = target
+                && win.close_decision_key.get().is_none()
+            {
+                release_close_focus(win, window, cx);
+            }
             let Some(save) = evaluate_close(def, win).and_then(|check| check.save) else {
                 cancel_quit_if_pending();
                 completion(Err(Failure::new("invalid_params", "no save command")));
@@ -800,6 +891,11 @@ fn confirm_close_inner(
             );
         }
         _ => {
+            if let CloseTarget::Current(window) = target
+                && win.close_decision_key.get().is_none()
+            {
+                release_close_focus(win, window, cx);
+            }
             cancel_quit_if_pending();
             completion(Ok(CloseResult::rejected(
                 &win.id,
@@ -896,7 +992,6 @@ pub(crate) fn request_quit(cx: &mut App) {
     continue_quit(cx);
 }
 
-#[cfg(target_os = "linux")]
 pub(crate) fn intercept_close_confirmation(
     event: &gpui::KeystrokeEvent,
     window: &mut Window,
@@ -906,10 +1001,41 @@ pub(crate) fn intercept_close_confirmation(
     let Some(win) = OPEN_WINS.with(|wins| wins.borrow().get(&window_id).cloned()) else {
         return;
     };
-    let stroke = &event.keystroke;
-    if win.close_decision_key.get() == Some(stroke.key.as_str()) {
+    if win.has_pending_close() {
+        // Bypass keymap action bindings (such as Root Tab/TabPrev or window
+        // shortcuts) while close confirmation is active so the window's root
+        // capture_key_down handles the full KeyDownEvent (including `is_held`).
         cx.stop_propagation();
-        return;
+    } else if let Some(held_key) = win.close_decision_key.get()
+        && event.keystroke.key != held_key
+    {
+        // A different key arrived after a dropped KeyUp (which might be
+        // consumed by a Root keybinding before reaching capture_key_down):
+        // release the guard and restore focus now without stopping propagation.
+        win.close_decision_key.set(None);
+        release_close_focus(&win, window, cx);
+    }
+}
+
+fn handle_close_confirmation_key_down_with(
+    win: &Rc<Win>,
+    event: &KeyDownEvent,
+    window: &mut Window,
+    cx: &mut App,
+    on_decision: impl FnOnce(String, u32, &mut Window, &mut App),
+) {
+    let stroke = &event.keystroke;
+    if let Some(held_key) = win.close_decision_key.get() {
+        if event.is_held && stroke.key == held_key {
+            cx.stop_propagation();
+            return;
+        }
+        // Any non-held press (or press of another key) clears the guard so a
+        // dropped KeyUp event can never swallow future keystrokes permanently.
+        win.close_decision_key.set(None);
+        if !win.has_pending_close() {
+            release_close_focus(win, window, cx);
+        }
     }
     let mut pending = win.pending_close.borrow_mut();
     let Some(pending_close) = pending.as_mut() else {
@@ -925,9 +1051,9 @@ pub(crate) fn intercept_close_confirmation(
         return;
     }
     let (key, decision) = match stroke.key.as_str() {
-        "escape" => ("escape", 2),
-        "enter" => ("enter", pending_close.keyboard_choice.unwrap_or(2)),
-        "space" => ("space", pending_close.keyboard_choice.unwrap_or(2)),
+        "escape" if !event.is_held => ("escape", 2),
+        "enter" if !event.is_held => ("enter", pending_close.keyboard_choice.unwrap_or(2)),
+        "space" if !event.is_held => ("space", pending_close.keyboard_choice.unwrap_or(2)),
         "tab" => {
             // Decisions are displayed in descending order: Cancel, Discard, Save.
             let last = u32::from(!pending_close.can_save);
@@ -947,15 +1073,24 @@ pub(crate) fn intercept_close_confirmation(
     win.close_decision_key.set(Some(key));
     let confirmation = pending_close.id.clone();
     drop(pending);
-    confirm_close_inner(
-        &host().def.windows[win.kind],
-        &win,
-        CloseTarget::Current(window),
-        &confirmation,
-        decision,
-        cx,
-        Box::new(|_| {}),
-    );
+    on_decision(confirmation, decision, window, cx);
+}
+
+fn handle_close_confirmation_key_up(
+    win: &Rc<Win>,
+    event: &KeyUpEvent,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
+    if win.close_decision_key.get() == Some(event.keystroke.key.as_str()) {
+        win.close_decision_key.set(None);
+        if !win.has_pending_close() {
+            release_close_focus(win, window, cx);
+        }
+        cx.stop_propagation();
+        return true;
+    }
+    false
 }
 
 /// Render the in-window close confirmation sheet over the window content.
@@ -969,6 +1104,7 @@ fn close_dialog_overlay(
     let win_rc = Rc::clone(win);
     let confirmation = pending.id.clone();
     let decide: crate::kit::CloseDecisionFn = Rc::new(move |decision, window, cx| {
+        win_rc.close_decision_key.set(None);
         confirm_close_inner(
             def,
             &win_rc,
@@ -985,12 +1121,20 @@ fn close_dialog_overlay(
         pending.can_save,
         decide,
     );
+    let overlay = if let Some(focus) = win.close_focus.borrow().as_ref() {
+        div()
+            .absolute()
+            .inset_0()
+            .track_focus(focus)
+            .child(overlay)
+            .into_any_element()
+    } else {
+        overlay
+    };
     // Keep the close confirmation above all deferred content in this window.
-    #[cfg(target_os = "linux")]
-    let overlay = deferred(overlay)
+    deferred(overlay)
         .with_priority(usize::MAX)
-        .into_any_element();
-    overlay
+        .into_any_element()
 }
 
 pub(crate) fn default_close_dialog_overlay(
@@ -1020,70 +1164,82 @@ pub(crate) fn default_close_dialog_overlay(
     let primary_bg = ctx.slot("button.prominent", "rest", "background");
     let primary_fg = ctx.slot("button.prominent", "rest", "foreground");
 
+    let focus_ring = ctx.color("text.primary");
     let mut buttons = div().flex().flex_row().justify_end().gap(px(8.0));
-    let keyboard_ring = |button: gpui::Stateful<gpui::Div>, decision| {
-        button.when(
-            ctx.close_confirmation_keyboard_choice() == Some(decision),
-            |button| button.border_2().border_color(ctx.color("text.primary")),
-        )
+    let keyboard_ring = |decision| {
+        let selected = ctx.close_confirmation_keyboard_choice() == Some(decision);
+        div()
+            .rounded(px(10.0))
+            .border_2()
+            .border_color(if selected {
+                focus_ring
+            } else {
+                gpui::Rgba {
+                    a: 0.0,
+                    ..focus_ring
+                }
+            })
     };
     buttons = buttons.child(
-        div()
-            .id("bern-close-cancel")
-            .px(px(14.0))
-            .h(px(32.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(cancel_border)
-            .bg(cancel_bg)
-            .text_color(cancel_fg)
-            .text_size(px(13.0))
-            .font_weight(FontWeight::MEDIUM)
-            .child(text::tr("bern.close.cancel"))
-            .on_click(decide(2))
-            .map(|button| keyboard_ring(button, 2)),
-    );
-    buttons = buttons.child(
-        div()
-            .id("bern-close-discard")
-            .px(px(14.0))
-            .h(px(32.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(8.0))
-            .bg(destructive_bg)
-            .text_color(destructive_fg)
-            .text_size(px(13.0))
-            .font_weight(FontWeight::MEDIUM)
-            .child(if can_save {
-                text::tr("bern.close.dont_save")
-            } else {
-                text::tr("bern.close.discard")
-            })
-            .on_click(decide(1))
-            .map(|button| keyboard_ring(button, 1)),
-    );
-    if can_save {
-        buttons = buttons.child(
+        keyboard_ring(2).child(
             div()
-                .id("bern-close-save")
+                .id("bern-close-cancel")
                 .px(px(14.0))
                 .h(px(32.0))
                 .flex()
                 .items_center()
                 .justify_center()
                 .rounded(px(8.0))
-                .bg(primary_bg)
-                .text_color(primary_fg)
+                .border_1()
+                .border_color(cancel_border)
+                .bg(cancel_bg)
+                .text_color(cancel_fg)
                 .text_size(px(13.0))
                 .font_weight(FontWeight::MEDIUM)
-                .child(text::tr("bern.close.save"))
-                .on_click(decide(0))
-                .map(|button| keyboard_ring(button, 0)),
+                .child(text::tr("bern.close.cancel"))
+                .on_click(decide(2)),
+        ),
+    );
+    buttons = buttons.child(
+        keyboard_ring(1).child(
+            div()
+                .id("bern-close-discard")
+                .px(px(14.0))
+                .h(px(32.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(8.0))
+                .bg(destructive_bg)
+                .text_color(destructive_fg)
+                .text_size(px(13.0))
+                .font_weight(FontWeight::MEDIUM)
+                .child(if can_save {
+                    text::tr("bern.close.dont_save")
+                } else {
+                    text::tr("bern.close.discard")
+                })
+                .on_click(decide(1)),
+        ),
+    );
+    if can_save {
+        buttons = buttons.child(
+            keyboard_ring(0).child(
+                div()
+                    .id("bern-close-save")
+                    .px(px(14.0))
+                    .h(px(32.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(8.0))
+                    .bg(primary_bg)
+                    .text_color(primary_fg)
+                    .text_size(px(13.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(text::tr("bern.close.save"))
+                    .on_click(decide(0)),
+            ),
         );
     }
 
@@ -1098,7 +1254,7 @@ pub(crate) fn default_close_dialog_overlay(
         .items_center()
         .justify_center()
         .bg(ctx.color("scrim"))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
         .child(
             div()
                 .w(px(380.0))
@@ -1319,6 +1475,10 @@ impl Render for WindowView {
             cx.button_layout(),
             window,
         );
+        let attach_root_close_focus = sync_close_focus(&self.win, window, cx);
+        let root_close_focus = attach_root_close_focus
+            .then(|| self.win.close_focus.borrow().clone())
+            .flatten();
         let close_overlay = self
             .win
             .pending_close
@@ -1341,12 +1501,52 @@ impl Render for WindowView {
             .flex()
             .flex_col()
             .pt(px(root_top))
+            .when_some(root_close_focus, |root, focus| root.track_focus(&focus))
             .map(|root| match video {
                 true => root.child(crate::media::backdrop(&self.win.id, canvas, frame.corner)),
                 false => root.bg(canvas),
             })
             .text_color(ctx.color("text.primary"))
             .when_some(global_font, |root, family| root.font_family(family))
+            .capture_any_mouse_down({
+                let win = Rc::clone(&self.win);
+                move |_, window, cx| {
+                    if !win.has_pending_close() && win.close_decision_key.take().is_some() {
+                        release_close_focus(&win, window, cx);
+                    }
+                }
+            })
+            // Ordering invariant: this MUST remain the first key listener on
+            // `bern-window` (ahead of `on_key_down`, `capture_key_up`, and
+            // `on_key_up`). When `intercept_close_confirmation` calls
+            // `cx.stop_propagation()` to skip keymap bindings while close
+            // confirmation is active, GPUI's `dispatch_key_down_up_event` still
+            // invokes the first Capture key listener on the dispatch path before
+            // aborting propagation, so close-confirmation handling must sit here.
+            .capture_key_down({
+                let win = Rc::clone(&self.win);
+                let def = self.def;
+                move |event: &KeyDownEvent, window, cx| {
+                    let decision_win = Rc::clone(&win);
+                    handle_close_confirmation_key_down_with(
+                        &win,
+                        event,
+                        window,
+                        cx,
+                        move |confirmation, decision, window, cx| {
+                            confirm_close_inner(
+                                def,
+                                &decision_win,
+                                CloseTarget::Current(window),
+                                &confirmation,
+                                decision,
+                                cx,
+                                Box::new(|_| {}),
+                            );
+                        },
+                    );
+                }
+            })
             .on_key_down({
                 let win = Rc::clone(&self.win);
                 let def = self.def;
@@ -1371,18 +1571,14 @@ impl Render for WindowView {
                     }
                 }
             })
-            .on_key_up({
-                #[cfg(target_os = "linux")]
+            .capture_key_up({
                 let win = Rc::clone(&self.win);
-                move |event: &KeyUpEvent, _, cx| {
-                    #[cfg(target_os = "linux")]
-                    if win.close_decision_key.get() == Some(event.keystroke.key.as_str()) {
-                        win.close_decision_key.set(None);
-                        cx.stop_propagation();
-                        return;
-                    }
-                    crate::controls::key_up(&event.keystroke, cx);
+                move |event: &KeyUpEvent, window, cx| {
+                    handle_close_confirmation_key_up(&win, event, window, cx);
                 }
+            })
+            .on_key_up(|event: &KeyUpEvent, _, cx| {
+                crate::controls::key_up(&event.keystroke, cx);
             })
             .on_hover({
                 let win = Rc::clone(&self.win);
@@ -1416,7 +1612,7 @@ impl Render for WindowView {
             let def = self.def;
             move |event: &gpui::ClickEvent, window, cx| {
                 if let gpui::ClickEvent::Mouse(mouse) = event
-                    && mouse.down.button == MouseButton::Left
+                    && mouse.down.button == gpui::MouseButton::Left
                     && mouse.down.click_count == 2
                     && top > 0.0
                     && !def.utility
@@ -2546,8 +2742,10 @@ fn open_with_anchor(
                     #[cfg(target_os = "windows")]
                     cx.defer(|cx| restore_hidden_on_deactivate(cx));
                 } else {
-                    #[cfg(target_os = "linux")]
                     act_win.close_decision_key.set(None);
+                    if !act_win.has_pending_close() {
+                        release_close_focus(&act_win, window, cx);
+                    }
                     crate::controls::cancel_hold();
                     cx.defer(hide_if_app_inactive);
                 }
@@ -3693,7 +3891,6 @@ mod modal_occlusion_tests {
             message: "Save changes?".into(),
             can_save: true,
             draft_revision: 1,
-            #[cfg(target_os = "linux")]
             keyboard_choice: None,
         });
         assert!(
@@ -3743,6 +3940,1004 @@ mod modal_occlusion_tests {
         );
         crate::controls::clear_shortcuts();
         assert!(win.idle());
+    }
+
+    #[gpui::test]
+    fn close_dialog_over_modal_handles_clicks_and_preserves_modal_on_cancel(
+        cx: &mut TestAppContext,
+    ) {
+        crate::host::install_test_host(Vec::new());
+        const CLOSE_TEST_STRINGS: crate::text::StringTable = &[(
+            "en",
+            &[
+                ("bern.close.cancel", "Cancel"),
+                ("bern.close.dont_save", "Don't Save"),
+                ("bern.close.discard", "Discard"),
+                ("bern.close.save", "Save"),
+                (
+                    "bern.close.save_detail",
+                    "Your changes will be lost if you don't save them.",
+                ),
+                ("bern.close.discard_detail", "Your changes will be lost."),
+            ],
+        )];
+        crate::text::install(CLOSE_TEST_STRINGS, &["en", "ja"], "en");
+
+        struct State {
+            modal_open: Cell<bool>,
+            modal_dismisses: Cell<usize>,
+            modal_clicks: Cell<usize>,
+            modal_btn_bounds: Cell<Option<Bounds<Pixels>>>,
+            underlying_clicks: Cell<usize>,
+            decisions: RefCell<Vec<u32>>,
+        }
+
+        struct Harness {
+            win: Rc<Win>,
+            state: Rc<State>,
+        }
+
+        impl Render for Harness {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let viewport = window.viewport_size();
+                self.win.width.set(f32::from(viewport.width));
+                self.win.height.set(f32::from(viewport.height));
+                crate::controls::clear_shortcuts();
+                let ctx = Ctx::root(
+                    theme::of(false, None),
+                    (None, None),
+                    Rc::clone(&self.win),
+                    "main",
+                    None,
+                );
+                let _ = sync_close_focus(&self.win, window, cx);
+                let s_under = Rc::clone(&self.state);
+                let underlying = div().id("under").size_full().on_mouse_down(
+                    MouseButton::Left,
+                    move |_, _, _| {
+                        s_under
+                            .underlying_clicks
+                            .set(s_under.underlying_clicks.get() + 1);
+                    },
+                );
+                let modal_el = self.state.modal_open.get().then(|| {
+                    let s_btn = Rc::clone(&self.state);
+                    let s_bounds = Rc::clone(&self.state);
+                    let s_dismiss = Rc::clone(&self.state);
+                    let btn = div()
+                        .id("modal-action")
+                        .relative()
+                        .w(px(160.0))
+                        .h(px(40.0))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            s_btn.modal_clicks.set(s_btn.modal_clicks.get() + 1);
+                        })
+                        .child(
+                            canvas(
+                                move |bounds, _, _| s_bounds.modal_btn_bounds.set(Some(bounds)),
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .inset_0(),
+                        )
+                        .into_any_element();
+                    crate::overlay::modal(
+                        &ctx,
+                        crate::overlay::ModalProps {
+                            width: Some(360.0),
+                            height: Some(200.0),
+                            dismiss: Some(crate::ctx::act(move |_: &Ctx| {
+                                s_dismiss
+                                    .modal_dismisses
+                                    .set(s_dismiss.modal_dismisses.get() + 1);
+                                s_dismiss.modal_open.set(false);
+                            })),
+                            ..crate::overlay::ModalProps::default()
+                        },
+                        vec![btn],
+                    )
+                });
+                let close_el = self.win.pending_close.borrow().as_ref().map(|pending| {
+                    let win_rc = Rc::clone(&self.win);
+                    let s_dec = Rc::clone(&self.state);
+                    let overlay = default_close_dialog_overlay(
+                        &ctx,
+                        pending.message.clone(),
+                        pending.can_save,
+                        Rc::new(move |decision, window, cx| {
+                            s_dec.decisions.borrow_mut().push(decision);
+                            win_rc.pending_close.borrow_mut().take();
+                            release_close_focus(&win_rc, window, cx);
+                            window.refresh();
+                        }),
+                    );
+                    let wrapped = if let Some(focus) = self.win.close_focus.borrow().as_ref() {
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .track_focus(focus)
+                            .child(overlay)
+                            .into_any_element()
+                    } else {
+                        overlay
+                    };
+                    deferred(wrapped)
+                        .with_priority(usize::MAX)
+                        .into_any_element()
+                });
+                div()
+                    .relative()
+                    .size_full()
+                    .child(underlying)
+                    .children(modal_el)
+                    .children(close_el)
+            }
+        }
+
+        let win = Win::new(0, 1, Rc::from("main#1"), Vec::new(), (800.0, 600.0), None);
+        let state = Rc::new(State {
+            modal_open: Cell::new(true),
+            modal_dismisses: Cell::new(0),
+            modal_clicks: Cell::new(0),
+            modal_btn_bounds: Cell::new(None),
+            underlying_clicks: Cell::new(0),
+            decisions: RefCell::new(Vec::new()),
+        });
+        let window = cx.open_window(size(px(800.0), px(600.0)), {
+            let win = Rc::clone(&win);
+            let state = Rc::clone(&state);
+            move |_, _| Harness { win, state }
+        });
+        let handle = AnyWindowHandle::from(window);
+        cx.simulate_window_active_status_change(handle, true);
+        cx.simulate_window_hover_status_change(handle, true);
+
+        // Show 3-button close dialog over open Modal.
+        apply_pending_close(&win, "confirm-1".into(), "Save changes?".into(), true, 1);
+        redraw(cx, handle);
+
+        // Clicking scrim blank space (left & right) must not dismiss modal or leak underneath.
+        dispatch_click(cx, handle, point(px(24.0), px(24.0)), MouseButton::Left);
+        dispatch_click(cx, handle, point(px(24.0), px(24.0)), MouseButton::Right);
+        assert_eq!(state.modal_dismisses.get(), 0);
+        assert_eq!(state.underlying_clicks.get(), 0);
+        assert!(state.modal_open.get());
+        assert!(win.has_pending_close());
+
+        // Scan across the centered 380px dialog card's button row to hit Save (0),
+        // Discard (1), and Cancel (2) without hard-coding label widths.
+        let find_and_click_decision = |cx: &mut TestAppContext, expected: u32| {
+            apply_pending_close(&win, "confirm-1".into(), "Save changes?".into(), true, 1);
+            state.decisions.borrow_mut().clear();
+            redraw(cx, handle);
+            for y in (310..=375).step_by(8) {
+                for x in (230..=570).step_by(15) {
+                    dispatch_click(
+                        cx,
+                        handle,
+                        point(px(x as f32), px(y as f32)),
+                        MouseButton::Left,
+                    );
+                    if state.decisions.borrow().as_slice() == [expected] {
+                        return;
+                    }
+                    if !win.has_pending_close() {
+                        apply_pending_close(
+                            &win,
+                            "confirm-1".into(),
+                            "Save changes?".into(),
+                            true,
+                            1,
+                        );
+                        state.decisions.borrow_mut().clear();
+                        redraw(cx, handle);
+                    }
+                }
+            }
+            panic!(
+                "expected decision {expected} to be clickable over Modal, got {:?}",
+                state.decisions.borrow()
+            );
+        };
+
+        find_and_click_decision(cx, 0);
+        find_and_click_decision(cx, 1);
+        find_and_click_decision(cx, 2);
+
+        // After Cancel, the close dialog is gone and the underlying Modal remains open and usable.
+        assert!(!win.has_pending_close());
+        assert!(state.modal_open.get());
+        assert_eq!(state.modal_dismisses.get(), 0);
+        assert_eq!(state.underlying_clicks.get(), 0);
+        redraw(cx, handle);
+        let modal_btn = state
+            .modal_btn_bounds
+            .get()
+            .expect("modal button laid out after cancel")
+            .center();
+        dispatch_click(cx, handle, modal_btn, MouseButton::Left);
+        assert_eq!(state.modal_clicks.get(), 1);
+        assert!(state.modal_open.get());
+        crate::controls::clear_shortcuts();
+    }
+
+    #[gpui::test]
+    fn modal_full_window_scrim_blocks_title_bar_content_while_caption_close_keeps_modal_open(
+        cx: &mut TestAppContext,
+    ) {
+        crate::host::install_test_host(Vec::new());
+        const CLOSE_TEST_STRINGS: crate::text::StringTable = &[(
+            "en",
+            &[
+                ("bern.close.cancel", "Cancel"),
+                ("bern.close.dont_save", "Don't Save"),
+                ("bern.close.discard", "Discard"),
+                ("bern.close.save", "Save"),
+                (
+                    "bern.close.save_detail",
+                    "Your changes will be lost if you don't save them.",
+                ),
+                ("bern.close.discard_detail", "Your changes will be lost."),
+            ],
+        )];
+        crate::text::install(CLOSE_TEST_STRINGS, &["en", "ja"], "en");
+
+        struct State {
+            modal_open: Cell<bool>,
+            topbar_clicks: Cell<usize>,
+            modal_dismisses: Cell<usize>,
+            close_requests: Cell<usize>,
+            topbar_btn_bounds: Cell<Option<Bounds<Pixels>>>,
+            caption_close_bounds: Cell<Option<Bounds<Pixels>>>,
+            card_blank_bounds: Cell<Option<Bounds<Pixels>>>,
+        }
+
+        struct Harness {
+            win: Rc<Win>,
+            state: Rc<State>,
+        }
+
+        impl Render for Harness {
+            fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let viewport = window.viewport_size();
+                let top = 46.0;
+                self.win.title_bar.set(top);
+                self.win.inset.set(0.0);
+                self.win.width.set(f32::from(viewport.width));
+                self.win.height.set(f32::from(viewport.height) - top);
+                crate::controls::clear_shortcuts();
+
+                let ctx = Ctx::root(
+                    theme::of(false, None),
+                    (None, None),
+                    Rc::clone(&self.win),
+                    "main",
+                    None,
+                );
+
+                // Simulated inline_menu / bar_toolbar interactive button at y = 0..46.
+                let s_top = Rc::clone(&self.state);
+                let s_top_bounds = Rc::clone(&self.state);
+                let topbar = div()
+                    .h(px(top))
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .px(px(12.0))
+                    .child(
+                        div()
+                            .id("topbar-inline-action")
+                            .relative()
+                            .w(px(120.0))
+                            .h(px(28.0))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(move |_, _, cx| {
+                                cx.stop_propagation();
+                                s_top.topbar_clicks.set(s_top.topbar_clicks.get() + 1);
+                            })
+                            .child(
+                                canvas(
+                                    move |bounds, _, _| {
+                                        s_top_bounds.topbar_btn_bounds.set(Some(bounds))
+                                    },
+                                    |_, _, _, _| {},
+                                )
+                                .absolute()
+                                .inset_0(),
+                            ),
+                    );
+
+                // Simulated title-bar window close button in deferred priority 10,
+                // matching `chrome::title_bar`.
+                let s_close = Rc::clone(&self.state);
+                let s_close_bounds = Rc::clone(&self.state);
+                let win_close = Rc::clone(&self.win);
+                let title_bar = deferred(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .h(px(top))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_end()
+                        .px(px(10.0))
+                        .child(
+                            div()
+                                .id("bern-close-test")
+                                .relative()
+                                .size(px(24.0))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(move |_, window, cx| {
+                                    cx.stop_propagation();
+                                    s_close.close_requests.set(s_close.close_requests.get() + 1);
+                                    apply_pending_close(
+                                        &win_close,
+                                        "confirm-title".into(),
+                                        "Unsaved changes".into(),
+                                        false,
+                                        1,
+                                    );
+                                    window.refresh();
+                                })
+                                .child(
+                                    canvas(
+                                        move |bounds, _, _| {
+                                            s_close_bounds.caption_close_bounds.set(Some(bounds))
+                                        },
+                                        |_, _, _, _| {},
+                                    )
+                                    .absolute()
+                                    .inset_0(),
+                                ),
+                        ),
+                )
+                .with_priority(10);
+
+                let modal_el = self.state.modal_open.get().then(|| {
+                    let s_dismiss = Rc::clone(&self.state);
+                    let s_card = Rc::clone(&self.state);
+                    let body = div()
+                        .relative()
+                        .w_full()
+                        .h(px(160.0))
+                        .child(
+                            canvas(
+                                move |bounds, _, _| s_card.card_blank_bounds.set(Some(bounds)),
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .inset_0(),
+                        )
+                        .into_any_element();
+                    crate::overlay::modal(
+                        &ctx,
+                        crate::overlay::ModalProps {
+                            width: Some(360.0),
+                            height: Some(200.0),
+                            dismiss: Some(crate::ctx::act(move |_: &Ctx| {
+                                s_dismiss
+                                    .modal_dismisses
+                                    .set(s_dismiss.modal_dismisses.get() + 1);
+                            })),
+                            ..crate::overlay::ModalProps::default()
+                        },
+                        vec![body],
+                    )
+                });
+
+                div()
+                    .relative()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .child(topbar)
+                    .children(modal_el)
+                    .child(title_bar)
+            }
+        }
+
+        let win = Win::new(0, 1, Rc::from("main#1"), Vec::new(), (800.0, 600.0), None);
+        let state = Rc::new(State {
+            modal_open: Cell::new(true),
+            topbar_clicks: Cell::new(0),
+            modal_dismisses: Cell::new(0),
+            close_requests: Cell::new(0),
+            topbar_btn_bounds: Cell::new(None),
+            caption_close_bounds: Cell::new(None),
+            card_blank_bounds: Cell::new(None),
+        });
+        let window = cx.open_window(size(px(800.0), px(600.0)), {
+            let win = Rc::clone(&win);
+            let state = Rc::clone(&state);
+            move |_, _| Harness { win, state }
+        });
+        let handle = AnyWindowHandle::from(window);
+        cx.simulate_window_active_status_change(handle, true);
+        cx.simulate_window_hover_status_change(handle, true);
+        redraw(cx, handle);
+
+        // 1. Clicking blank space inside the Modal card must NOT dismiss it.
+        let card_blank = state
+            .card_blank_bounds
+            .get()
+            .expect("modal card laid out")
+            .center();
+        dispatch_click(cx, handle, card_blank, MouseButton::Left);
+        assert_eq!(
+            state.modal_dismisses.get(),
+            0,
+            "clicking inside modal card must not bubble to scrim dismiss"
+        );
+
+        // 2. Clicking the title-bar close button (priority 10) must NOT dismiss the Modal
+        //    and must open close confirmation instead.
+        let close_btn = state
+            .caption_close_bounds
+            .get()
+            .expect("title-bar close button laid out")
+            .center();
+        dispatch_click(cx, handle, close_btn, MouseButton::Left);
+        assert_eq!(
+            state.close_requests.get(),
+            1,
+            "title-bar close button must fire over modal"
+        );
+        assert_eq!(
+            state.modal_dismisses.get(),
+            0,
+            "clicking title-bar close button must not dismiss modal"
+        );
+        assert!(win.has_pending_close());
+
+        // Clear pending close and verify top-bar non-close button is blocked by full-window scrim.
+        win.pending_close.borrow_mut().take();
+        redraw(cx, handle);
+        let topbar_btn = state
+            .topbar_btn_bounds
+            .get()
+            .expect("topbar button laid out")
+            .center();
+        dispatch_click(cx, handle, topbar_btn, MouseButton::Left);
+        assert_eq!(
+            state.topbar_clicks.get(),
+            0,
+            "full-window modal scrim must block clicks to top-bar inline_menu / bar_toolbar content"
+        );
+        assert_eq!(
+            state.modal_dismisses.get(),
+            1,
+            "clicking occluded top-bar region must hit the modal scrim and dismiss"
+        );
+        crate::controls::clear_shortcuts();
+    }
+
+    #[gpui::test]
+    fn close_confirmation_keyboard_navigation_held_repeat_and_dropped_key_up(
+        cx: &mut TestAppContext,
+    ) {
+        crate::host::install_test_host(Vec::new());
+        crate::text::install(crate::host::TEST_STRINGS, &["en", "ja"], "en");
+
+        struct State {
+            modal_dismisses: Cell<usize>,
+            underlying_capture_keys: Cell<usize>,
+            decisions: RefCell<Vec<(String, u32)>>,
+            dialog_bounds: Cell<Option<Bounds<Pixels>>>,
+            underlying_focus: gpui::FocusHandle,
+        }
+
+        struct Harness {
+            win: Rc<Win>,
+            state: Rc<State>,
+        }
+
+        impl Render for Harness {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let viewport = window.viewport_size();
+                self.win.width.set(f32::from(viewport.width));
+                self.win.height.set(f32::from(viewport.height));
+                crate::controls::clear_shortcuts();
+                let ctx = Ctx::root(
+                    theme::of(false, None),
+                    (None, None),
+                    Rc::clone(&self.win),
+                    "main",
+                    None,
+                );
+                let attach_root_close_focus = sync_close_focus(&self.win, window, cx);
+                let root_close_focus = attach_root_close_focus
+                    .then(|| self.win.close_focus.borrow().clone())
+                    .flatten();
+
+                let s_under_key = Rc::clone(&self.state);
+                let underlying_input = div()
+                    .id("underlying-input")
+                    .track_focus(&self.state.underlying_focus)
+                    .capture_key_down(move |_, _, _| {
+                        s_under_key
+                            .underlying_capture_keys
+                            .set(s_under_key.underlying_capture_keys.get() + 1);
+                    });
+
+                let s_dismiss = Rc::clone(&self.state);
+                let modal_el = crate::overlay::modal(
+                    &ctx,
+                    crate::overlay::ModalProps {
+                        width: Some(360.0),
+                        height: Some(200.0),
+                        dismiss: Some(crate::ctx::act(move |_: &Ctx| {
+                            s_dismiss
+                                .modal_dismisses
+                                .set(s_dismiss.modal_dismisses.get() + 1);
+                        })),
+                        ..crate::overlay::ModalProps::default()
+                    },
+                    Vec::new(),
+                );
+
+                let close_el = self.win.pending_close.borrow().as_ref().map(|pending| {
+                    let s_bounds = Rc::clone(&self.state);
+                    let overlay = default_close_dialog_overlay(
+                        &ctx,
+                        pending.message.clone(),
+                        pending.can_save,
+                        Rc::new(|_, _, _| {}),
+                    );
+                    let probe = canvas(
+                        move |bounds, _, _| s_bounds.dialog_bounds.set(Some(bounds)),
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0();
+                    let wrapped = if let Some(focus) = self.win.close_focus.borrow().as_ref() {
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .track_focus(focus)
+                            .child(overlay)
+                            .child(probe)
+                            .into_any_element()
+                    } else {
+                        overlay
+                    };
+                    deferred(wrapped)
+                        .with_priority(usize::MAX)
+                        .into_any_element()
+                });
+
+                let win_down = Rc::clone(&self.win);
+                let s_down = Rc::clone(&self.state);
+                let win_up = Rc::clone(&self.win);
+                div()
+                    .id("test-window-root")
+                    .relative()
+                    .size_full()
+                    .when_some(root_close_focus, |root, focus| root.track_focus(&focus))
+                    .capture_key_down(move |event: &KeyDownEvent, window, cx| {
+                        let decision_win = Rc::clone(&win_down);
+                        let decision_state = Rc::clone(&s_down);
+                        handle_close_confirmation_key_down_with(
+                            &win_down,
+                            event,
+                            window,
+                            cx,
+                            move |id, decision, window, _cx| {
+                                decision_state.decisions.borrow_mut().push((id, decision));
+                                decision_win.pending_close.borrow_mut().take();
+                                window.refresh();
+                            },
+                        );
+                    })
+                    .capture_key_up(move |event: &KeyUpEvent, window, cx| {
+                        handle_close_confirmation_key_up(&win_up, event, window, cx);
+                    })
+                    .child(underlying_input)
+                    .child(modal_el)
+                    .children(close_el)
+            }
+        }
+
+        let win = Win::new(0, 1, Rc::from("main#1"), Vec::new(), (800.0, 600.0), None);
+        let underlying_focus = cx.update(|cx| cx.focus_handle());
+        let state = Rc::new(State {
+            modal_dismisses: Cell::new(0),
+            underlying_capture_keys: Cell::new(0),
+            decisions: RefCell::new(Vec::new()),
+            dialog_bounds: Cell::new(None),
+            underlying_focus: underlying_focus.clone(),
+        });
+        let window = cx.open_window(size(px(800.0), px(600.0)), {
+            let win = Rc::clone(&win);
+            let state = Rc::clone(&state);
+            move |_, _| Harness { win, state }
+        });
+        let handle = AnyWindowHandle::from(window);
+        OPEN_WINS.with(|wins| {
+            wins.borrow_mut()
+                .insert(handle.window_id(), Rc::clone(&win));
+        });
+        cx.update(|cx| {
+            cx.intercept_keystrokes(intercept_close_confirmation)
+                .detach();
+            cx.observe_keystrokes(|event, _, cx| {
+                crate::controls::keystroke_pressed(&event.keystroke, cx);
+            })
+            .detach();
+        });
+        cx.simulate_window_active_status_change(handle, true);
+        cx.update_window(handle, |_, window, cx| {
+            window.focus(&underlying_focus, cx);
+        })
+        .unwrap();
+        redraw(cx, handle);
+
+        let send_key_down = |cx: &mut TestAppContext, key: &str, shift: bool, is_held: bool| {
+            cx.update_window(handle, |_, window, cx| {
+                let modifiers = Modifiers {
+                    shift,
+                    ..Modifiers::default()
+                };
+                window.dispatch_event(
+                    KeyDownEvent {
+                        keystroke: gpui::Keystroke {
+                            key: key.to_string(),
+                            key_char: None,
+                            modifiers,
+                        },
+                        is_held,
+                        prefer_character_input: false,
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        let send_key_up = |cx: &mut TestAppContext, key: &str| {
+            cx.update_window(handle, |_, window, cx| {
+                window.dispatch_event(
+                    KeyUpEvent {
+                        keystroke: gpui::Keystroke {
+                            key: key.to_string(),
+                            key_char: None,
+                            modifiers: Modifiers::default(),
+                        },
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+
+        // 1. Activate close confirmation: focus moves away from underlying input to close_focus.
+        apply_pending_close(&win, "c-1".into(), "Save changes?".into(), true, 1);
+        redraw(cx, handle);
+        cx.update_window(handle, |_, window, _| {
+            assert!(
+                !underlying_focus.is_focused(window),
+                "close confirmation must isolate keyboard/IME focus away from underlying input"
+            );
+        })
+        .unwrap();
+
+        // Ordinary keys must not leak to underlying capture_key_down while confirmation is open.
+        send_key_down(cx, "a", false, false);
+        assert_eq!(state.underlying_capture_keys.get(), 0);
+
+        // Initial default (no selection): Enter and Space both default to Cancel (2).
+        send_key_down(cx, "enter", false, false);
+        send_key_up(cx, "enter");
+        assert_eq!(state.decisions.borrow().as_slice(), &[("c-1".into(), 2)]);
+        cx.update_window(handle, |_, window, _| {
+            assert!(
+                underlying_focus.is_focused(window),
+                "focus must return to the previous control once close confirmation ends"
+            );
+        })
+        .unwrap();
+
+        state.decisions.borrow_mut().clear();
+        apply_pending_close(&win, "c-2".into(), "Save changes?".into(), true, 2);
+        redraw(cx, handle);
+        send_key_down(cx, "space", false, false);
+        send_key_up(cx, "space");
+        assert_eq!(state.decisions.borrow().as_slice(), &[("c-2".into(), 2)]);
+
+        // 2. Tab / Shift+Tab cycling across 3 buttons: None -> 2 -> 1 -> 0 -> 2, reverse 2 -> 0 -> 1.
+        state.decisions.borrow_mut().clear();
+        apply_pending_close(&win, "c-3".into(), "Save changes?".into(), true, 3);
+        redraw(cx, handle);
+        let bounds_none = state.dialog_bounds.get();
+        send_key_down(cx, "tab", false, false);
+        assert_eq!(
+            win.pending_close.borrow().as_ref().unwrap().keyboard_choice,
+            Some(2)
+        );
+        redraw(cx, handle);
+        assert_eq!(
+            state.dialog_bounds.get(),
+            bounds_none,
+            "focus ring must not shift dialog layout"
+        );
+        send_key_down(cx, "tab", false, false);
+        assert_eq!(
+            win.pending_close.borrow().as_ref().unwrap().keyboard_choice,
+            Some(1)
+        );
+        send_key_down(cx, "tab", false, false);
+        assert_eq!(
+            win.pending_close.borrow().as_ref().unwrap().keyboard_choice,
+            Some(0)
+        );
+        send_key_down(cx, "tab", false, false);
+        assert_eq!(
+            win.pending_close.borrow().as_ref().unwrap().keyboard_choice,
+            Some(2)
+        );
+        send_key_down(cx, "tab", true, false);
+        assert_eq!(
+            win.pending_close.borrow().as_ref().unwrap().keyboard_choice,
+            Some(0)
+        );
+        send_key_down(cx, "enter", false, false);
+        send_key_up(cx, "enter");
+        assert_eq!(state.decisions.borrow().as_slice(), &[("c-3".into(), 0)]);
+
+        // 3. Escape cancels close confirmation; held repeat (`is_held: true`) must NOT dismiss
+        //    the underlying Modal, yet if KeyUp is dropped, the next fresh (`is_held: false`)
+        //    Escape press MUST NOT be swallowed and must dismiss the Modal!
+        state.decisions.borrow_mut().clear();
+        state.modal_dismisses.set(0);
+        apply_pending_close(&win, "c-4".into(), "Save changes?".into(), false, 4);
+        redraw(cx, handle);
+
+        // Press Escape without sending KeyUp (simulating a dropped KeyUp from compositor/IME).
+        send_key_down(cx, "escape", false, false);
+        assert_eq!(state.decisions.borrow().as_slice(), &[("c-4".into(), 2)]);
+        assert!(!win.has_pending_close());
+        assert_eq!(state.modal_dismisses.get(), 0);
+        redraw(cx, handle);
+
+        // Held auto-repeat of Escape must still be absorbed so the modal stays open.
+        send_key_down(cx, "escape", false, true);
+        assert_eq!(
+            state.modal_dismisses.get(),
+            0,
+            "held Escape repeat after cancelling close confirmation must not dismiss modal"
+        );
+
+        // Next fresh Escape press (without ever receiving KeyUp) must clear the guard and reach Modal!
+        send_key_down(cx, "escape", false, false);
+        assert_eq!(
+            state.modal_dismisses.get(),
+            1,
+            "fresh Escape press after dropped KeyUp must not be swallowed"
+        );
+
+        // 4. Dropped KeyUp followed by a different key (which may match a Root keybinding
+        //    before capture_key_down) must immediately clear the guard and restore focus.
+        apply_pending_close(&win, "c-5".into(), "Save changes?".into(), false, 5);
+        redraw(cx, handle);
+        send_key_down(cx, "escape", false, false);
+        assert!(!win.has_pending_close());
+        assert_eq!(win.close_decision_key.get(), Some("escape"));
+        redraw(cx, handle);
+        send_key_down(cx, "tab", false, false);
+        assert_eq!(
+            win.close_decision_key.get(),
+            None,
+            "a different key after dropped KeyUp must clear close_decision_key in interceptor"
+        );
+        cx.update_window(handle, |_, window, _| {
+            assert!(
+                underlying_focus.is_focused(window),
+                "a different key after dropped KeyUp must immediately restore prior focus"
+            );
+        })
+        .unwrap();
+
+        OPEN_WINS.with(|wins| {
+            wins.borrow_mut().remove(&handle.window_id());
+        });
+        crate::controls::clear_shortcuts();
+    }
+
+    #[gpui::test]
+    fn repeated_close_request_preserves_keyboard_choice_for_same_confirmation_id(
+        _cx: &mut TestAppContext,
+    ) {
+        let win = Win::new(0, 1, Rc::from("main#1"), Vec::new(), (800.0, 600.0), None);
+        apply_pending_close(&win, "confirm-same".into(), "Save?".into(), true, 1);
+        win.pending_close
+            .borrow_mut()
+            .as_mut()
+            .unwrap()
+            .keyboard_choice = Some(1);
+
+        // Re-requesting with the same confirmation id preserves keyboard_choice.
+        let updated = apply_pending_close(&win, "confirm-same".into(), "Save?".into(), true, 1);
+        assert_eq!(updated.keyboard_choice, Some(1));
+        assert_eq!(
+            win.pending_close.borrow().as_ref().unwrap().keyboard_choice,
+            Some(1)
+        );
+
+        // A new confirmation id resets keyboard_choice to None.
+        let replaced = apply_pending_close(&win, "confirm-new".into(), "Save?".into(), true, 2);
+        assert_eq!(replaced.keyboard_choice, None);
+    }
+
+    #[gpui::test]
+    fn close_dialog_remains_clickable_over_modal_with_nested_popover_and_guards_mouse_down_out(
+        cx: &mut TestAppContext,
+    ) {
+        crate::host::install_test_host(Vec::new());
+        crate::text::install(crate::host::TEST_STRINGS, &["en", "ja"], "en");
+
+        struct State {
+            popover_model_open: Cell<bool>,
+            popover_dismisses: Cell<usize>,
+            modal_dismisses: Cell<usize>,
+            dialog_decision: Cell<Option<u32>>,
+        }
+
+        struct Harness {
+            win: Rc<Win>,
+            state: Rc<State>,
+        }
+
+        impl Render for Harness {
+            fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let viewport = window.viewport_size();
+                self.win.width.set(f32::from(viewport.width));
+                self.win.height.set(f32::from(viewport.height));
+                crate::controls::clear_shortcuts();
+                let ctx = Ctx::root(
+                    theme::of(false, None),
+                    (None, None),
+                    Rc::clone(&self.win),
+                    "main",
+                    None,
+                );
+
+                // Model-backed Popover opened inside a Modal: would produce a round-2 deferred
+                // panel overlapping the center of the window if not suppressed during pending_close.
+                let nested_popover = if self.state.popover_model_open.get() {
+                    let s_pop = Rc::clone(&self.state);
+                    let dismiss_pop: crate::ctx::Press = Rc::new(move |_| {
+                        s_pop
+                            .popover_dismisses
+                            .set(s_pop.popover_dismisses.get() + 1);
+                        s_pop.popover_model_open.set(false);
+                    });
+                    crate::overlay::panel_with(
+                        &ctx,
+                        "modal-nested-popover",
+                        div().w(px(600.0)).h(px(400.0)).into_any_element(),
+                        Some(dismiss_pop),
+                        None,
+                        None,
+                    )
+                } else {
+                    div().into_any_element()
+                };
+
+                let s_modal = Rc::clone(&self.state);
+                let modal_el = crate::overlay::modal(
+                    &ctx,
+                    crate::overlay::ModalProps {
+                        width: Some(380.0),
+                        height: Some(220.0),
+                        dismiss: Some(crate::ctx::act(move |_: &Ctx| {
+                            s_modal
+                                .modal_dismisses
+                                .set(s_modal.modal_dismisses.get() + 1);
+                        })),
+                        ..crate::overlay::ModalProps::default()
+                    },
+                    vec![nested_popover],
+                );
+
+                let close_el = self.win.pending_close.borrow().as_ref().map(|pending| {
+                    let s_dec = Rc::clone(&self.state);
+                    let win_rc = Rc::clone(&self.win);
+                    deferred(default_close_dialog_overlay(
+                        &ctx,
+                        pending.message.clone(),
+                        pending.can_save,
+                        Rc::new(move |decision, window, _| {
+                            s_dec.dialog_decision.set(Some(decision));
+                            win_rc.pending_close.borrow_mut().take();
+                            window.refresh();
+                        }),
+                    ))
+                    .with_priority(usize::MAX)
+                    .into_any_element()
+                });
+
+                div()
+                    .relative()
+                    .size_full()
+                    .child(modal_el)
+                    .children(close_el)
+            }
+        }
+
+        let win = Win::new(0, 1, Rc::from("main#1"), Vec::new(), (800.0, 600.0), None);
+        let state = Rc::new(State {
+            popover_model_open: Cell::new(true),
+            popover_dismisses: Cell::new(0),
+            modal_dismisses: Cell::new(0),
+            dialog_decision: Cell::new(None),
+        });
+        let window = cx.open_window(size(px(800.0), px(600.0)), {
+            let win = Rc::clone(&win);
+            let state = Rc::clone(&state);
+            move |_, _| Harness { win, state }
+        });
+        let handle = AnyWindowHandle::from(window);
+        cx.simulate_window_active_status_change(handle, true);
+        cx.simulate_window_hover_status_change(handle, true);
+
+        // Open close confirmation while the Modal + model-backed nested Popover are both open.
+        *win.pending_close.borrow_mut() = Some(PendingClose {
+            id: "confirm-nested".into(),
+            message: "Discard changes?".into(),
+            can_save: false,
+            draft_revision: 1,
+            keyboard_choice: None,
+        });
+        redraw(cx, handle);
+
+        // Click Discard (1) inside the close confirmation dialog: must NOT be occluded by the
+        // nested popover's round-2 deferred hitbox.
+        let mut fired = false;
+        for y in (310..=365).step_by(6) {
+            for x in [545, 525, 505] {
+                dispatch_click(
+                    cx,
+                    handle,
+                    point(px(x as f32), px(y as f32)),
+                    MouseButton::Left,
+                );
+                if state.dialog_decision.get().is_some() {
+                    fired = true;
+                    break;
+                }
+            }
+            if fired {
+                break;
+            }
+        }
+        assert_eq!(
+            state.dialog_decision.get(),
+            Some(1),
+            "close confirmation button must remain clickable when modal contains an open nested popover"
+        );
+        assert_eq!(
+            state.modal_dismisses.get(),
+            0,
+            "clicking close confirmation must not dismiss modal"
+        );
+        assert_eq!(
+            state.popover_dismisses.get(),
+            0,
+            "clicking close confirmation must not trigger underlying popover on_mouse_down_out"
+        );
+        assert!(
+            state.popover_model_open.get(),
+            "model-backed popover state must remain intact across close confirmation"
+        );
+        crate::controls::clear_shortcuts();
     }
 }
 

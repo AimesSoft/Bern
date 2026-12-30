@@ -74,6 +74,7 @@ pub(crate) fn platform_bar_md3e(
             .text_size(px(10.0))
             .text_color(glyph)
             .window_control_area(area)
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .when(area == WindowControlArea::Close, |close| {
                 close
                     .hover(move |style| style.bg(danger_bg).text_color(danger_fg))

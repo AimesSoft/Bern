@@ -46,7 +46,14 @@ pub(crate) fn panel_with(
     style: Option<&'static Style>,
     placement: Option<&'static str>,
 ) -> El {
+    // While an in-window close confirmation is active, suppress transient popup
+    // deferred panels without mutating model-backed open state so nested
+    // round-2 deferred hitboxes cannot occlude the confirmation dialog.
+    if c.has_pending_close() {
+        return div().into_any_element();
+    }
     let close = target.to_string();
+    let win = Rc::clone(c.win());
     let window_width = c.win().width.get();
     let window_height = c.win().height.get();
     let inset = c.win().inset.get();
@@ -145,7 +152,7 @@ pub(crate) fn panel_with(
         .max_h(px(max_height))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_mouse_down_out(move |_, _, cx| {
-            if overlay::has_open_descendant(&close) {
+            if win.has_pending_close() || overlay::has_open_descendant(&close) {
                 return;
             }
             overlay::clear_open_popover(&close);
@@ -599,45 +606,40 @@ pub(crate) fn modal(c: &Ctx, props: ModalProps, content: Vec<El>) -> El {
         }
     }
 
-    #[cfg(not(target_os = "linux"))]
-    let card = card.when_some(dismiss, |card, dismiss| {
-        card.on_mouse_down_out(move |_, _, cx| dismiss(cx))
-    });
-
     let top = c.win().title_bar.get() / scale;
     let inset = c.win().inset.get() / scale;
     let scrim_color = mat_color(ColorRole::SCRIM).opacity(0.32);
-    // Keep Linux title-bar controls usable while the modal covers the content.
-    #[cfg(target_os = "linux")]
-    let (scrim_top, scrim) = (
-        inset + top,
-        div()
-            .occlude()
-            .h(px(window_height))
-            .when_some(dismiss, |scrim, dismiss| {
-                scrim.on_any_mouse_down(move |_, _, cx| dismiss(cx))
-            }),
-    );
-    #[cfg(not(target_os = "linux"))]
-    let (scrim_top, scrim) = (
-        inset,
-        div().occlude().h(px(window_height + top)).pt(px(top)),
-    );
+    // Cover the entire window (including unified/inline title-bar content) so
+    // underlying chrome items are dimmed and cannot be clicked through, while
+    // dismissing only on bubble-phase left clicks on the scrim so higher-priority
+    // window caption buttons (priority 10) and close confirmations (usize::MAX)
+    // can stop propagation without dismissing the modal.
+    let scrim = div()
+        .id("bern-modal-scrim")
+        .occlude()
+        .w(px(window_width))
+        .h(px(window_height + top))
+        .pt(px(top))
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(scrim_color)
+        .opacity(pose.opacity)
+        .on_any_mouse_down(move |event, _, cx| {
+            cx.stop_propagation();
+            if event.button == MouseButton::Left
+                && let Some(dismiss) = &dismiss
+            {
+                dismiss(cx);
+            }
+        })
+        .child(card.children(content));
 
     deferred(
         anchored()
             .position_mode(AnchoredPositionMode::Window)
-            .position(point(px(inset), px(scrim_top)))
-            .child(
-                scrim
-                    .w(px(window_width))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .bg(scrim_color)
-                    .opacity(pose.opacity)
-                    .child(card.children(content)),
-            ),
+            .position(point(px(inset), px(inset)))
+            .child(scrim),
     )
     .with_priority(2)
     .into_any_element()

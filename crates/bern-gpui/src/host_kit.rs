@@ -20,6 +20,8 @@ pub use crate::units::{px, scale};
 /// Host-level runtime hooks (redraw, file-drop opener registration, text weight
 /// overrides, and window close requests).
 pub mod host {
+    #[cfg(feature = "test-support")]
+    pub use crate::host::{TEST_STRINGS, install_test_host};
     pub use crate::host::{redraw, register_opener, text_weights, window_command_request_close_id};
 }
 

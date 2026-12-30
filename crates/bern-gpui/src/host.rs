@@ -863,7 +863,6 @@ pub(crate) fn run(def: &'static AppDef, start: StartEngine) {
         crate::kit::active().init_app(def.brand_seed, cx);
         install_menus(def, cx);
         crate::native::show_icon(def.app_icon);
-        #[cfg(target_os = "linux")]
         cx.intercept_keystrokes(crate::windows::intercept_close_confirmation)
             .detach();
         // Buttons' shortcuts, wherever the keyboard is.
@@ -1054,17 +1053,31 @@ fn stop_engine() {
     }
 }
 
-#[cfg(all(test, feature = "test-support"))]
-pub(crate) const TEST_STRINGS: text::StringTable = &[
-    ("en", &[("greeting", "Hello")]),
+#[cfg(feature = "test-support")]
+pub const TEST_STRINGS: text::StringTable = &[
+    (
+        "en",
+        &[
+            ("greeting", "Hello"),
+            ("bern.close.cancel", "Cancel"),
+            ("bern.close.dont_save", "Don't Save"),
+            ("bern.close.discard", "Discard"),
+            ("bern.close.save", "Save"),
+            (
+                "bern.close.save_detail",
+                "Your changes will be lost if you don't save them.",
+            ),
+            ("bern.close.discard_detail", "Your changes will be lost."),
+        ],
+    ),
     ("ja", &[("greeting", "こんにちは")]),
 ];
 
 /// Install a minimal host for unit tests so engine state and `Ctx::window`
 /// helpers work without starting the FFI runtime. Safe to call repeatedly on
 /// one test thread; the engine snapshot is reset on each call.
-#[cfg(all(test, feature = "test-support"))]
-pub(crate) fn install_test_host(engine: Vec<Value>) {
+#[cfg(feature = "test-support")]
+pub fn install_test_host(engine: Vec<Value>) {
     let existed = HOST.with(|cell| {
         if let Some(host) = cell.get() {
             {
@@ -1138,6 +1151,7 @@ pub(crate) fn install_test_host(engine: Vec<Value>) {
     HOST.with(|cell| {
         let _ = cell.set(host);
     });
+    crate::text::install(TEST_STRINGS, &["en", "ja"], "en");
 }
 
 #[cfg(all(test, feature = "test-support"))]

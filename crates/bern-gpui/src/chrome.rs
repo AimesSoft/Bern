@@ -388,6 +388,7 @@ pub(crate) fn default_platform_bar(
             .text_size(px(10.0))
             .text_color(glyph)
             .window_control_area(area)
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .when(area == WindowControlArea::Close, |close| {
                 let red = gpui::rgb(0xc42b1c);
                 close
