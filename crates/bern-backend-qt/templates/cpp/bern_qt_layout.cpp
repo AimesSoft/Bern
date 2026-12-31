@@ -6,10 +6,12 @@
 #include "bern_qt.h"
 
 #include <QCoreApplication>
+#include <QEasingCurve>
 #include <QFile>
 #include <QFileInfo>
 #include <QPropertyAnimation>
 #include <QUrl>
+#include <QVariantAnimation>
 
 #include <algorithm>
 #include <cmath>
@@ -1685,6 +1687,12 @@ void Layers(Parent const& p, Ctx const& c, LayersProps props, Build children) {
 
     auto hover = std::make_shared<Cell<bool>>(false);
     bool const tracksHover = props.style && props.style->hover;
+    bool const hasScale = props.style &&
+                          (props.style->base.scaleX || props.style->base.scaleY ||
+                           (props.style->hover && (props.style->hover->scaleX || props.style->hover->scaleY)));
+    if (hasScale) {
+        box->setTransformOrigin(QQuickItem::Center);
+    }
     BernInteractionFilter* hoverFilter = nullptr;
     if (tracksHover) {
         box->setAcceptHoverEvents(true);
@@ -1707,6 +1715,8 @@ void Layers(Parent const& p, Ctx const& c, LayersProps props, Build children) {
                 hover->Set(inside && weakBox->isEnabled());
             } else if (ev->type() == QEvent::EnabledChange && weakBox) {
                 hover->Set(weakBox->isEnabled() && hover->Peek());
+            } else if (ev->type() == QEvent::Hide && obj == weakBox.data()) {
+                hover->Set(false);
             }
             return false;
         };
@@ -1714,13 +1724,15 @@ void Layers(Parent const& p, Ctx const& c, LayersProps props, Build children) {
     }
 
     BernSurfaceItem* bgRect = nullptr;
+    if (props.style) {
+        box->clipChildren = props.style->corner.has_value();
+    }
     if (props.style && props.style->draws) {
         bgRect = new BernSurfaceItem();
         bgRect->setBernBackground(true);
         bgRect->setZ(-100);
         bgRect->setParent(box);
         bgRect->setParentItem(box);
-        box->clipChildren = props.style->corner.has_value();
         QPointer<BernSurfaceItem> weakBgSync(bgRect);
         QPointer<BernBoxItem> weakBoxSync(box);
         auto syncBg = [weakBgSync, weakBoxSync] {
@@ -1734,9 +1746,14 @@ void Layers(Parent const& p, Ctx const& c, LayersProps props, Build children) {
         syncBg();
     }
 
+    auto scaleAnim = std::make_shared<QPointer<QVariantAnimation>>();
+    auto lastScaleMotion = std::make_shared<Motion const*>(nullptr);
+    auto lastTargetScale = std::make_shared<double>(1.0);
+    auto scaleInitialized = std::make_shared<bool>(false);
+
     QPointer<BernBoxItem> weak(box);
     QPointer<QQuickItem> weakBg(bgRect);
-    Reactive::Run([weak, weakBg, c, props, hover, tracksHover] {
+    Reactive::Run([weak, weakBg, c, props, hover, tracksHover, hasScale, scaleAnim, lastScaleMotion, lastTargetScale, scaleInitialized] {
         if (!weak) return;
         if (props.width.Given()) {
             weak->fixedWidth = props.width.Now(c);
@@ -1747,14 +1764,62 @@ void Layers(Parent const& p, Ctx const& c, LayersProps props, Build children) {
             weak->fillHeight = false;
         }
         if (props.enabled) {
-            weak->setEnabled(R::Truthy(props.enabled(c)));
+            bool const en = R::Truthy(props.enabled(c));
+            weak->setEnabled(en);
+            if (!en && tracksHover && hover->Peek()) {
+                hover->Set(false);
+            }
         }
         if (props.style) {
-            bool const hovered = tracksHover && hover->Get();
+            bool const enabled = weak->isEnabled();
+            bool const hovered = tracksHover && hover->Get() && enabled;
             if (weakBg) {
-                ApplyStyle(weakBg, c, props.style, hovered);
+                ApplyStyle(weakBg, c, props.style, hovered, false, false, false, !enabled);
             }
-            ApplyShadow(weak, props.style, hovered);
+            if (hasScale) {
+                double targetScale = props.style->base.scaleX.value_or(props.style->base.scaleY.value_or(1.0));
+                Motion const* motion = nullptr;
+                if (hovered && props.style->hover) {
+                    if (props.style->hover->scaleX || props.style->hover->scaleY) {
+                        targetScale = props.style->hover->scaleX.value_or(props.style->hover->scaleY.value_or(1.0));
+                    }
+                    if (props.style->hover->motion) {
+                        motion = props.style->hover->motion;
+                        *lastScaleMotion = motion;
+                    }
+                } else {
+                    motion = props.style->settle ? props.style->settle : *lastScaleMotion;
+                }
+                if (!*scaleInitialized || ReducedMotion() || !motion) {
+                    if (*scaleAnim && (*scaleAnim)->state() == QAbstractAnimation::Running) {
+                        (*scaleAnim)->stop();
+                    }
+                    weak->setScale(targetScale);
+                    *lastTargetScale = targetScale;
+                    *scaleInitialized = true;
+                } else if (std::abs(*lastTargetScale - targetScale) > 1e-4) {
+                    *lastTargetScale = targetScale;
+                    if (!*scaleAnim) {
+                        auto* anim = new QVariantAnimation(weak.data());
+                        QObject::connect(anim, &QVariantAnimation::valueChanged, weak.data(), [weak](QVariant const& v) {
+                            if (weak) weak->setScale(v.toDouble());
+                        });
+                        *scaleAnim = anim;
+                    }
+                    int const durMs = std::clamp(static_cast<int>(std::lround(motion->period * 1000.0)), 60, 600);
+                    QEasingCurve easing(motion->damping < 0.95 ? QEasingCurve::OutBack : QEasingCurve::OutCubic);
+                    if (motion->damping < 0.95) {
+                        easing.setOvershoot(std::clamp((1.0 - motion->damping) * 1.8, 0.2, 1.4));
+                    }
+                    (*scaleAnim)->stop();
+                    (*scaleAnim)->setStartValue(weak->scale());
+                    (*scaleAnim)->setEndValue(targetScale);
+                    (*scaleAnim)->setDuration(durMs);
+                    (*scaleAnim)->setEasingCurve(easing);
+                    (*scaleAnim)->start();
+                }
+            }
+            ApplyShadow(weak, props.style, hovered, false, false, false, !enabled);
         }
         weak->MarkDirty();
     });
@@ -1908,7 +1973,7 @@ void Marquee(Parent const& p, Ctx const& c, MarqueeProps props, Build children) 
                 st->lastMs = -1.0;
             }
 
-            bool reduced = qEnvironmentVariable("BERN_MOTION") == QLatin1String("reduce");
+            bool reduced = ReducedMotion();
             bool shouldRun = st->shown && !st->paused && !reduced && nowOverflow;
             if (weakTimer) {
                 if (shouldRun && !weakTimer->isActive()) {
@@ -3701,6 +3766,16 @@ void Place(Parent const& p, Ctx const& c, PlaceProps props, Build build) {
 }
 
 void Decorate(Parent const& p, Ctx const& c, DecorateProps props, Build build) {
+    if (props.reduceMotion) {
+        int64_t token = PushReduceMotionHolder(false);
+        auto reduce = props.reduceMotion;
+        Reactive::Run([c, reduce, token] {
+            SetReduceMotionHolder(token, R::Truthy(reduce(c)));
+        });
+        Reactive::OnCleanup([token] {
+            PopReduceMotionHolder(token);
+        });
+    }
     auto* wrap = new BernBoxItem(BoxMode::Layers);
     if (props.appearance && *props.appearance) {
         wrap->setProperty("bernAppearance", QString::fromUtf8(props.appearance));

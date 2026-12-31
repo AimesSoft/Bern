@@ -969,8 +969,18 @@ fun Modifier.bernOpacity(value: Float, motion: BernMotion? = null): Modifier {
 /// the parent composable.
 @Composable
 fun Modifier.bernShadow(look: BernLook, motion: BernMotion, shape: Shape): Modifier {
-    if (bernReduceMotion()) return this
     val radius = (look.shadowRadius ?: 0.0).toFloat().coerceAtLeast(0f)
+    if (bernReduceMotion()) {
+        if (radius <= 0f) return this
+        val shade = Color.Black.copy(alpha = (look.shadowOpacity ?: 0.2).toFloat())
+        return graphicsLayer {
+            shadowElevation = radius * density
+            this.shape = shape
+            clip = false
+            ambientShadowColor = shade
+            spotShadowColor = shade
+        }
+    }
     val lifting = remember { androidx.compose.animation.core.Animatable(radius) }
     val animating = lifting.isRunning || lifting.targetValue != radius
     if (animating) {

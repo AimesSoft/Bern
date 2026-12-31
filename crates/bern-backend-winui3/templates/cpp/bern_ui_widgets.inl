@@ -6733,7 +6733,7 @@ inline void Layers(Parent const& p, Ctx const& ctx, LayersProps props, Build con
     if (overlayPage) childCtx.page = overlayPage;
     if (auto style = props.style) {
         if (style->base.foreground) childCtx.foreground = std::make_shared<Paint>(*style->base.foreground);
-        if (!Surfaceless(*style)) {
+        if (!Surfaceless(*style) || style->corner.has_value()) {
             childCtx.shadows.clear();
         } else if (style->base.shadow) {
             childCtx.shadows.push_back(*style->base.shadow);
@@ -6828,13 +6828,25 @@ inline void Layers(Parent const& p, Ctx const& ctx, LayersProps props, Build con
     holder.HorizontalAlignment(layers.HorizontalAlignment());
     holder.VerticalAlignment(layers.VerticalAlignment());
     Mirror(holder, layers);
+    xaml::UIElement placed = holder;
     std::shared_ptr<StyleState> hoverState;
     std::function<void()> syncHover;
     if (auto style = props.style) {
-        bool hasHoverBackground = style->hover && style->hover->background;
+        bool const hasHover = style->hover.has_value();
+        bool const hasHoverBackground = hasHover && style->hover->background.has_value();
+        bool const hasHoverScale = hasHover && (style->hover->scaleX.has_value() || style->hover->scaleY.has_value());
+        bool const hasHoverShadow = hasHover && style->hover->shadow.has_value();
+        bool const hasTransform = hasHoverScale || LookHasTransform(style->base);
+        bool const hasAnyShadow = style->base.shadow.has_value() || hasHoverShadow;
+        bool const boxShadow = !Surfaceless(*style) || style->corner.has_value();
+        bool const outerShadow = hasAnyShadow && (boxShadow || hasHoverShadow || hasTransform);
+        bool const needsWrapper = hasTransform || outerShadow;
+
         if (!hasHoverBackground) {
             if (auto const& background = style->base.background)
                 PaintWith<controls::Grid>(layers, L"Grid", L"Background", *background, [](controls::Grid const& e, media::Brush const& b) { e.Background(b); });
+            else if (hasHover)
+                layers.Background(media::SolidColorBrush(winrt::Windows::UI::Colors::Transparent()));
         }
         if (auto const& foreground = style->base.foreground)
             PaintWith<controls::ContentControl>(holder, L"ContentControl", L"Foreground", *foreground,
@@ -6851,38 +6863,151 @@ inline void Layers(Parent const& p, Ctx const& ctx, LayersProps props, Build con
             layers.CornerRadius(xaml::CornerRadius{r, r, r, r});
             RoundedClip(layers, [r](float, float) { return static_cast<float>(r); });
         }
-        if (hasHoverBackground) {
+
+        std::shared_ptr<ShadowImage> shadowImage;
+        std::shared_ptr<ContentShadow> outerCast;
+        if (needsWrapper) {
+            auto wrapper = Wrap(holder);
+            placed = wrapper;
+            if (outerShadow) {
+                if (boxShadow) {
+                    shadowImage = std::make_shared<ShadowImage>();
+                    shadowImage->corner = style->corner.value_or(0);
+                    shadowImage->image.IsHitTestVisible(false);
+                    shadowImage->image.Stretch(media::Stretch::Fill);
+                    shadowImage->image.Visibility(xaml::Visibility::Collapsed);
+                    wrapper.Children().InsertAt(0, shadowImage->image);
+                    holder.SizeChanged([weak = std::weak_ptr<ShadowImage>(shadowImage), target = winrt::make_weak(holder)](auto&&, xaml::SizeChangedEventArgs const& args) {
+                        auto image = weak.lock();
+                        auto control = target.get();
+                        if (!image || !control) return;
+                        image->width = args.NewSize().Width;
+                        image->height = args.NewSize().Height;
+                        image->scale = ScaleOf(control);
+                        if (image->radius > 0 && image->opacity > 0) image->Draw();
+                    });
+                } else {
+                    outerCast = std::make_shared<ContentShadow>();
+                    outerCast->SetActive(false);
+                    outerCast->host.Visibility(xaml::Visibility::Collapsed);
+                    wrapper.Children().InsertAt(0, outerCast->host);
+                    outerCast->Follow(layers);
+                    auto disposed = std::make_shared<bool>(false);
+                    wrapper.Unloaded([outerCast, disposed](auto&&, auto&&) {
+                        if (*disposed) outerCast->Detach();
+                    });
+                    Reactive::OnCleanup([outerCast, disposed, weak = winrt::make_weak(wrapper)] {
+                        *disposed = true;
+                        auto grid = weak.get();
+                        if (!grid || !grid.IsLoaded()) outerCast->Detach();
+                    });
+                }
+            }
+        }
+
+        if (hasHover || hasTransform || outerShadow) {
             hoverState = std::make_shared<StyleState>();
+            auto shadowInitialized = std::make_shared<bool>(false);
             auto baseBg = style->base.background;
-            auto hoverBg = *style->hover->background;
+            std::optional<Paint> hoverBg = hasHoverBackground ? style->hover->background : std::nullopt;
             auto brushFor = [](controls::Grid const& grid, B::Paint const& paint) -> media::Brush {
                 bool dark = IsDark(grid);
                 if (paint.role) return RoleBrush(paint.role, dark);
                 uint32_t rgb = paint.fixed ? (dark ? paint.dark : paint.light) : 0;
                 return media::SolidColorBrush(Rgb(rgb));
             };
-            syncHover = [weak = winrt::make_weak(layers), weakHolder = winrt::make_weak(holder), hoverState, baseBg, hoverBg, brushFor] {
+            syncHover = [weak = winrt::make_weak(layers), weakHolder = winrt::make_weak(holder), weakMoving = winrt::make_weak(placed),
+                         style, hoverState, hasHoverBackground, baseBg, hoverBg, brushFor, hasTransform, shadowImage, outerCast, shadowInitialized] {
                 auto grid = weak.get();
                 if (!grid) return;
                 bool enabled = true;
                 if (auto h = weakHolder.get()) enabled = h.IsEnabled();
-                if (hoverState->hover && enabled) {
-                    grid.Background(brushFor(grid, hoverBg));
-                } else if (baseBg) {
-                    grid.Background(brushFor(grid, *baseBg));
-                } else {
-                    grid.Background(media::SolidColorBrush(winrt::Windows::UI::Colors::Transparent()));
+                if (!enabled) hoverState->hover = false;
+                bool const activeHover = hoverState->hover && enabled;
+                if (hasHoverBackground) {
+                    if (activeHover && hoverBg) {
+                        grid.Background(brushFor(grid, *hoverBg));
+                    } else if (baseBg) {
+                        grid.Background(brushFor(grid, *baseBg));
+                    } else {
+                        grid.Background(media::SolidColorBrush(winrt::Windows::UI::Colors::Transparent()));
+                    }
+                }
+                if (hasTransform) {
+                    if (auto moving = weakMoving.get()) {
+                        StyleState effective = *hoverState;
+                        effective.hover = activeHover;
+                        MoveTo(moving, *style, effective);
+                        hoverState->lastMotion = effective.lastMotion;
+                    }
+                }
+                if (shadowImage || outerCast) {
+                    bool quiet = false, system = false;
+                    auto look = Merged(*style, false, activeHover, false, false, false, quiet, system);
+                    static Motion const fade{0.25, 1};
+                    xaml::UIElement shown = shadowImage ? xaml::UIElement(shadowImage->image) : xaml::UIElement(outerCast->host);
+                    double targetOpacity = look.shadow ? 1.0 : 0.0;
+                    if (!*shadowInitialized) {
+                        *shadowInitialized = true;
+                        if (targetOpacity <= 0) {
+                            if (outerCast) outerCast->SetActive(false);
+                            shown.Visibility(xaml::Visibility::Collapsed);
+                        } else {
+                            shown.Visibility(xaml::Visibility::Visible);
+                            LayerSet(shown, "state", 0, 0, 1, 1, targetOpacity);
+                        }
+                    } else {
+                        if (targetOpacity > 0 && shown.Visibility() != xaml::Visibility::Visible) {
+                            shown.Visibility(xaml::Visibility::Visible);
+                            if (!ExistingLayers(shown)) LayerSet(shown, "state", 0, 0, 1, 1, 0.0);
+                        }
+                        if (ExistingLayers(shown) || targetOpacity > 0) {
+                            LayerTo(shown, "state", 0, 0, 1, 1, targetOpacity, &fade);
+                        }
+                    }
+                    if (look.shadow) {
+                        auto [radius, y, opacity] = *look.shadow;
+                        if (outerCast) {
+                            outerCast->SetActive(true);
+                            outerCast->Set(radius, y, opacity);
+                        }
+                        if (shadowImage) {
+                            if (shadowImage->width <= 0 || shadowImage->height <= 0) {
+                                if (auto h = weakHolder.get(); h && h.ActualWidth() > 0 && h.ActualHeight() > 0) {
+                                    shadowImage->width = h.ActualWidth();
+                                    shadowImage->height = h.ActualHeight();
+                                    shadowImage->scale = ScaleOf(h);
+                                }
+                            }
+                            if (radius != shadowImage->radius || y != shadowImage->y || opacity != shadowImage->opacity || !shadowImage->bitmap) {
+                                shadowImage->radius = radius;
+                                shadowImage->y = y;
+                                shadowImage->opacity = opacity;
+                                shadowImage->Draw();
+                            }
+                        }
+                    } else if (outerCast) {
+                        outerCast->SetActive(false);
+                    }
                 }
             };
             syncHover();
-            layers.ActualThemeChanged([syncHover](auto&&, auto&&) { syncHover(); });
-            TrackState(layers, hoverState, syncHover, kTrackHover);
+            if (hasHoverBackground) {
+                layers.ActualThemeChanged([syncHover](auto&&, auto&&) { syncHover(); });
+            }
+            if (hasHover) {
+                TrackState(layers, hoverState, syncHover, kTrackHover);
+                holder.IsEnabledChanged([weakHolder = winrt::make_weak(holder), hoverState, syncHover](auto&&, auto&&) {
+                    if (auto h = weakHolder.get(); h && !h.IsEnabled()) hoverState->hover = false;
+                    syncHover();
+                });
+            }
         }
         // Its texts, icons, pictures and shapes cast the shadow, behind
         // every layer. Record the host in the root region so conditional or
         // repeated children added later insert after it rather than behind it,
         // and keep the casts alive while a leaving stack fades out.
-        if (auto const& shadow = style->base.shadow) {
+        if (auto const& shadow = style->base.shadow; shadow && !outerShadow) {
             auto cast = std::make_shared<ContentShadow>();
             auto [radius, y, opacity] = *shadow;
             cast->Set(radius, y, opacity);
@@ -6909,7 +7034,7 @@ inline void Layers(Parent const& p, Ctx const& ctx, LayersProps props, Build con
             if (syncHover) syncHover();
         });
     }
-    Place(p, holder);
+    Place(p, placed);
 }
 
 /// The bytes of a declared resource, from `resources` next to the

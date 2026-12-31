@@ -271,6 +271,18 @@ data class BernStyle(
                 it.background != null || it.foreground != null || it.border != null
             }
 
+    /// Whether any state in this style defines a drop shadow.
+    val hasShadow: Boolean
+        get() = listOfNotNull(base, hover, pressed, selected, disabled).any {
+            (it.shadowRadius ?: 0.0) > 0.0
+        }
+
+    /// Whether any state in this style defines scale, offset, or opacity transforms.
+    val hasTransform: Boolean
+        get() = listOfNotNull(base, hover, pressed, selected, disabled).any {
+            it.scaleX != null || it.scaleY != null || it.offsetX != null || it.offsetY != null || it.opacity != null
+        }
+
     /// The look for a combination of states and the spring reaching it:
     /// disabled covers pressed, which covers hover; selection lies below.
     fun look(selected: Boolean, hover: Boolean, pressed: Boolean, enabled: Boolean): Pair<BernLook, BernMotion> {

@@ -147,7 +147,7 @@ function runtime(search = "", { localStorage } = {}) {
   const mutationObservers = [];
   class Observer {
     constructor(callback, instances) { this.callback = callback; this.targets = new Set(); instances.push(this); }
-    observe(target) { this.targets.add(target); }
+    observe(target, options) { this.targets.add(target); this.options = options; }
     unobserve(target) { this.targets.delete(target); }
     disconnect() { this.targets.clear(); this.disconnected = true; }
   }
@@ -6369,6 +6369,126 @@ test("Escape shortcut fires while a text input is focused, while plain keys, IME
   assert.equal(passthrough.prevented, false);
   assert.equal(passthrough.stopped, false);
   assert.equal(escRuns, 1);
+
+  scope.dispose();
+});
+
+test("transparent hover Stack keeps pointer target class, applies hover scale + shadow, and resets on inert disable", () => {
+  const { B, Element, frames, mutationObservers } = runtime();
+  const root = new Element("div");
+  const scope = new B.Scope();
+  const enabled = B.cell(true);
+  const stepFrames = (count = 40) => {
+    let now = 0;
+    for (let i = 0; i < count && frames.length; i++) {
+      now += 16;
+      frames.shift()(now);
+    }
+  };
+
+  B.within(scope, () => {
+    // 1. Plain transparent Stack without hover keeps pointer-events passthrough (neither styled-look nor styled-hover).
+    B.Layers(root, { comp: "demo" }, {}, () => {});
+    // 2. Transparent Stack with corner + hover scale + shadow (no background/draws) gets bern-styled-hover.
+    B.Layers(root, { comp: "demo" }, {
+      enabled: () => enabled.get(),
+      style: {
+        corner: 12,
+        base: {},
+        hover: { scaleX: 1.04, scaleY: 1.04, shadow: [14, 6, 0.2], motion: [0.18, 0.9] },
+        settle: [0.22, 1.0],
+      },
+    }, () => {});
+    // 3. Filled Stack without reactive enabled prop: disabled externally via node.inert + MutationObserver.
+    B.Layers(root, { comp: "demo" }, {
+      style: {
+        draws: true,
+        corner: 10,
+        base: { background: { role: "surface.raised" } },
+        hover: { background: { role: "fill.subtle" }, scaleX: 1.03, scaleY: 1.03, shadow: [12, 4, 0.18], motion: [0.18, 0.9] },
+        settle: [0.22, 1.0],
+      },
+    }, () => {});
+  });
+
+  const [plainStack, transparentHoverStack, inertHoverStack] = root.children;
+  assert.equal(plainStack.classes.has("bern-styled-look"), false);
+  assert.equal(plainStack.classes.has("bern-styled-hover"), false);
+
+  assert.equal(transparentHoverStack.classes.has("bern-styled-look"), false);
+  assert.equal(transparentHoverStack.classes.has("bern-styled-hover"), true);
+  assert.equal(transparentHoverStack.style.borderRadius, "12px");
+  assert.equal(transparentHoverStack.style.overflow, "clip");
+
+  // Hover enters: scale spring moves toward 1.04 and transparent Stack casts drop-shadow filter.
+  transparentHoverStack.dispatch("pointerenter", { pointerType: "mouse" });
+  stepFrames();
+  assert.equal(transparentHoverStack.style.transform, "translate(0px, 0px) scale(1.04, 1.04)");
+  assert.equal(transparentHoverStack.style.filter, "drop-shadow(0 6px 14px rgb(0 0 0 / 0.2))");
+  assert.equal(transparentHoverStack.style.boxShadow, "");
+
+  // Disabling via reactive enabled sets node.inert = true, clears hover, and resets scale + shadow.
+  enabled.set(false);
+  stepFrames();
+  assert.equal(transparentHoverStack.inert, true);
+  assert.equal(transparentHoverStack.style.transform, "");
+  assert.equal(transparentHoverStack.style.filter, "");
+
+  // Pointer enter while disabled/inert stays at rest.
+  transparentHoverStack.dispatch("pointerenter", { pointerType: "mouse" });
+  stepFrames();
+  assert.equal(transparentHoverStack.style.transform, "");
+  assert.equal(transparentHoverStack.style.filter, "");
+
+  // Re-enabling keeps rest until the next pointerenter, then hovers cleanly again.
+  enabled.set(true);
+  stepFrames();
+  assert.equal(transparentHoverStack.style.transform, "");
+  transparentHoverStack.dispatch("pointerenter", { pointerType: "mouse" });
+  stepFrames();
+  assert.equal(transparentHoverStack.style.transform, "translate(0px, 0px) scale(1.04, 1.04)");
+  transparentHoverStack.dispatch("pointerleave");
+  stepFrames();
+  assert.equal(transparentHoverStack.style.transform, "");
+  assert.equal(transparentHoverStack.style.filter, "");
+
+  // External inert mutation while hovered resets background, boxShadow, and scale via MutationObserver.
+  const obsCountBefore = mutationObservers.length;
+  inertHoverStack.dispatch("pointerenter", { pointerType: "mouse" });
+  stepFrames();
+  assert.equal(mutationObservers.length, obsCountBefore + 1);
+  const hoverObserver = mutationObservers.at(-1);
+  assert.equal(hoverObserver.options.attributes, true);
+  assert.deepEqual([...hoverObserver.options.attributeFilter], ["disabled", "inert"]);
+  assert.equal(inertHoverStack.style.background, "var(--bern-fill-subtle)");
+  assert.equal(inertHoverStack.style.boxShadow, "0 4px 12px rgb(0 0 0 / 0.18)");
+  assert.equal(inertHoverStack.style.transform, "translate(0px, 0px) scale(1.03, 1.03)");
+
+  inertHoverStack.inert = true;
+  hoverObserver.callback([]);
+  stepFrames();
+  assert.equal(hoverObserver.disconnected, true);
+  assert.equal(inertHoverStack.style.background, "var(--bern-surface-raised)");
+  assert.equal(inertHoverStack.style.boxShadow, "");
+  assert.equal(inertHoverStack.style.transform, "");
+
+  // Clearing inert allows hovering again cleanly.
+  inertHoverStack.inert = false;
+  inertHoverStack.dispatch("pointerenter", { pointerType: "mouse" });
+  stepFrames();
+  assert.equal(inertHoverStack.style.background, "var(--bern-fill-subtle)");
+  assert.equal(inertHoverStack.style.transform, "translate(0px, 0px) scale(1.03, 1.03)");
+  inertHoverStack.dispatch("pointerleave");
+  stepFrames();
+  assert.equal(inertHoverStack.style.transform, "");
+
+  // CSS keeps transparent hover Stacks interactive while leaving plain transparent Stacks pass-through.
+  const css = readFileSync(new URL("../templates/features.css", import.meta.url), "utf8");
+  assert.ok(
+    css.includes(":not(.bern-styled-look, .bern-styled-hover, .bern-pointer-target")
+      && css.includes(":is(.bern-styled-look, .bern-styled-hover, .bern-pointer-target"),
+    "features.css must exempt .bern-styled-hover from transparent Stack pointer-events: none passthrough",
+  );
 
   scope.dispose();
 });

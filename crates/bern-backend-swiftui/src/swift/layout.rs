@@ -513,6 +513,12 @@ impl Generator<'_> {
         // A toolbar among the layers belongs to the window, as a column's
         // does.
         self.toolbar(out, &element.children, ctx);
+        if let Some(style) = self.style_of(element) {
+            out.line(format!(
+                ".modifier(BernSurface(style: BernStyles.{}))",
+                style.name
+            ));
+        }
         if let Some(enabled) = element.expr("enabled") {
             let enabled = self.expr(enabled);
             // `disabled` already stops its controls and gestures.
@@ -524,12 +530,6 @@ impl Generator<'_> {
             // `bernInert` and hide themselves.
             out.line(format!(
                 ".disabled(!({enabled})).accessibilityHidden(!({enabled})).environment(\\.bernInert, !({enabled}))"
-            ));
-        }
-        if let Some(style) = self.style_of(element) {
-            out.line(format!(
-                ".modifier(BernSurface(style: BernStyles.{}))",
-                style.name
             ));
         }
     }

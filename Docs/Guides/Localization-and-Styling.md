@@ -75,7 +75,7 @@ style! {
 
 Apply named variants via `variant: hero` on components, and structural transitions via `appear:`, `disappear:`, `stagger:`, `reflow:`, and shared-element `hero:` / `hero_key:`.
 
-- A `Stack` can declare a hover background with the same `style!` syntax, for example `Stack.row { background: surface.raised, hover: background(fill.subtle) }`; it paints on every desktop and web target, including when buttons or native views sit on top. Stack hover is consistently limited to `background` on all seven targets; other hover effects on a `Stack` are reported as unsupported.
+- A `Stack` can declare hover styling with the same `style!` syntax, for example `Stack.card { corner: 12, hover: scale(1.03, snappy) + shadow(16, y: 6, opacity: 0.22), settle: jelly }` or `Stack.row { background: surface.raised, hover: background(fill.subtle) }`; it takes effect on every desktop and web target, including when buttons or native views sit on top. Stack hover consistently supports `background`, `scale`, and `shadow` (with optional `settle` spring return) across all seven targets; other hover effects on a `Stack` are reported as unsupported.
 - Selected rows use `selection.container` as their background and `selection.on_container` for text and icons; `selection.container.hover` marks hover on a selected row. On MD3e these map to Material `secondaryContainer` / `onSecondaryContainer`, with a blended hover tone for selected rows.
 - All backends respect OS reduced-motion settings automatically (on `ui = "gpui-md3e"`, Material motion switches automatically from `MotionScheme::Expressive` to `MotionScheme::Standard`); for local testing, set `BERN_MOTION=reduce` (reduced motion) or `BERN_MOTION=slow` (10× slow motion on SwiftUI/GPUI).
 

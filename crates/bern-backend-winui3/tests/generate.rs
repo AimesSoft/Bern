@@ -3873,7 +3873,7 @@ fn stack_content_shadow_stays_in_root_region_and_behind_conditional_children() {
 fn stack_hover_replaces_single_background_and_clears_when_disabled() {
     let widgets = include_str!("../templates/cpp/bern_ui_widgets.inl");
     let start = widgets
-        .find("if (hasHoverBackground) {")
+        .find("if (hasHover || hasTransform || outerShadow) {")
         .expect("Stack hover style branch");
     let end = widgets[start..]
         .find("// Its texts, icons, pictures and shapes cast the shadow")
@@ -3881,7 +3881,7 @@ fn stack_hover_replaces_single_background_and_clears_when_disabled() {
         .expect("end of Stack hover style branch");
     let block = &widgets[start..end];
     assert!(
-        block.contains("grid.Background(brushFor(grid, hoverBg));"),
+        block.contains("grid.Background(brushFor(grid, *hoverBg));"),
         "Stack hover must replace the single Grid background:\n{block}"
     );
     assert!(
@@ -3901,7 +3901,7 @@ fn stack_hover_replaces_single_background_and_clears_when_disabled() {
         .map(|offset| end + offset)
         .expect("Layers enabled reactive block");
     let enable_end = widgets[enable_start..]
-        .find("Place(p, holder);")
+        .find("Place(p, placed);")
         .map(|offset| enable_start + offset)
         .expect("end of Layers enabled reactive block");
     let enable_block = &widgets[enable_start..enable_end];
@@ -11209,4 +11209,154 @@ fn escape_shortcut_fires_in_text_input_while_yielding_to_popups_and_palettes() {
             && scene.contains("Reactive::OnImmediateCleanup([close] { (*close)(); });"),
         "SearchPalette must maintain win->openSearchPalettes after mounting layer and always release it on close/cleanup"
     );
+}
+
+#[test]
+fn stack_hover_scale_and_shadow_generate_and_drive_motion_for_winui3() {
+    let protocol = r#"
+#[bern::protocol(namespace = "hoverstack", version = 1)]
+pub mod hoverstack {
+    use bern::prelude::*;
+
+    #[state]
+    pub struct State {
+        pub active: bool,
+    }
+
+    #[commands]
+    pub trait Commands {}
+}
+"#;
+    let ui = r#"
+use bern::prelude::*;
+use hoverstack_protocol::hoverstack;
+
+style! {
+    Stack.poster {
+        corner: 10,
+        hover: scale(1.03, snappy) + shadow(16, y: 6, opacity: 0.3),
+        settle: snappy,
+    }
+    Stack.card {
+        background: surface.panel,
+        corner: 12,
+        shadow: shadow(4, y: 1, opacity: 0.12),
+        hover: background(fill.subtle) + scale(1.02, snappy) + shadow(18, y: 6, opacity: 0.28),
+        settle: snappy,
+    }
+    Stack.bare_hover {
+        hover: shadow(12, y: 4, opacity: 0.35),
+    }
+}
+
+#[component]
+pub fn app(app: hoverstack::Client, windows: AppWindows) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Hover Stack" }, initial: open) {
+                Column(gap: 12) {
+                    Stack(variant: poster, enabled: app.active) {
+                        Text(content: tr! { "en" => "Poster" })
+                    }
+                    Stack(variant: card) {
+                        Text(content: tr! { "en" => "Card" })
+                    }
+                    Stack(variant: bare_hover) {
+                        Text(content: tr! { "en" => "Bare" })
+                    }
+                }
+            }
+        }
+    }
+}
+"#;
+    let root = workspace();
+    let dir = root.join("target/bern-test/winui3-stack-hover-scale-shadow-src");
+    let out_dir = root.join("target/bern-test/winui3-stack-hover-scale-shadow");
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&out_dir);
+    for (package, source) in [
+        ("hoverstack-protocol", protocol),
+        ("hoverstack-ui", ui),
+        ("hoverstack-core", ""),
+    ] {
+        std::fs::create_dir_all(dir.join(package).join("src")).unwrap();
+        std::fs::write(
+            dir.join(package).join("Cargo.toml"),
+            format!("[package]\nname = \"{package}\"\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join(package).join("src/lib.rs"), source).unwrap();
+    }
+    std::fs::write(
+        dir.join("Bern.toml"),
+        "[app]\nid = \"hoverstack\"\nbundle_id = \"dev.bern.hoverstack\"\nversion = \"0.1.0\"\nname = { \"en\" = \"Hover Stack\" }\n[languages]\nsupported = [\"en\"]\ndefault = \"en\"\n[protocol]\npackage = \"hoverstack-protocol\"\nsource = \"hoverstack-protocol/src/lib.rs\"\n[engine]\npackage = \"hoverstack-core\"\ntype = \"hoverstack_core::Engine\"\n[ui]\npackage = \"hoverstack-ui\"\nsources = [\"hoverstack-ui/src/lib.rs\"]\nroot = \"app\"\n[targets.windows]\nplatform = \"windows\"\n",
+    )
+    .unwrap();
+    let config = bern_compiler::config::load(&dir.join("Bern.toml")).unwrap();
+    let compiled = bern_compiler::compile(&config).unwrap();
+    let target = windows_target(&config);
+    let problems = WinUi3Windows.check(&compiled.app, &target);
+    assert!(problems.is_empty(), "{problems:?}");
+    let context = BuildContext {
+        project_dir: config.dir.clone(),
+        workspace_dir: root.clone(),
+        output_dir: out_dir.clone(),
+        target,
+        protocol_package: config.protocol_package.name.clone(),
+        protocol_path: config.protocol_package.dir.clone(),
+        protocol_module: compiled.protocol_module.clone(),
+        engine_package: config.engine_package.name.clone(),
+        engine_path: config.engine_package.dir.clone(),
+        engine_type: config.engine_type.clone(),
+        modules: Vec::new(),
+        framework: Framework::Path(root.join("crates")),
+        release: false,
+    };
+    let files = WinUi3Windows.generate(&compiled.app, &context).unwrap();
+    let combined: String = files
+        .iter()
+        .filter(|f| f.path.starts_with("app/"))
+        .filter_map(|f| std::str::from_utf8(&f.contents).ok())
+        .collect();
+    for expected in [
+        "s.hover->scaleX = 1.03;",
+        "s.hover->scaleY = 1.03;",
+        "s.hover->motion = &M_snappy;",
+        "s.hover->shadow = std::array<double, 3>{16.0, 6.0, 0.3};",
+        "s.settle = &M_snappy;",
+        "s.hover->scaleX = 1.02;",
+        "s.hover->shadow = std::array<double, 3>{18.0, 6.0, 0.28};",
+        "s.hover->shadow = std::array<double, 3>{12.0, 4.0, 0.35};",
+    ] {
+        assert!(
+            combined.contains(expected),
+            "WinUI 3 generated output lacks `{expected}`:\n{combined}"
+        );
+    }
+    let widgets = include_str!("../templates/cpp/bern_ui_widgets.inl");
+    let start = widgets
+        .find("bool const needsWrapper = hasTransform || outerShadow;")
+        .expect("Layers wrapper condition");
+    let end = widgets[start..]
+        .find("Place(p, placed);")
+        .map(|offset| start + offset)
+        .expect("Layers placement");
+    let block = &widgets[start..end];
+    for expected in [
+        "auto wrapper = Wrap(holder);",
+        "wrapper.Children().InsertAt(0, shadowImage->image);",
+        "wrapper.Children().InsertAt(0, outerCast->host);",
+        "MoveTo(moving, *style, effective);",
+        "LayerTo(shown, \"state\", 0, 0, 1, 1, targetOpacity, &fade);",
+        "TrackState(layers, hoverState, syncHover, kTrackHover);",
+        "holder.IsEnabledChanged(",
+    ] {
+        assert!(
+            block.contains(expected),
+            "WinUI 3 Layers hover motion/shadow block lacks `{expected}`:\n{block}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&out_dir);
 }

@@ -6549,3 +6549,146 @@ fn escape_shortcut_fires_in_text_input_while_yielding_to_ime_and_overlays() {
         "BernPlainShortcutMonitor must yield Escape to open popovers, search palettes, and popup child windows"
     );
 }
+
+#[test]
+fn stack_hover_scale_and_shadow_generates_surface_style_and_disabled_order() {
+    let protocol = r#"
+#[bern::protocol(namespace = "stack_hover", version = 1)]
+pub mod stack_hover {
+    use bern::prelude::*;
+
+    #[state]
+    pub struct State {
+        pub active: bool,
+    }
+
+    #[commands]
+    pub trait Commands {}
+}
+"#;
+    let ui = r#"
+use bern::prelude::*;
+use stack_hover_protocol::stack_hover;
+
+style! {
+    Stack.card {
+        corner: 12,
+        hover: scale(1.03, snappy) + shadow(14, y: 6, opacity: 0.18),
+        settle: jelly,
+    }
+}
+
+#[component]
+pub fn app(app: stack_hover::Client, windows: AppWindows) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Cards" }, initial: open) {
+                Stack(variant: card, enabled: app.active) {
+                    Text(content: tr! { "en" => "Card" })
+                }
+            }
+        }
+    }
+}
+"#;
+    let root = workspace();
+    let dir = std::env::temp_dir().join(format!("bern-swiftui-stack-hover-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for (package, source) in [
+        ("stack-hover-protocol", protocol),
+        ("stack-hover-ui", ui),
+        ("stack-hover-core", ""),
+    ] {
+        std::fs::create_dir_all(dir.join(package).join("src")).unwrap();
+        std::fs::write(
+            dir.join(package).join("Cargo.toml"),
+            format!("[package]\nname = \"{package}\"\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join(package).join("src/lib.rs"), source).unwrap();
+    }
+    std::fs::write(
+        dir.join("Bern.toml"),
+        "[app]\nid = \"stack_hover\"\nbundle_id = \"dev.bern.stackhover\"\nversion = \"0.1.0\"\nname = { \"en\" = \"Stack Hover\" }\n[languages]\nsupported = [\"en\"]\ndefault = \"en\"\n[protocol]\npackage = \"stack-hover-protocol\"\nsource = \"stack-hover-protocol/src/lib.rs\"\n[engine]\npackage = \"stack-hover-core\"\ntype = \"stack_hover_core::Engine\"\n[ui]\npackage = \"stack-hover-ui\"\nsources = [\"stack-hover-ui/src/lib.rs\"]\nroot = \"app\"\n[targets.macos]\nplatform = \"macos\"\n[targets.ios]\nplatform = \"ios\"\n",
+    )
+    .unwrap();
+    let config = bern_compiler::config::load(&dir.join("Bern.toml")).unwrap();
+    let compiled = bern_compiler::compile(&config).unwrap();
+
+    for (platform_name, is_macos) in [("macos", true), ("ios", false)] {
+        let target = config
+            .targets
+            .iter()
+            .find(|t| t.platform == platform_name)
+            .unwrap()
+            .clone();
+        let output = dir.join(format!("out-{platform_name}"));
+        let ctx = BuildContext {
+            project_dir: config.dir.clone(),
+            workspace_dir: root.clone(),
+            output_dir: output,
+            target: target.clone(),
+            protocol_package: config.protocol_package.name.clone(),
+            protocol_path: config.protocol_package.dir.clone(),
+            protocol_module: compiled.protocol_module.clone(),
+            engine_package: config.engine_package.name.clone(),
+            engine_path: config.engine_package.dir.clone(),
+            engine_type: config.engine_type.clone(),
+            modules: Vec::new(),
+            framework: Framework::Path(root.join("crates")),
+            release: false,
+        };
+        let problems = if is_macos {
+            SwiftUiMacos.check(&compiled.app, &target)
+        } else {
+            SwiftUiIos.check(&compiled.app, &target)
+        };
+        assert!(
+            problems.is_empty(),
+            "unexpected check diagnostics on {platform_name}: {problems:?}"
+        );
+        let files = if is_macos {
+            SwiftUiMacos.generate(&compiled.app, &ctx).unwrap()
+        } else {
+            SwiftUiIos.generate(&compiled.app, &ctx).unwrap()
+        };
+        let generated = support::collect_generated_swift(&files, "Sources");
+        assert!(
+            generated.contains("static let stackCard = BernStyle(")
+                && generated.contains("corner: 12.0")
+                && generated.contains("hover: BernLook(scale: CGSize(width: 1.03, height: 1.03), shadow: BernShadow(radius: 14.0, y: 6.0, opacity: 0.18), motion: BernMotion(")
+                && generated.contains("settle: BernMotion("),
+            "expected Stack.card hover scale + shadow + settle style on {platform_name}:\n{generated}"
+        );
+        let surface_idx = generated
+            .find(".modifier(BernSurface(style: BernStyles.stackCard))")
+            .expect("expected BernSurface modifier on Stack");
+        let disabled_idx = generated
+            .find(".disabled(!(")
+            .expect("expected disabled modifier on Stack");
+        assert!(
+            surface_idx < disabled_idx,
+            "BernSurface must be applied before .disabled so @Environment(\\.isEnabled) observes Stack(enabled: false):\n{generated}"
+        );
+    }
+
+    let style = include_str!("../templates/BernStyle.swift");
+    let surface_start = style
+        .find("struct BernSurface: ViewModifier {")
+        .expect("BernSurface definition");
+    let surface_end = style[surface_start..]
+        .find("struct BernButtonToggleStyle")
+        .map(|offset| surface_start + offset)
+        .unwrap();
+    let surface = &style[surface_start..surface_end];
+    assert!(
+        surface.contains("surface(content, look: look)")
+            && surface.contains(".bernTransform(")
+            && surface.contains("hasShadow: style.hasShadow")
+            && surface.contains("hasTransform: style.hasGeometricTransform")
+            && surface.contains("let activeHover = isEnabled && hover")
+            && surface.contains(".onChange(of: isEnabled)"),
+        "BernSurface must keep shadow outside clipShape and guard hover on isEnabled:\n{surface}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

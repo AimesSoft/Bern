@@ -705,23 +705,31 @@ fun BernStack(
     val palette = bernPalette()
     var surface = modifier
     val shape = style?.corner?.let { RoundedCornerShape(it.dp) }
-    // The shadow outside the corner, so it goes under the clip.
-    val lift = style?.base?.shadowRadius ?: 0.0
-    if (lift > 0) {
-        val shade = Color.Black.copy(alpha = (style?.base?.shadowOpacity ?: 0.2).toFloat())
-        surface = surface.shadow(lift.dp, shape ?: RectangleShape, clip = false, ambientColor = shade, spotColor = shade)
+    var foreground: Color? = null
+    if (style != null) {
+        val (look, motion) = if (style.hover != null) {
+            val interaction = remember { BernInteractions() }
+            val activeHover = enabled && interaction.hovered
+            surface = surface.hoverable(interaction, enabled = enabled)
+            style.look(false, activeHover, false, enabled)
+        } else {
+            style.base to style.settle
+        }
+        // Transform and shadow sit outside the corner clip so the shadow
+        // is not clipped to the rounded shape and scales with the stack.
+        if (style.hasTransform) {
+            surface = surface.bernTransform(look, motion)
+        }
+        if (style.hasShadow) {
+            surface = surface.bernShadow(look, motion, shape ?: RectangleShape)
+        }
+        if (shape != null) surface = surface.clip(shape)
+        look.background?.let { surface = surface.background(palette.color(it)) }
+        look.border?.let {
+            surface = surface.border(look.borderWidth.dp, palette.color(it), shape ?: RectangleShape)
+        }
+        foreground = look.foreground?.let(palette::color)
     }
-    if (shape != null) surface = surface.clip(shape)
-    val interaction = remember { BernInteractions() }
-    val hovered = interaction.hovered
-    val hoverBackground = style?.hover?.background
-    if (hoverBackground != null) surface = surface.hoverable(interaction, enabled = enabled)
-    val background = if (hovered && enabled) hoverBackground else style?.base?.background
-    background?.let { surface = surface.background(palette.color(it)) }
-    style?.base?.border?.let {
-        surface = surface.border(style.base.borderWidth.dp, palette.color(it), shape ?: RectangleShape)
-    }
-    val foreground = style?.base?.foreground?.let(palette::color)
     Box(surface, contentAlignment = alignment) {
         if (foreground != null) {
             CompositionLocalProvider(LocalContentColor provides foreground, LocalBernFlex provides null) { content() }

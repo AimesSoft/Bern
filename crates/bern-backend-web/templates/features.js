@@ -863,7 +863,7 @@ export function formRows(node, style) {
 /// order, later ones winning. Colors change with a short CSS transition;
 /// scale, offset and opacity spring with the state's motion and settle
 /// back with `settle`.
-export function applyStyle(node, style, { selected } = {}) {
+export function applyStyle(node, style, { selected, enabled } = {}) {
   node.classList.add("bern-styled");
   if (style.draws) node.classList.add("bern-styled-look");
   // Native :active can apply even when a popup consumes pointerdown before
@@ -885,14 +885,20 @@ export function applyStyle(node, style, { selected } = {}) {
   const needFocus = Boolean(style.focus);
   const needDisabled = Boolean(style.disabled);
   const needSelected = Boolean(selected && style.selected);
+  if (needHover) node.classList.add("bern-styled-hover");
   const hasMotion = [style.base, style.hover, style.pressed, style.focus, style.disabled, style.selected].some(
     (s) => s && (s.scaleX !== undefined || s.scaleY !== undefined || s.offsetX !== undefined || s.offsetY !== undefined || s.opacity !== undefined || s.motion),
   );
+  const isDisabled = () =>
+    node.disabled === true
+    || node.inert === true
+    || node.hasAttribute("inert")
+    || (typeof enabled === "function" && !enabled());
   const state = {
     hover: false,
     pressed: false,
     focus: false,
-    disabled: needDisabled ? node.disabled === true : false,
+    disabled: (needDisabled || needHover || needPressed) ? isDisabled() : false,
     selected: false,
   };
   const layer = hasMotion ? layers(node).layer("state") : null;
@@ -900,6 +906,7 @@ export function applyStyle(node, style, { selected } = {}) {
   const update = () => {
     const looks = [style.base];
     for (const name of ["selected", "hover", "pressed", "focus", "disabled"]) {
+      if ((name === "hover" || name === "pressed") && state.disabled) continue;
       if (state[name] && style[name]) looks.push(style[name]);
     }
     const look = Object.assign({}, ...looks);
@@ -952,24 +959,66 @@ export function applyStyle(node, style, { selected } = {}) {
     state[name] = value;
     update();
   };
+  let hoverObserver = null;
+  const stopHoverObserver = () => {
+    if (!hoverObserver) return;
+    hoverObserver.disconnect();
+    hoverObserver = null;
+  };
+  const syncDisabled = () => {
+    const next = isDisabled();
+    let changed = state.disabled !== next;
+    state.disabled = next;
+    if (next) {
+      if (state.hover) { state.hover = false; changed = true; }
+      if (state.pressed) { state.pressed = false; changed = true; }
+      stopHoverObserver();
+    }
+    if (changed) update();
+  };
   if (needHover) {
     node.addEventListener("pointerenter", (event) => {
-      if (event.pointerType === "mouse") set("hover", true);
+      if (event.pointerType !== "mouse") return;
+      if (isDisabled()) {
+        syncDisabled();
+        return;
+      }
+      state.disabled = false;
+      if (!needDisabled && !hoverObserver) {
+        hoverObserver = new MutationObserver(syncDisabled);
+        hoverObserver.observe(node, { attributes: true, attributeFilter: ["disabled", "inert"] });
+      }
+      set("hover", true);
     });
   }
   if (needHover || needPressed) {
     node.addEventListener("pointerleave", () => {
-      if (needHover) set("hover", false);
-      if (needPressed) set("pressed", false);
+      stopHoverObserver();
+      let changed = false;
+      if (needHover && state.hover) { state.hover = false; changed = true; }
+      if (needPressed && state.pressed) { state.pressed = false; changed = true; }
+      if (changed) update();
     });
   }
   if (needPressed) {
     node.addEventListener("pointerdown", (event) => {
-      if (event.button === 0) set("pressed", true);
+      if (event.button !== 0) return;
+      if (isDisabled()) {
+        syncDisabled();
+        return;
+      }
+      state.disabled = false;
+      set("pressed", true);
     });
     for (const name of ["pointerup", "pointercancel"]) node.addEventListener(name, () => set("pressed", false));
     node.addEventListener("keydown", (event) => {
-      if (event.key === " " || event.key === "Enter") set("pressed", true);
+      if (event.key !== " " && event.key !== "Enter") return;
+      if (isDisabled()) {
+        syncDisabled();
+        return;
+      }
+      state.disabled = false;
+      set("pressed", true);
     });
     node.addEventListener("keyup", () => set("pressed", false));
   }
@@ -978,9 +1027,14 @@ export function applyStyle(node, style, { selected } = {}) {
     node.addEventListener("focusout", () => set("focus", false));
   }
   if (needDisabled) {
-    const disabled = new MutationObserver(() => set("disabled", node.disabled === true));
-    disabled.observe(node, { attributes: true, attributeFilter: ["disabled"] });
+    const disabled = new MutationObserver(syncDisabled);
+    disabled.observe(node, { attributes: true, attributeFilter: ["disabled", "inert"] });
     onCleanup(() => disabled.disconnect());
+  } else if (needHover) {
+    onCleanup(stopHoverObserver);
+  }
+  if (typeof enabled === "function" && (needHover || needPressed || needDisabled)) {
+    effect(() => syncDisabled());
   }
   if (needSelected) effect(() => set("selected", selected()));
   update();

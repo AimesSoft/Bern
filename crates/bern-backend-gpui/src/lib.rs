@@ -185,7 +185,7 @@ const STYLES: &[StyleSupport] = &[
     StyleSupport {
         component: "Stack",
         base: &["background", "foreground", "border", "corner", "shadow"],
-        states: &[(StyleState::Hover, &["background"])],
+        states: &[(StyleState::Hover, &["background", "scale", "shadow"])],
     },
     StyleSupport {
         component: "Switch",

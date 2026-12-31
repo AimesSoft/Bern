@@ -62,7 +62,7 @@ pub const SUPPORT: &[StyleSupport] = &[
     StyleSupport {
         component: "Stack",
         base: &["background", "foreground", "border", "corner", "shadow"],
-        states: &[(Hover, &["background"])],
+        states: &[(Hover, &["background", "scale", "shadow"])],
     },
     StyleSupport {
         component: "Button",

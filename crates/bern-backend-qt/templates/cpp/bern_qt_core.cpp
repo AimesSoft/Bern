@@ -771,8 +771,8 @@ static void ApplyDropShadow(QQuickItem* item, std::optional<std::array<double, 3
     if (!layer) return;
     if (!shadow || (*shadow)[2] <= 0.001) {
         if (item->property("bernShadowManaged").toBool()) {
-            layer->setProperty("effect", QVariant::fromValue<QObject*>(nullptr));
             layer->setProperty("enabled", false);
+            layer->setProperty("effect", QVariant::fromValue<QQmlComponent*>(nullptr));
             item->setProperty("bernShadowManaged", false);
             item->setProperty("bernShadowKey", QString());
         }
@@ -945,11 +945,20 @@ static void ApplyStyleWithDark(QQuickItem* item, Win const* win, bool dark, Styl
     if (effective.opacity) {
         item->setOpacity(*effective.opacity);
     }
-    if (effective.scaleX || effective.scaleY) {
-        double s = effective.scaleX.value_or(effective.scaleY.value_or(1.0));
-        item->setScale(s);
-    }
     if (!item->property("bernBackground").toBool()) {
+        bool const styleHasScale = style->base.scaleX || style->base.scaleY ||
+            (style->hover && (style->hover->scaleX || style->hover->scaleY)) ||
+            (style->pressed && (style->pressed->scaleX || style->pressed->scaleY)) ||
+            (style->selected && (style->selected->scaleX || style->selected->scaleY)) ||
+            (style->focus && (style->focus->scaleX || style->focus->scaleY)) ||
+            (style->disabled && (style->disabled->scaleX || style->disabled->scaleY));
+        if (effective.scaleX || effective.scaleY) {
+            double s = effective.scaleX.value_or(effective.scaleY.value_or(1.0));
+            item->setTransformOrigin(QQuickItem::Center);
+            item->setScale(s);
+        } else if (styleHasScale) {
+            item->setScale(1.0);
+        }
         ApplyDropShadow(item, effective.shadow);
     }
 }
@@ -974,6 +983,35 @@ void ApplyShadow(QQuickItem* item, StyleDef const* style,
     if (pressed && style->pressed && style->pressed->shadow) shadow = style->pressed->shadow;
     if (disabled && style->disabled && style->disabled->shadow) shadow = style->disabled->shadow;
     ApplyDropShadow(item, shadow);
+}
+
+namespace {
+std::unordered_map<int64_t, bool> g_reduceMotionHolders;
+int64_t g_nextReduceMotionToken = 1;
+}  // namespace
+
+bool ReducedMotion() {
+    if (qEnvironmentVariable("BERN_MOTION") == QLatin1String("reduce")) return true;
+    for (auto const& [_, on] : g_reduceMotionHolders) {
+        if (on) return true;
+    }
+    return false;
+}
+
+int64_t PushReduceMotionHolder(bool active) {
+    int64_t token = g_nextReduceMotionToken++;
+    g_reduceMotionHolders[token] = active;
+    return token;
+}
+
+void SetReduceMotionHolder(int64_t token, bool active) {
+    if (auto it = g_reduceMotionHolders.find(token); it != g_reduceMotionHolders.end()) {
+        it->second = active;
+    }
+}
+
+void PopReduceMotionHolder(int64_t token) {
+    g_reduceMotionHolders.erase(token);
 }
 
 std::optional<std::string> ResourceUrl(char const* name) {

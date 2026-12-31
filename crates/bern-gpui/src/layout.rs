@@ -111,6 +111,14 @@ pub struct Style {
     pub corner: Option<f32>,
     /// Blur radius, offset down and opacity of the shadow.
     pub shadow: Option<(f32, f32, f32)>,
+    /// Across and down scale factors while hovered.
+    pub hover_scale: Option<(f32, f32)>,
+    /// Blur radius, offset down and opacity of the hover shadow.
+    pub hover_shadow: Option<(f32, f32, f32)>,
+    /// The spring curve for hover scale/shadow transitions.
+    pub hover_motion: Option<crate::Curve>,
+    /// The spring curve back to rest (`settle`).
+    pub settle: Option<crate::Curve>,
 }
 
 impl Style {
@@ -122,6 +130,10 @@ impl Style {
         hover_background: None,
         corner: None,
         shadow: None,
+        hover_scale: None,
+        hover_shadow: None,
+        hover_motion: None,
+        settle: None,
     };
 }
 
@@ -136,12 +148,43 @@ pub fn color(c: &Ctx, color: Color) -> gpui::Rgba {
     }
 }
 
-pub fn styled(c: &Ctx, element: Div, style: Option<&Style>) -> Div {
-    let Some(style) = style else {
-        return element;
-    };
-    let mut element = element;
-    let effective_corners = match style.corner {
+/// Default spring curve for `Stack` hover transitions when none is specified.
+const STACK_HOVER_SMOOTH: crate::Curve = (0.45, 1.0);
+
+thread_local! {
+    /// Styled `Stack` keys currently under the pointer (for hover scale/shadow
+    /// transitions), keyed by `{window_id}/{ctx_key}`.
+    static HOVERED_STACKS: std::cell::RefCell<std::collections::HashSet<String>> =
+        std::cell::RefCell::new(std::collections::HashSet::new());
+}
+
+fn stack_track_key(c: &Ctx, key: &str) -> String {
+    format!("{}/{}", c.win().id, c.key(key))
+}
+
+fn is_stack_hovered(key: &str) -> bool {
+    HOVERED_STACKS.with(|hovered| hovered.borrow().contains(key))
+}
+
+fn set_stack_hovered(key: &str, hovered: bool) -> bool {
+    HOVERED_STACKS.with(|all| {
+        let mut all = all.borrow_mut();
+        if hovered {
+            all.insert(key.to_string())
+        } else {
+            all.remove(key)
+        }
+    })
+}
+
+fn clear_stack_hover(key: &str) {
+    HOVERED_STACKS.with(|all| {
+        all.borrow_mut().remove(key);
+    });
+}
+
+fn effective_corners(c: &Ctx, style: &Style) -> Option<crate::ctx::Corners> {
+    match style.corner {
         Some(corner) => Some(c.effective_corners(Some(corner))),
         None if style.background.is_some()
             || style.border.is_some()
@@ -150,11 +193,84 @@ pub fn styled(c: &Ctx, element: Div, style: Option<&Style>) -> Div {
             Some(c.round())
         }
         None => None,
+    }
+}
+
+/// GPUI draws a shadow of the box itself rather than arbitrary child glyphs:
+/// allow a box shadow whenever the surface declares a background or an explicit
+/// rounded card clip (`corner`), so rounded media cards without a fill still
+/// cast a crisp drop shadow.
+fn can_cast_box_shadow(style: &Style) -> bool {
+    style.background.is_some() || style.corner.is_some()
+}
+
+fn box_shadow(shadow: (f32, f32, f32)) -> BoxShadow {
+    let (radius, y, opacity) = shadow;
+    BoxShadow {
+        color: hsla(0.0, 0.0, 0.0, opacity.clamp(0.0, 1.0)),
+        offset: point(px(0.0), px(y)),
+        blur_radius: px(radius.max(0.0)),
+        spread_radius: px(0.0),
+        inset: false,
+    }
+}
+
+fn interpolate_shadow(
+    base: Option<(f32, f32, f32)>,
+    hover: Option<(f32, f32, f32)>,
+    progress: f32,
+) -> Option<(f32, f32, f32)> {
+    let t = progress.clamp(0.0, 1.0);
+    match (base, hover) {
+        (None, None) => None,
+        (Some(base), None) => Some(base),
+        (None, Some((r1, y1, a1))) => {
+            if t <= 0.001 {
+                None
+            } else {
+                Some((r1 * t, y1 * t, (a1 * t).clamp(0.0, 1.0)))
+            }
+        }
+        (Some((r0, y0, a0)), Some((r1, y1, a1))) => {
+            let r = r0 + (r1 - r0) * t;
+            let y = y0 + (y1 - y0) * t;
+            let a = (a0 + (a1 - a0) * t).clamp(0.0, 1.0);
+            (a > 0.001).then_some((r.max(0.0), y, a))
+        }
+    }
+}
+
+fn stack_hover_curve(style: &Style, hovering: bool) -> crate::Curve {
+    if hovering {
+        style.hover_motion.unwrap_or(STACK_HOVER_SMOOTH)
+    } else {
+        style
+            .settle
+            .or(style.hover_motion)
+            .unwrap_or(STACK_HOVER_SMOOTH)
+    }
+}
+
+fn apply_surface(
+    c: &Ctx,
+    element: Div,
+    style: Option<&Style>,
+    hovered_override: Option<bool>,
+    shadow_override: Option<Option<(f32, f32, f32)>>,
+) -> Div {
+    let Some(style) = style else {
+        return element;
     };
-    if let Some(background) = style.background {
+    let mut element = element;
+    let corners = effective_corners(c, style);
+    let active_background = match hovered_override {
+        Some(true) => style.hover_background.or(style.background),
+        _ => style.background,
+    };
+    if let Some(background) = active_background {
         // Under a video the surface paints nothing, so the video shows.
         let window = c.win().id.clone();
-        let backdrop_corner = effective_corners
+        let backdrop_corner = corners
             .unwrap_or([0.0; 4])
             .into_iter()
             .fold(0.0_f32, f32::max);
@@ -176,30 +292,31 @@ pub fn styled(c: &Ctx, element: Div, style: Option<&Style>) -> Div {
             .border(px(width))
             .border_color(color(c, border_color));
     }
-    if c.enabled()
+    if hovered_override.is_none()
+        && c.enabled()
         && let Some(hover_bg) = style.hover_background
     {
         let hover_bg = color(c, hover_bg);
         element = element.hover(move |s| s.bg(hover_bg));
     }
-    if let Some(corners) = effective_corners {
+    if let Some(corners) = corners {
         element = crate::look::round_corners(element, corners);
         if style.corner.is_some() {
             element = element.overflow_hidden();
         }
     }
-    // GPUI draws a shadow of the box, not of what is in it: a surface
-    // without a background, whose content alone would cast it, casts none.
-    if let Some((radius, y, opacity)) = style.shadow.filter(|_| style.background.is_some()) {
-        element = element.shadow(vec![BoxShadow {
-            color: hsla(0.0, 0.0, 0.0, opacity),
-            offset: point(px(0.0), px(y)),
-            blur_radius: px(radius),
-            spread_radius: px(0.0),
-            inset: false,
-        }]);
+    let shadow = match shadow_override {
+        Some(shadow) => shadow,
+        None => style.shadow.filter(|_| can_cast_box_shadow(style)),
+    };
+    if let Some(shadow) = shadow {
+        element = element.shadow(vec![box_shadow(shadow)]);
     }
     element
+}
+
+pub fn styled(c: &Ctx, element: Div, style: Option<&Style>) -> Div {
+    apply_surface(c, element, style, None, None)
 }
 
 /// Spacing, size and alignment of a column, row or flow.
@@ -607,12 +724,100 @@ pub struct Layers {
     pub key: &'static str,
 }
 
-/// `Stack`: layers on top of each other in one cell of a grid, later ones
-/// above earlier ones, the stack as large as the largest; each layer sits
-/// where `align` says. A canvas without a size fills the stack without
-/// widening it.
-pub fn stack(c: &Ctx, props: Layers, children: Vec<El>) -> El {
-    let element = styled(c, div().grid().grid_cols(1).grid_rows(1), props.style);
+fn stack_layers(c: &Ctx, align: Align, mut children: Vec<El>) -> Vec<Div> {
+    // Under the last layer that covers the stack, nothing shows while a
+    // video plays (`cover`).
+    let covered = if crate::media::has_video(&c.win().id) {
+        children
+            .iter_mut()
+            .rposition(|layer| layer.downcast_mut::<Cover>().is_some())
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    children
+        .into_iter()
+        .enumerate()
+        .map(|(index, layer)| {
+            let layer = if index < covered {
+                crate::motion::unseen(layer)
+            } else {
+                layer
+            };
+            let place = div()
+                .row_start(1)
+                .col_start(1)
+                .flex()
+                .flex_col()
+                .min_w(px(0.0))
+                .min_h(px(0.0));
+            let place = match align {
+                Align::TopLeading | Align::Start => place.justify_start().items_start(),
+                Align::Top => place.justify_start().items_center(),
+                Align::TopTrailing => place.justify_start().items_end(),
+                Align::Leading => place.justify_center().items_start(),
+                Align::Center | Align::Baseline => place.justify_center().items_center(),
+                Align::Trailing => place.justify_center().items_end(),
+                Align::BottomLeading => place.justify_end().items_start(),
+                Align::Bottom => place.justify_end().items_center(),
+                Align::BottomTrailing | Align::End => place.justify_end().items_end(),
+            };
+            place.child(layer)
+        })
+        .collect()
+}
+
+fn stack_surface_div(
+    c: &Ctx,
+    props: Layers,
+    children: Vec<El>,
+    hovered_override: Option<bool>,
+    active_shadow: Option<(f32, f32, f32)>,
+    has_any_shadow: bool,
+) -> Div {
+    let layers = stack_layers(c, props.align, children);
+    // Keep drop shadows on an outer wrapper outside `overflow_hidden` whenever
+    // rounded corner clipping is active so the shadow is never clipped.
+    let split_shadow_wrapper =
+        has_any_shadow && props.style.is_some_and(|style| style.corner.is_some());
+    if !split_shadow_wrapper {
+        return apply_surface(
+            c,
+            div().grid().grid_cols(1).grid_rows(1),
+            props.style,
+            hovered_override,
+            Some(active_shadow),
+        )
+        .children(layers);
+    }
+    let inner = apply_surface(
+        c,
+        div()
+            .row_start(1)
+            .col_start(1)
+            .grid()
+            .grid_cols(1)
+            .grid_rows(1)
+            .min_w(px(0.0))
+            .min_h(px(0.0)),
+        props.style,
+        hovered_override,
+        Some(None),
+    )
+    .children(layers);
+    let mut outer = div().grid().grid_cols(1).grid_rows(1);
+    if let Some(style) = props.style
+        && let Some(corners) = effective_corners(c, style)
+    {
+        outer = crate::look::round_corners(outer, corners);
+    }
+    if let Some(shadow) = active_shadow {
+        outer = outer.shadow(vec![box_shadow(shadow)]);
+    }
+    outer.child(inner)
+}
+
+fn apply_stack_layout(c: &Ctx, props: Layers, element: Div) -> Div {
     let element = if c.reveals() {
         element.group(REVEAL)
     } else {
@@ -635,45 +840,70 @@ pub fn stack(c: &Ctx, props: Layers, children: Vec<El>) -> El {
     } else {
         element
     };
-    let element = sized(element, props.width, props.height);
-    // Under the last layer that covers the stack, nothing shows while a
-    // video plays (`cover`).
-    let mut children = children;
-    let covered = if crate::media::has_video(&c.win().id) {
-        children
-            .iter_mut()
-            .rposition(|layer| layer.downcast_mut::<Cover>().is_some())
-            .unwrap_or(0)
-    } else {
-        0
-    };
-    let layers = children.into_iter().enumerate().map(|(index, layer)| {
-        let layer = if index < covered {
-            crate::motion::unseen(layer)
-        } else {
-            layer
-        };
-        let place = div()
-            .row_start(1)
-            .col_start(1)
-            .flex()
-            .flex_col()
-            .min_w(px(0.0))
-            .min_h(px(0.0));
-        let place = match props.align {
-            Align::TopLeading | Align::Start => place.justify_start().items_start(),
-            Align::Top => place.justify_start().items_center(),
-            Align::TopTrailing => place.justify_start().items_end(),
-            Align::Leading => place.justify_center().items_start(),
-            Align::Center | Align::Baseline => place.justify_center().items_center(),
-            Align::Trailing => place.justify_center().items_end(),
-            Align::BottomLeading => place.justify_end().items_start(),
-            Align::Bottom => place.justify_end().items_center(),
-            Align::BottomTrailing | Align::End => place.justify_end().items_end(),
-        };
-        place.child(layer)
-    });
-    let element = element.children(layers);
+    sized(element, props.width, props.height)
+}
+
+/// `Stack`: layers on top of each other in one cell of a grid, later ones
+/// above earlier ones, the stack as large as the largest; each layer sits
+/// where `align` says. A canvas without a size fills the stack without
+/// widening it.
+pub fn stack(c: &Ctx, props: Layers, children: Vec<El>) -> El {
+    let style = props.style;
+    let casts_shadow = style.is_some_and(can_cast_box_shadow);
+    let has_hover_shadow = casts_shadow && style.is_some_and(|style| style.hover_shadow.is_some());
+    let has_any_shadow = casts_shadow
+        && style.is_some_and(|style| style.shadow.is_some() || style.hover_shadow.is_some());
+
+    if has_hover_shadow && !props.key.is_empty() {
+        let style = style.expect("has_hover_shadow requires a style");
+        let track_key = stack_track_key(c, props.key);
+        if !c.enabled() {
+            clear_stack_hover(&track_key);
+            let element = stack_surface_div(
+                c,
+                props,
+                children,
+                Some(false),
+                style.shadow,
+                has_any_shadow,
+            );
+            return apply_stack_layout(c, props, element).into_any_element();
+        }
+        let hovering = is_stack_hovered(&track_key);
+        let curve = stack_hover_curve(style, hovering);
+        let progress = crate::motion::spring_to(
+            c,
+            &format!("{track_key}^shadow"),
+            curve,
+            if hovering { 1.0 } else { 0.0 },
+            1.0,
+        );
+        let active_shadow = interpolate_shadow(style.shadow, style.hover_shadow, progress);
+        let element = stack_surface_div(
+            c,
+            props,
+            children,
+            Some(hovering),
+            active_shadow,
+            has_any_shadow,
+        );
+        let element = apply_stack_layout(c, props, element);
+        let hover_key = track_key;
+        return element
+            .id(c.element_id(props.key))
+            .on_hover(move |hovered, window, _| {
+                if set_stack_hovered(&hover_key, *hovered) {
+                    window.refresh();
+                }
+            })
+            .into_any_element();
+    }
+
+    let active_shadow = style
+        .filter(|_| casts_shadow)
+        .and_then(|style| style.shadow);
+    let element = stack_surface_div(c, props, children, None, active_shadow, has_any_shadow);
+    let element = apply_stack_layout(c, props, element);
     // GPUI only listens for hover changes and schedules repaints on elements
     // with an id, so a Stack whose style reacts to the pointer gets one.
     if c.enabled()
@@ -686,6 +916,126 @@ pub fn stack(c: &Ctx, props: Layers, children: Vec<El>) -> El {
     } else {
         element.into_any_element()
     }
+}
+
+/// `Stack` whose hover style scales its layers about their center: keeps the
+/// rest footprint stable via an invisible placeholder while scaling the active
+/// face under [`crate::units::scaled`] and synchronizing optional hover shadow
+/// and background transitions.
+pub fn stack_with(c: &Ctx, props: Layers, children: impl Fn(&Ctx) -> Vec<El>) -> El {
+    let Some(style) = props.style else {
+        return stack(c, props, children(c));
+    };
+    let Some((hx, hy)) = style.hover_scale else {
+        return stack(c, props, children(c));
+    };
+    if props.key.is_empty() || c.listing() {
+        return stack(c, props, children(c));
+    }
+    let track_key = stack_track_key(c, props.key);
+    let casts_shadow = can_cast_box_shadow(style);
+    let has_any_shadow = casts_shadow && (style.shadow.is_some() || style.hover_shadow.is_some());
+    if !c.enabled() {
+        clear_stack_hover(&track_key);
+        let active_shadow = casts_shadow.then_some(style.shadow).flatten();
+        let element = stack_surface_div(
+            c,
+            props,
+            children(c),
+            Some(false),
+            active_shadow,
+            has_any_shadow,
+        );
+        return apply_stack_layout(c, props, element).into_any_element();
+    }
+    let hovering = is_stack_hovered(&track_key);
+    let curve = stack_hover_curve(style, hovering);
+    let progress = crate::motion::spring_to(
+        c,
+        &format!("{track_key}^scale"),
+        curve,
+        if hovering { 1.0 } else { 0.0 },
+        1.0,
+    );
+    let sx = (1.0 + (hx - 1.0) * progress).max(0.01);
+    let sy = (1.0 + (hy - 1.0) * progress).max(0.01);
+    let active_shadow = if casts_shadow {
+        interpolate_shadow(style.shadow, style.hover_shadow, progress)
+    } else {
+        None
+    };
+    let is_scaled = (sx - 1.0).abs() >= 0.0005 || (sy - 1.0).abs() >= 0.0005;
+    let hover_key = track_key;
+    if !is_scaled {
+        let element = stack_surface_div(
+            c,
+            props,
+            children(c),
+            Some(hovering),
+            active_shadow,
+            has_any_shadow,
+        );
+        let element = apply_stack_layout(c, props, element);
+        return element
+            .id(c.element_id(props.key))
+            .on_hover(move |hovered, window, _| {
+                if set_stack_hovered(&hover_key, *hovered) {
+                    window.refresh();
+                }
+            })
+            .into_any_element();
+    }
+    // Keep the rest footprint stable while scaling so sibling layout does not
+    // jitter and the pointer never enters a hover-flicker loop.
+    let placeholder_ctx = c.with_key("__rest".into()).with_enabled(false);
+    let mut placeholder = stack_surface_div(
+        &placeholder_ctx,
+        props,
+        children(&placeholder_ctx),
+        Some(false),
+        None,
+        false,
+    )
+    .invisible();
+    if c.grow().height || matches!(props.height, Len::Fixed(_)) {
+        placeholder = placeholder.flex_1().h_full();
+    }
+    if c.grow().width || matches!(props.width, Len::Fixed(_)) {
+        placeholder = placeholder.w_full();
+    }
+    let uniform_scale = sx.min(sy);
+    let face = crate::units::scaled(uniform_scale, || {
+        stack_surface_div(
+            c,
+            props,
+            children(c),
+            Some(hovering),
+            active_shadow,
+            has_any_shadow,
+        )
+        .size_full()
+    });
+    let (dx, dy) = ((1.0 - sx) / 2.0, (1.0 - sy) / 2.0);
+    let overlay = div()
+        .absolute()
+        .left(gpui::relative(dx))
+        .right(gpui::relative(dx))
+        .top(gpui::relative(dy))
+        .bottom(gpui::relative(dy))
+        .flex()
+        .flex_col()
+        .child(face);
+    let wrapper = apply_stack_layout(c, props, div().relative().flex().flex_col())
+        .child(placeholder)
+        .child(overlay);
+    wrapper
+        .id(c.element_id(props.key))
+        .on_hover(move |hovered, window, _| {
+            if set_stack_hovered(&hover_key, *hovered) {
+                window.refresh();
+            }
+        })
+        .into_any_element()
 }
 
 /// `ScrollView`: its content, scrolling down, or across with
@@ -938,6 +1288,7 @@ pub(crate) fn forget_window(window_id: &str) {
     LAZY_ROWS.with(|all| all.borrow_mut().retain(|k, _| !k.starts_with(&prefix)));
     GRID_WIDTHS.with(|all| all.borrow_mut().retain(|k, _| !k.starts_with(&prefix)));
     PREVIEW_HEIGHTS.with(|all| all.borrow_mut().retain(|k, _| !k.starts_with(&prefix)));
+    HOVERED_STACKS.with(|all| all.borrow_mut().retain(|k| !k.starts_with(&prefix)));
 }
 
 /// How a `Grid` lays out its children.
@@ -1819,6 +2170,47 @@ mod tests {
             value_key_hash(&Value::Text("item-2".into()))
         );
     }
+
+    #[test]
+    fn stack_shadow_helper_supports_rounded_backgroundless_cards_and_smooth_interpolation() {
+        let plain = Style::NONE;
+        assert!(!can_cast_box_shadow(&plain));
+
+        let rounded_card = Style {
+            corner: Some(12.0),
+            hover_shadow: Some((16.0, 6.0, 0.24)),
+            ..Style::NONE
+        };
+        assert!(can_cast_box_shadow(&rounded_card));
+
+        let filled_card = Style {
+            background: Some(Color::Role("surface.raised")),
+            ..Style::NONE
+        };
+        assert!(can_cast_box_shadow(&filled_card));
+
+        // Without base shadow: resting frame produces None, hovered frame reaches target.
+        assert_eq!(interpolate_shadow(None, Some((16.0, 6.0, 0.24)), 0.0), None);
+        let mid = interpolate_shadow(None, Some((16.0, 6.0, 0.24)), 0.5).unwrap();
+        assert!((mid.0 - 8.0).abs() < 1e-4);
+        assert!((mid.1 - 3.0).abs() < 1e-4);
+        assert!((mid.2 - 0.12).abs() < 1e-4);
+        let full = interpolate_shadow(None, Some((16.0, 6.0, 0.24)), 1.0).unwrap();
+        assert_eq!(full, (16.0, 6.0, 0.24));
+
+        // With both base and hover shadow: smoothly interpolates between them.
+        let blended =
+            interpolate_shadow(Some((6.0, 2.0, 0.10)), Some((18.0, 8.0, 0.30)), 0.5).unwrap();
+        assert!((blended.0 - 12.0).abs() < 1e-4);
+        assert!((blended.1 - 5.0).abs() < 1e-4);
+        assert!((blended.2 - 0.20).abs() < 1e-4);
+
+        // With base shadow only: stays constant regardless of progress.
+        assert_eq!(
+            interpolate_shadow(Some((6.0, 2.0, 0.10)), None, 0.75),
+            Some((6.0, 2.0, 0.10))
+        );
+    }
 }
 
 #[cfg(all(test, feature = "test-support"))]
@@ -2008,6 +2400,320 @@ mod stack_hover_tests {
             renders.get(),
             before,
             "disabled Stack must not schedule hover repaints"
+        );
+    }
+
+    #[gpui::test]
+    fn stack_hover_scale_grows_overlay_keeps_rest_footprint_and_clears_when_disabled(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::ctx::{Ctx, Win};
+        use gpui::{
+            AppContext as _, Context, IntoElement, ParentElement, Render, Window, div, point, px,
+        };
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        static SCALE_CARD: Style = Style {
+            corner: Some(12.0),
+            hover_scale: Some((1.10, 1.10)),
+            hover_shadow: Some((18.0, 8.0, 0.24)),
+            hover_motion: Some((0.04, 1.0)),
+            settle: Some((0.04, 1.0)),
+            ..Style::NONE
+        };
+
+        struct ScaleCardView {
+            enabled: bool,
+            face_bounds: Rc<Cell<(f32, f32, f32, f32)>>,
+            sibling_x: Rc<Cell<f32>>,
+        }
+
+        impl Render for ScaleCardView {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                let win = Win::new(
+                    0,
+                    0,
+                    "stack-hover-scale".into(),
+                    vec![],
+                    (800.0, 600.0),
+                    None,
+                );
+                let ctx = Ctx::root(
+                    crate::theme::of(true, None),
+                    (None, None),
+                    win,
+                    "main",
+                    None,
+                )
+                .with_enabled(self.enabled);
+                let face_bounds = Rc::clone(&self.face_bounds);
+                let sibling_x = Rc::clone(&self.sibling_x);
+                let view_enabled = self.enabled;
+                let sibling = gpui::canvas(
+                    move |b, _, _| sibling_x.set(f32::from(b.origin.x)),
+                    |_, _, _, _| {},
+                )
+                .w(px(40.0))
+                .h(px(100.0));
+                div()
+                    .size_full()
+                    .p(px(20.0))
+                    .flex()
+                    .flex_row()
+                    .items_start()
+                    .child(stack_with(
+                        &ctx,
+                        Layers {
+                            key: "stack.hover.scale.card",
+                            width: Len::Fixed(100.0),
+                            height: Len::Fixed(100.0),
+                            style: Some(&SCALE_CARD),
+                            ..Default::default()
+                        },
+                        |inner_ctx| {
+                            let record = inner_ctx.enabled() || !view_enabled;
+                            let bounds_slot = Rc::clone(&face_bounds);
+                            vec![
+                                gpui::canvas(
+                                    move |b, _, _| {
+                                        if record {
+                                            bounds_slot.set((
+                                                f32::from(b.origin.x),
+                                                f32::from(b.origin.y),
+                                                f32::from(b.size.width),
+                                                f32::from(b.size.height),
+                                            ));
+                                        }
+                                    },
+                                    |_, _, _, _| {},
+                                )
+                                .size_full()
+                                .into_any_element(),
+                            ]
+                        },
+                    ))
+                    .child(sibling)
+            }
+        }
+
+        let face_bounds = Rc::new(Cell::new((0.0, 0.0, 0.0, 0.0)));
+        let sibling_x = Rc::new(Cell::new(0.0));
+        let window = cx.add_window({
+            let face_bounds = Rc::clone(&face_bounds);
+            let sibling_x = Rc::clone(&sibling_x);
+            move |_, _| ScaleCardView {
+                enabled: true,
+                face_bounds,
+                sibling_x,
+            }
+        });
+        let handle = gpui::AnyWindowHandle::from(window);
+        let probe_ctx = Ctx::root(
+            crate::theme::of(true, None),
+            (None, None),
+            Win::new(
+                0,
+                0,
+                "stack-hover-scale".into(),
+                vec![],
+                (800.0, 600.0),
+                None,
+            ),
+            "main",
+            None,
+        );
+        let track_key = stack_track_key(&probe_ctx, "stack.hover.scale.card");
+
+        cx.update_window(handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            window.simulate_mouse_move(point(px(300.0), px(300.0)), cx);
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+        assert_eq!(face_bounds.get(), (20.0, 20.0, 100.0, 100.0));
+        assert_eq!(sibling_x.get(), 120.0);
+
+        // Hover the card and advance the spring so the scaled overlay expands
+        // around its center without pushing the adjacent sibling.
+        cx.update_window(handle, |_, window, cx| {
+            window.simulate_mouse_move(point(px(70.0), px(70.0)), cx);
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+        assert!(is_stack_hovered(&track_key));
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        cx.update_window(handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+        let (x, y, w, h) = face_bounds.get();
+        assert!(
+            w > 101.0 && h > 101.0 && x < 19.5 && y < 19.5,
+            "hovered scaled Stack overlay must expand about its center, got ({x}, {y}, {w}, {h})"
+        );
+        assert_eq!(
+            sibling_x.get(),
+            120.0,
+            "scaled Stack must preserve its rest footprint without shifting siblings"
+        );
+
+        // Disabling while hovered must clear tracked hover state and return
+        // immediately to rest bounds.
+        window
+            .update(cx, |view, _, cx| {
+                view.enabled = false;
+                cx.notify();
+            })
+            .unwrap();
+        cx.update_window(handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+        assert_eq!(
+            face_bounds.get(),
+            (20.0, 20.0, 100.0, 100.0),
+            "disabling a hovered scaled Stack must reset it to rest footprint"
+        );
+        assert!(
+            !is_stack_hovered(&track_key),
+            "disabling a hovered Stack must clear HOVERED_STACKS"
+        );
+    }
+
+    #[gpui::test]
+    fn stack_hover_shadow_on_rounded_backgroundless_card_clears_when_disabled(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::ctx::{Ctx, Win};
+        use gpui::{
+            AppContext as _, Context, IntoElement, ParentElement, Render, Window, div, point, px,
+        };
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        static POSTER_SHADOW: Style = Style {
+            corner: Some(12.0),
+            hover_shadow: Some((16.0, 6.0, 0.25)),
+            hover_motion: Some((0.04, 1.0)),
+            ..Style::NONE
+        };
+
+        struct ShadowCardView {
+            enabled: bool,
+            renders: Rc<Cell<usize>>,
+        }
+
+        impl Render for ShadowCardView {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                self.renders.set(self.renders.get() + 1);
+                let win = Win::new(
+                    0,
+                    0,
+                    "stack-hover-shadow".into(),
+                    vec![],
+                    (800.0, 600.0),
+                    None,
+                );
+                let ctx = Ctx::root(
+                    crate::theme::of(true, None),
+                    (None, None),
+                    win,
+                    "main",
+                    None,
+                )
+                .with_enabled(self.enabled);
+                div().size_full().child(stack(
+                    &ctx,
+                    Layers {
+                        key: "stack.hover.shadow.poster",
+                        width: Len::Fixed(100.0),
+                        height: Len::Fixed(140.0),
+                        style: Some(&POSTER_SHADOW),
+                        ..Default::default()
+                    },
+                    vec![div().size_full().into_any_element()],
+                ))
+            }
+        }
+
+        let renders = Rc::new(Cell::new(0));
+        let window = cx.add_window({
+            let renders = Rc::clone(&renders);
+            move |_, _| ShadowCardView {
+                enabled: true,
+                renders,
+            }
+        });
+        let handle = gpui::AnyWindowHandle::from(window);
+        let probe_ctx = Ctx::root(
+            crate::theme::of(true, None),
+            (None, None),
+            Win::new(
+                0,
+                0,
+                "stack-hover-shadow".into(),
+                vec![],
+                (800.0, 600.0),
+                None,
+            ),
+            "main",
+            None,
+        );
+        let track_key = stack_track_key(&probe_ctx, "stack.hover.shadow.poster");
+
+        cx.update_window(handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            window.simulate_mouse_move(point(px(300.0), px(300.0)), cx);
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+        assert!(!is_stack_hovered(&track_key));
+
+        let before = renders.get();
+        cx.update_window(handle, |_, window, cx| {
+            window.simulate_mouse_move(point(px(50.0), px(70.0)), cx);
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+        assert!(is_stack_hovered(&track_key));
+        assert!(
+            renders.get() > before,
+            "hovering a rounded backgroundless Stack with hover_shadow must schedule a repaint"
+        );
+
+        // Disabling clears tracked hover state and stops hover repaints.
+        window
+            .update(cx, |view, _, cx| {
+                view.enabled = false;
+                cx.notify();
+            })
+            .unwrap();
+        cx.update_window(handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+        assert!(!is_stack_hovered(&track_key));
+
+        let before_disabled = renders.get();
+        cx.update_window(handle, |_, window, cx| {
+            window.simulate_mouse_move(point(px(300.0), px(300.0)), cx);
+            window.simulate_mouse_move(point(px(50.0), px(70.0)), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            renders.get(),
+            before_disabled,
+            "disabled Stack with hover_shadow must not schedule hover repaints"
         );
     }
 }

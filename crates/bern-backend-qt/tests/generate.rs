@@ -1641,3 +1641,137 @@ fn escape_shortcut_fires_in_text_input_while_yielding_to_ime_and_visual_tree_pop
         "Qt 6 shortcut filter must guard IME preeditText and open popups while allowing pure Escape in focused text inputs"
     );
 }
+
+#[test]
+fn stack_hover_scale_and_shadow_generate_and_animate_box_for_qt() {
+    let dir = std::env::temp_dir().join(format!(
+        "bern-qt-stack-hover-scale-shadow-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let protocol = r#"
+#[bern::protocol(namespace = "hoverstack", version = 1)]
+pub mod hoverstack {
+    use bern::prelude::*;
+
+    #[state]
+    pub struct State {
+        pub active: bool,
+    }
+
+    #[commands]
+    pub trait Commands {}
+}
+"#;
+    let ui = r#"
+use bern::prelude::*;
+use hoverstack_protocol::hoverstack;
+
+style! {
+    Stack.poster {
+        corner: 10,
+        hover: scale(1.03, snappy) + shadow(16, y: 6, opacity: 0.3),
+        settle: snappy,
+    }
+    Stack.card {
+        background: surface.panel,
+        corner: 12,
+        shadow: shadow(4, y: 1, opacity: 0.12),
+        hover: background(fill.subtle) + scale(1.02, snappy) + shadow(18, y: 6, opacity: 0.28),
+        settle: snappy,
+    }
+}
+
+#[component]
+pub fn app(app: hoverstack::Client, windows: AppWindows) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Hover Stack" }, initial: open) {
+                Column(gap: 12) {
+                    Stack(variant: poster, enabled: app.active) {
+                        Text(content: tr! { "en" => "Poster" })
+                    }
+                    Stack(variant: card) {
+                        Text(content: tr! { "en" => "Card" })
+                    }
+                }
+            }
+        }
+    }
+}
+"#;
+    for (package, source) in [
+        ("hoverstack-protocol", protocol),
+        ("hoverstack-ui", ui),
+        ("hoverstack-core", ""),
+    ] {
+        std::fs::create_dir_all(dir.join(package).join("src")).unwrap();
+        std::fs::write(
+            dir.join(package).join("Cargo.toml"),
+            format!("[package]\nname = \"{package}\"\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join(package).join("src/lib.rs"), source).unwrap();
+    }
+    std::fs::write(
+        dir.join("Bern.toml"),
+        "[app]\nid = \"hoverstack\"\nbundle_id = \"dev.bern.hoverstack\"\nversion = \"0.1.0\"\nname = { \"en\" = \"Hover Stack\" }\n[languages]\nsupported = [\"en\"]\ndefault = \"en\"\n[protocol]\npackage = \"hoverstack-protocol\"\nsource = \"hoverstack-protocol/src/lib.rs\"\n[engine]\npackage = \"hoverstack-core\"\ntype = \"hoverstack_core::Engine\"\n[ui]\npackage = \"hoverstack-ui\"\nsources = [\"hoverstack-ui/src/lib.rs\"]\nroot = \"app\"\n[targets.linux]\nplatform = \"linux\"\nui = \"qt\"\n",
+    )
+    .unwrap();
+    let config = bern_compiler::config::load(&dir.join("Bern.toml")).unwrap();
+    let compiled = bern_compiler::compile(&config).unwrap();
+    let app = compiled.app.on_platform("linux");
+    let problems = QtLinux.check(&app, &qt_target(vec![]));
+    assert!(problems.is_empty(), "{problems:?}");
+    let ui_inl = Generator::new(&app).interface();
+    for expected in [
+        "s.hover->scaleX = 1.03;",
+        "s.hover->scaleY = 1.03;",
+        "s.hover->motion = &M_snappy;",
+        "s.hover->shadow = std::array<double, 3>{16.0, 6.0, 0.3};",
+        "s.settle = &M_snappy;",
+        "s.hover->scaleX = 1.02;",
+        "s.hover->shadow = std::array<double, 3>{18.0, 6.0, 0.28};",
+    ] {
+        assert!(
+            ui_inl.contains(expected),
+            "Qt 6 Stack hover generation lacks `{expected}`:\n{ui_inl}"
+        );
+    }
+    let layout_cpp = include_str!("../templates/cpp/bern_qt_layout.cpp");
+    let core_cpp = include_str!("../templates/cpp/bern_qt_core.cpp");
+    let layers_start = layout_cpp
+        .find("void Layers(Parent const& p, Ctx const& c, LayersProps props, Build children)")
+        .expect("Qt Layers implementation");
+    let layers_end = layout_cpp[layers_start..]
+        .find("void ScaleBox(")
+        .map(|offset| layers_start + offset)
+        .expect("end of Qt Layers");
+    let layers_block = &layout_cpp[layers_start..layers_end];
+    for expected in [
+        "box->setTransformOrigin(QQuickItem::Center);",
+        "box->clipChildren = props.style->corner.has_value();",
+        "new QVariantAnimation(weak.data())",
+        "if (weak) weak->setScale(v.toDouble());",
+        "if (!*scaleInitialized || ReducedMotion() || !motion)",
+        "weak->setScale(targetScale);",
+        "QEasingCurve::OutBack",
+        "QEasingCurve::OutCubic",
+        "ApplyShadow(weak, props.style, hovered, false, false, false, !enabled);",
+    ] {
+        assert!(
+            layers_block.contains(expected),
+            "Qt 6 Layers block lacks `{expected}`:\n{layers_block}"
+        );
+    }
+    assert!(
+        core_cpp.contains("if (!item->property(\"bernBackground\").toBool())")
+            && core_cpp.contains("else if (styleHasScale) {\n            item->setScale(1.0);")
+            && core_cpp.contains(
+                "layer->setProperty(\"enabled\", false);\n            layer->setProperty(\"effect\", QVariant::fromValue<QQmlComponent*>(nullptr));"
+            )
+            && core_cpp.contains("bool ReducedMotion()"),
+        "Qt 6 core style/shadow helpers must isolate bernBackground scale, reset scale to 1.0, clear MultiEffect cleanly, and expose ReducedMotion"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
