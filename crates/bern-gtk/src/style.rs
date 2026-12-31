@@ -533,12 +533,18 @@ pub(crate) fn stack_needs_motion(style: &StyleDef) -> bool {
     has_transform || has_bare_outer_shadow
 }
 
+/// Resolved transform, shadow, and motion curve for a stack surface.
+struct StackEffective {
+    scale: (f64, f64),
+    offset: (f64, f64),
+    opacity: f64,
+    shadow: Option<Shadow>,
+    moving: Option<Curve>,
+}
+
 /// Effective transform, shadow, and motion curve for a stack surface at rest
 /// or while hovered.
-fn stack_effective(
-    style: &StyleDef,
-    hovered: bool,
-) -> ((f64, f64), (f64, f64), f64, Option<Shadow>, Option<Curve>) {
+fn stack_effective(style: &StyleDef, hovered: bool) -> StackEffective {
     let mut scale = (1.0, 1.0);
     let mut offset = (0.0, 0.0);
     let mut opacity = 1.0;
@@ -574,7 +580,13 @@ fn stack_effective(
             }
         }
     }
-    (scale, offset, opacity, shadow, moving)
+    StackEffective {
+        scale,
+        offset,
+        opacity,
+        shadow,
+        moving,
+    }
 }
 
 /// Show `style` on a surface: a stack's background, foreground and
@@ -606,12 +618,12 @@ pub(crate) fn surface(style: &'static StyleDef, widget: &crate::layout::Layers) 
     };
 
     if let Some(layer) = &layer {
-        let (scale, offset, opacity, _, _) = stack_effective(style, false);
-        layer.sx.set(scale.0);
-        layer.sy.set(scale.1);
-        layer.x.set(offset.0);
-        layer.y.set(offset.1);
-        layer.opacity.set(opacity);
+        let rest = stack_effective(style, false);
+        layer.sx.set(rest.scale.0);
+        layer.sy.set(rest.scale.1);
+        layer.x.set(rest.offset.0);
+        layer.y.set(rest.offset.1);
+        layer.opacity.set(rest.opacity);
     }
 
     if style.hover.is_some() {
@@ -636,22 +648,22 @@ pub(crate) fn surface(style: &'static StyleDef, widget: &crate::layout::Layers) 
             } else {
                 widget.remove_css_class("bern-hover");
             }
-            let (scale, offset, opacity, shadow, moving) = stack_effective(style, active);
+            let effective = stack_effective(style, active);
             if bare {
                 if let Some(motion) = weak_motion.as_ref().and_then(|weak| weak.upgrade()) {
-                    motion.set_shadow(shadow);
+                    motion.set_shadow(effective.shadow);
                 } else {
-                    widget.set_shadow(shadow);
+                    widget.set_shadow(effective.shadow);
                 }
             }
             if let Some(layer) = &layer {
                 let curve = if crate::motion::reduced() {
                     None
                 } else if active {
-                    if moving.is_some() {
-                        last.set(moving);
+                    if effective.moving.is_some() {
+                        last.set(effective.moving);
                     }
-                    moving.or(style.settle).or(last.get())
+                    effective.moving.or(style.settle).or(last.get())
                 } else {
                     style.settle.or(last.get())
                 };
@@ -660,11 +672,11 @@ pub(crate) fn surface(style: &'static StyleDef, widget: &crate::layout::Layers) 
                         spring.to(value, curve, None);
                     }
                 };
-                to(&layer.sx, scale.0);
-                to(&layer.sy, scale.1);
-                to(&layer.x, offset.0);
-                to(&layer.y, offset.1);
-                to(&layer.opacity, opacity);
+                to(&layer.sx, effective.scale.0);
+                to(&layer.sy, effective.scale.1);
+                to(&layer.x, effective.offset.0);
+                to(&layer.y, effective.offset.1);
+                to(&layer.opacity, effective.opacity);
             }
         });
 
@@ -1155,22 +1167,22 @@ mod tests {
         assert!(stack_needs_motion(&surface_hover));
         assert!(stack_needs_motion(&rounded_bare_shadow));
 
-        let (rest_scale, _, _, rest_shadow, _) = stack_effective(&poster_hover, false);
-        assert_eq!(rest_scale, (1.0, 1.0));
-        assert_eq!(rest_shadow, None);
+        let rest = stack_effective(&poster_hover, false);
+        assert_eq!(rest.scale, (1.0, 1.0));
+        assert_eq!(rest.shadow, None);
 
-        let (hover_scale, _, _, hover_shadow, hover_motion) = stack_effective(&poster_hover, true);
-        assert_eq!(hover_scale, (1.03, 1.03));
-        assert_eq!(hover_shadow, Some((16.0, 6.0, 0.3)));
-        assert_eq!(hover_motion, Some((0.22, 0.85)));
+        let hover = stack_effective(&poster_hover, true);
+        assert_eq!(hover.scale, (1.03, 1.03));
+        assert_eq!(hover.shadow, Some((16.0, 6.0, 0.3)));
+        assert_eq!(hover.moving, Some((0.22, 0.85)));
 
-        let (surf_rest_scale, _, _, surf_rest_shadow, _) = stack_effective(&surface_hover, false);
-        assert_eq!(surf_rest_scale, (1.0, 1.0));
-        assert_eq!(surf_rest_shadow, Some((4.0, 1.0, 0.12)));
+        let surf_rest = stack_effective(&surface_hover, false);
+        assert_eq!(surf_rest.scale, (1.0, 1.0));
+        assert_eq!(surf_rest.shadow, Some((4.0, 1.0, 0.12)));
 
-        let (surf_hover_scale, _, _, surf_hover_shadow, _) = stack_effective(&surface_hover, true);
-        assert_eq!(surf_hover_scale, (1.02, 1.02));
-        assert_eq!(surf_hover_shadow, Some((18.0, 6.0, 0.28)));
+        let surf_hover = stack_effective(&surface_hover, true);
+        assert_eq!(surf_hover.scale, (1.02, 1.02));
+        assert_eq!(surf_hover.shadow, Some((18.0, 6.0, 0.28)));
 
         // A bare stack leaves hover shadows to MotionBox; a surfaced stack emits CSS box-shadow.
         let css = sheet_for(&[poster_hover, surface_hover], &[], false);
