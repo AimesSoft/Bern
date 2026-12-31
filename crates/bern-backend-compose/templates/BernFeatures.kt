@@ -667,9 +667,10 @@ object BernShortcuts {
         }
         val key = remote ?: keyName(code) ?: return false
         val plain = !event.isCtrlPressed && !event.isMetaPressed && !event.isAltPressed
+        val plainEscape = plain && !event.isShiftPressed && key == "escape"
         val standardTextEdit = (event.isCtrlPressed || event.isMetaPressed) && !event.isAltPressed && !event.isShiftPressed &&
             (key == "x" || key == "c" || key == "v" || key == "a")
-        if ((plain || standardTextEdit) && focusedEditors.isNotEmpty() && key != "escape") return false
+        if ((plain || standardTextEdit) && !plainEscape && focusedEditors.isNotEmpty()) return false
         val pressed = buildList {
             if (event.isCtrlPressed || event.isMetaPressed) add("cmd")
             if (event.isAltPressed) add("alt")

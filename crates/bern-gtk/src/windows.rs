@@ -505,8 +505,34 @@ fn focus_in_popover(focus: Option<&gtk::Widget>) -> bool {
     false
 }
 
+/// Whether `focus` (or an ancestor) has a `GtkEventControllerKey` whose
+/// `GtkIMContext` currently holds an active IME preedit composition string.
+fn has_active_preedit(focus: Option<&gtk::Widget>) -> bool {
+    use gtk::gio::prelude::ListModelExt;
+    use gtk::prelude::IMContextExt;
+    let mut current = focus.cloned();
+    while let Some(widget) = current {
+        let controllers = widget.observe_controllers();
+        for idx in 0..controllers.n_items() {
+            if let Some(controller) = controllers
+                .item(idx)
+                .and_then(|obj| obj.downcast::<gtk::EventControllerKey>().ok())
+                && let Some(im) = controller.im_context()
+                && !im.preedit_string().0.is_empty()
+            {
+                return true;
+            }
+        }
+        current = widget.parent();
+    }
+    false
+}
+
 /// Resolve the latest active shortcut matching `pressed` and report whether it
-/// is `quiet`. Plain keys do not fire while text is being edited.
+/// is `quiet`. Plain keys and standard text-editing shortcuts yield to a
+/// focused text editor, while pure `escape` still matches so callers can close
+/// inline inputs or panels (IME preedit and open popovers are guarded before
+/// calling this).
 fn resolve_shortcut(
     shortcuts: &[Shortcut],
     pressed: &[Keys],
@@ -533,12 +559,19 @@ fn resolve_shortcut(
         .0
         .modifiers
         .intersects(gtk::gdk::ModifierType::CONTROL_MASK | gtk::gdk::ModifierType::ALT_MASK);
+    let plain_escape = found.0.key == "escape"
+        && !found.0.modifiers.intersects(
+            gtk::gdk::ModifierType::CONTROL_MASK
+                | gtk::gdk::ModifierType::ALT_MASK
+                | gtk::gdk::ModifierType::SUPER_MASK
+                | gtk::gdk::ModifierType::SHIFT_MASK,
+        );
     let standard_text_edit = found.0.modifiers == gtk::gdk::ModifierType::CONTROL_MASK
         && matches!(
             found.0.key.to_ascii_lowercase().as_str(),
             "x" | "c" | "v" | "a"
         );
-    if (plain || standard_text_edit) && editing {
+    if (plain || standard_text_edit) && !plain_escape && editing {
         return None;
     }
     Some(found.1)
@@ -825,7 +858,11 @@ impl Win {
         let is_plain_escape = pressed
             .iter()
             .any(|k| k.key == "escape" && k.modifiers.is_empty());
-        if is_plain_escape && (focus_in_popover(focus.as_ref()) || !popovers.is_empty()) {
+        if is_plain_escape
+            && (focus_in_popover(focus.as_ref())
+                || !popovers.is_empty()
+                || has_active_preedit(focus.as_ref()))
+        {
             return None;
         }
         let editing = focus.as_ref().is_some_and(|focus| {
@@ -4246,6 +4283,70 @@ pub(crate) mod tests {
             resolve_shortcut(&shortcuts, &space, false).map(|s| s.quiet),
             Some(false)
         );
+    }
+
+    #[test]
+    fn pure_escape_fires_while_editing_but_plain_and_text_edit_keys_still_yield() {
+        let noop: Rc<dyn Fn()> = Rc::new(|| {});
+        let shortcuts = vec![
+            Shortcut {
+                token: 1,
+                keys: KeySource::Fixed(parse_keys("escape")),
+                run: Rc::clone(&noop),
+                active: None,
+                quiet: false,
+                hold: None,
+            },
+            Shortcut {
+                token: 2,
+                keys: KeySource::Fixed(parse_keys("shift+escape")),
+                run: Rc::clone(&noop),
+                active: None,
+                quiet: false,
+                hold: None,
+            },
+            Shortcut {
+                token: 3,
+                keys: KeySource::Fixed(parse_keys("space")),
+                run: Rc::clone(&noop),
+                active: None,
+                quiet: false,
+                hold: None,
+            },
+            Shortcut {
+                token: 4,
+                keys: KeySource::Fixed(parse_keys("k")),
+                run: Rc::clone(&noop),
+                active: None,
+                quiet: false,
+                hold: None,
+            },
+            Shortcut {
+                token: 5,
+                keys: KeySource::Fixed(parse_keys("cmd+a")),
+                run: Rc::clone(&noop),
+                active: None,
+                quiet: false,
+                hold: None,
+            },
+        ];
+        let esc = pressed_keys(Key::Escape, None, ModifierType::empty());
+        assert_eq!(
+            resolve_shortcut(&shortcuts, &esc, true).map(|s| s.token),
+            Some(1),
+            "pure Escape must fire while a text field has focus"
+        );
+        let shift_esc = pressed_keys(Key::Escape, None, ModifierType::SHIFT_MASK);
+        assert!(
+            resolve_shortcut(&shortcuts, &shift_esc, true).is_none(),
+            "Shift+Escape must still yield to text editing"
+        );
+        let space = pressed_keys(Key::space, None, ModifierType::empty());
+        assert!(resolve_shortcut(&shortcuts, &space, true).is_none());
+        let letter_k = pressed_keys(Key::k, None, ModifierType::empty());
+        assert!(resolve_shortcut(&shortcuts, &letter_k, true).is_none());
+        let ctrl_a = pressed_keys(Key::a, None, ModifierType::CONTROL_MASK);
+        assert!(resolve_shortcut(&shortcuts, &ctrl_a, true).is_none());
     }
 
     #[test]

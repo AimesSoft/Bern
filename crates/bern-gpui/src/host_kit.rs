@@ -66,8 +66,9 @@ pub mod controls {
     pub use crate::controls::{
         ButtonProps, FilePrompt, Hooks, IconButtonProps, InputKind, InputProps, PickerStyle,
         Prominence, Role, States, SwitchProps, SwitchStyle, apply_clear_key, button, file_actions,
-        focused, hooked, painted, painted_face, press, press_with_paste, register_shortcut,
-        request_focus, take_focus_request, text_input, write_picked_paths,
+        focused, hooked, painted, painted_face, press, press_with_paste, register_input_editor,
+        register_shortcut, register_textarea_editor, request_focus, take_focus_request, text_input,
+        write_picked_paths,
     };
 }
 

@@ -1661,8 +1661,35 @@ thread_local! {
     /// a late blur does not undo a newer focus.
     static FOCUS: RefCell<std::collections::HashMap<SharedString, (bool, u64)>> =
         RefCell::new(std::collections::HashMap::new());
+    /// Weak handles to mounted text editors so shortcut dispatch can check
+    /// whether a focused editor currently has active IME preedit composition.
+    static EDITORS: RefCell<std::collections::HashMap<SharedString, WeakEditor>> =
+        RefCell::new(std::collections::HashMap::new());
     /// The field to take the keyboard when it next draws.
     static FOCUS_REQUEST: RefCell<Option<SharedString>> = const { RefCell::new(None) };
+}
+
+enum WeakEditor {
+    Line(gpui::WeakEntity<InputState>),
+    Lines(gpui::WeakEntity<TextareaState>),
+}
+
+/// Track a mounted single-line editor for live IME composition checks.
+pub fn register_input_editor(key: &SharedString, editor: &Entity<InputState>) {
+    EDITORS.with(|editors| {
+        editors
+            .borrow_mut()
+            .insert(key.clone(), WeakEditor::Line(editor.downgrade()));
+    });
+}
+
+/// Track a mounted multi-line editor for live IME composition checks.
+pub fn register_textarea_editor(key: &SharedString, editor: &Entity<TextareaState>) {
+    EDITORS.with(|editors| {
+        editors
+            .borrow_mut()
+            .insert(key.clone(), WeakEditor::Lines(editor.downgrade()));
+    });
 }
 
 /// Whether the field `key` has the keyboard, or lost it a moment ago.
@@ -1673,6 +1700,37 @@ pub fn focused(key: &str) -> bool {
 /// Whether any text input currently has keyboard focus.
 pub(crate) fn any_text_focused() -> bool {
     FOCUS.with(|focus| focus.borrow().values().any(|(focused, _)| *focused))
+}
+
+/// Whether any currently focused text input has active IME composition text.
+pub(crate) fn any_text_composing(cx: &App) -> bool {
+    let focused_keys: Vec<SharedString> = FOCUS.with(|focus| {
+        focus
+            .borrow()
+            .iter()
+            .filter(|(_, (focused, _))| *focused)
+            .map(|(key, _)| key.clone())
+            .collect()
+    });
+    if focused_keys.is_empty() {
+        return false;
+    }
+    EDITORS.with(|editors| {
+        let mut editors = editors.borrow_mut();
+        editors.retain(|_, weak| match weak {
+            WeakEditor::Line(entity) => entity.is_upgradable(),
+            WeakEditor::Lines(entity) => entity.is_upgradable(),
+        });
+        focused_keys.iter().any(|key| match editors.get(key) {
+            Some(WeakEditor::Line(entity)) => entity
+                .upgrade()
+                .is_some_and(|editor| editor.read(cx).is_composing()),
+            Some(WeakEditor::Lines(entity)) => entity
+                .upgrade()
+                .is_some_and(|editor| editor.read(cx).is_composing()),
+            None => false,
+        })
+    })
 }
 
 /// Give the field `key` the keyboard when it next draws.
@@ -1870,6 +1928,7 @@ impl RenderOnce for TextField {
         let sync_value = !self.controlled || !focused(&self.key);
         let editor = match &state.read(cx).editor {
             Editor::Line(editor) => {
+                register_input_editor(&self.key, editor);
                 let editor = editor.clone();
                 let shown = editor.read(cx).value().to_string();
                 if sync_value && shown != value {
@@ -1885,6 +1944,7 @@ impl RenderOnce for TextField {
                 Input::new(&editor).into_any_element()
             }
             Editor::Lines(editor) => {
+                register_textarea_editor(&self.key, editor);
                 let editor = editor.clone();
                 let shown = editor.read(cx).value().to_string();
                 if sync_value && shown != value {
@@ -2225,6 +2285,32 @@ pub(crate) fn default_drop_area(
     c.grow().apply(element).into_any_element()
 }
 
+/// Pure decision for whether a keystroke should dispatch to app shortcuts
+/// given current overlay, modal, text-focus, and IME composition state.
+fn should_dispatch_shortcut(
+    keystroke: &gpui::Keystroke,
+    formatted: &str,
+    overlay_open: bool,
+    modal_open: bool,
+    text_focused: bool,
+    text_composing: bool,
+) -> bool {
+    let plain =
+        !keystroke.modifiers.platform && !keystroke.modifiers.control && !keystroke.modifiers.alt;
+    let plain_escape = plain && !keystroke.modifiers.shift && keystroke.key == "escape";
+    if plain_escape && overlay_open {
+        return false;
+    }
+    if modal_open && !plain_escape {
+        return false;
+    }
+    let standard_text_edit = matches!(
+        formatted,
+        "cmd-x" | "cmd-c" | "cmd-v" | "cmd-a" | "ctrl-x" | "ctrl-c" | "ctrl-v" | "ctrl-a"
+    );
+    !(text_focused && (plain || standard_text_edit) && (!plain_escape || text_composing))
+}
+
 /// Run the button shortcut a keystroke names, if one does.
 pub(crate) fn keystroke_pressed(keystroke: &gpui::Keystroke, cx: &mut App) {
     if crate::behaviors::is_recording() || crate::bar::is_menu_open() {
@@ -2234,16 +2320,16 @@ pub(crate) fn keystroke_pressed(keystroke: &gpui::Keystroke, cx: &mut App) {
     if bare && crate::search::keystroke(&keystroke.key, cx) {
         return;
     }
-    if is_modal_open() && keystroke.key != "escape" {
-        return;
-    }
-    let plain =
-        !keystroke.modifiers.platform && !keystroke.modifiers.control && !keystroke.modifiers.alt;
-    let standard_text_edit = matches!(
-        formatted.as_str(),
-        "cmd-x" | "cmd-c" | "cmd-v" | "cmd-a" | "ctrl-x" | "ctrl-c" | "ctrl-v" | "ctrl-a"
-    );
-    if (plain || standard_text_edit) && any_text_focused() && keystroke.key != "escape" {
+    let text_focused = any_text_focused();
+    let text_composing = text_focused && any_text_composing(cx);
+    if !should_dispatch_shortcut(
+        keystroke,
+        &formatted,
+        crate::overlay::any_open(),
+        is_modal_open(),
+        text_focused,
+        text_composing,
+    ) {
         return;
     }
     run_shortcut(&formatted, cx);
@@ -2308,6 +2394,50 @@ mod shortcut_tests {
         });
         assert!(!is_quiet_keystroke(&press("right", false, false)));
         clear_shortcuts();
+    }
+
+    #[test]
+    fn escape_dispatch_in_text_input_respects_ime_and_overlays() {
+        let esc = press("escape", false, false);
+        let (esc_fmt, _) = format_keystroke(&esc);
+        assert!(should_dispatch_shortcut(
+            &esc, &esc_fmt, false, false, true, false
+        ));
+        assert!(
+            !should_dispatch_shortcut(&esc, &esc_fmt, false, false, true, true),
+            "IME composition must consume Escape first"
+        );
+        assert!(
+            !should_dispatch_shortcut(&esc, &esc_fmt, true, false, true, false),
+            "open popover/menu overlay must consume Escape before window shortcuts"
+        );
+        let shift_esc = gpui::Keystroke {
+            modifiers: gpui::Modifiers {
+                shift: true,
+                ..gpui::Modifiers::default()
+            },
+            key: "escape".to_string(),
+            key_char: None,
+        };
+        let (shift_esc_fmt, _) = format_keystroke(&shift_esc);
+        assert!(!should_dispatch_shortcut(
+            &shift_esc,
+            &shift_esc_fmt,
+            false,
+            false,
+            true,
+            false
+        ));
+        let space = press("space", false, false);
+        let (space_fmt, _) = format_keystroke(&space);
+        assert!(!should_dispatch_shortcut(
+            &space, &space_fmt, false, false, true, false
+        ));
+        let cmd_a = press("a", true, false);
+        let (cmd_a_fmt, _) = format_keystroke(&cmd_a);
+        assert!(!should_dispatch_shortcut(
+            &cmd_a, &cmd_a_fmt, false, false, true, false
+        ));
     }
 }
 

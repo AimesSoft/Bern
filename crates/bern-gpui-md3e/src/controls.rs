@@ -1127,6 +1127,7 @@ impl RenderOnce for Md3TextFieldElement {
                             s.placeholder(props.prompt.clone())
                         }
                     });
+                    controls::register_textarea_editor(&key, &editor);
                     let key = key.clone();
                     let events =
                         cx.subscribe_in(&editor, window, move |_, editor, event, _, cx| {
@@ -1149,6 +1150,7 @@ impl RenderOnce for Md3TextFieldElement {
                             s.placeholder(props.prompt.clone())
                         }
                     });
+                    controls::register_input_editor(&key, &editor);
                     let key = key.clone();
                     let events =
                         cx.subscribe_in(&editor, window, move |_, editor, event, _, cx| {

@@ -735,6 +735,8 @@ final class BernWindowContext {
     @ObservationIgnored var wakeIdle: (() -> Void)?
     /// Whether an in-window `BernModalHost` modal is currently presented.
     @ObservationIgnored var modalOpen = false
+    /// Whether an in-window `BernSearchPaletteHost` search palette is currently presented.
+    @ObservationIgnored var searchPaletteOpen = false
     #endif
     /// The width of the window's content, for `window.compact` and its
     /// siblings; 0 until its first layout measures it.

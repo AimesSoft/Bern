@@ -6512,3 +6512,40 @@ pub fn app(app: autofocus::Client, windows: AppWindows) -> impl View {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn escape_shortcut_fires_in_text_input_while_yielding_to_ime_and_overlays() {
+    let style = include_str!("../templates/BernStyle.swift");
+    let runtime = include_str!("../templates/BernRuntime.swift");
+
+    assert!(
+        runtime.contains("@ObservationIgnored var searchPaletteOpen = false"),
+        "BernWindowContext must track open search palette state on macOS"
+    );
+    assert!(
+        style.contains("window?.searchPaletteOpen = presented")
+            && style.contains("window?.searchPaletteOpen = false"),
+        "BernSearchPaletteHost must sync searchPaletteOpen with BernWindowContext"
+    );
+    assert!(
+        style.contains("static func hasMarkedText(in window: NSWindow?) -> Bool")
+            && style.contains(
+                "(window?.firstResponder as? NSTextInputClient)?.hasMarkedText() ?? false"
+            ),
+        "BernPlainShortcutMonitor must guard active IME composition via NSTextInputClient.hasMarkedText()"
+    );
+    assert!(
+        style.contains("let mods = flags.intersection([.command, .control, .option, .shift])")
+            && style.contains("let isPlainEscape = event.keyCode == 53 && mods.isEmpty")
+            && style.contains("if isTextEditing(in: event.window) {")
+            && style.contains(
+                "guard isPlainEscape, !hasMarkedText(in: event.window) else { return false }"
+            ),
+        "BernPlainShortcutMonitor must allow only non-composing pure Escape while editing text"
+    );
+    assert!(
+        style.contains("!owner.popoverStack.isEmpty || owner.searchPaletteOpen")
+            && style.contains("hasOpenInteractiveChildWindow(in: event.window)"),
+        "BernPlainShortcutMonitor must yield Escape to open popovers, search palettes, and popup child windows"
+    );
+}

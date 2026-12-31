@@ -32,8 +32,55 @@
 #include <algorithm>
 #include <cmath>
 #include <memory>
+#include <unordered_set>
+#include <vector>
 
 namespace bern::qt {
+
+static bool IsOpenEscapePopupObject(QObject const* obj) {
+    if (!obj || !obj->inherits("QQuickPopup")) return false;
+    if (obj->inherits("QQuickToolTip")) return false;
+    char const* cls = obj->metaObject() ? obj->metaObject()->className() : nullptr;
+    if (cls && std::strstr(cls, "BernToolTip") != nullptr) return false;
+    return obj->property("visible").toBool() || obj->property("opened").toBool();
+}
+
+static bool HasOpenEscapePopup(QQuickWindow* window) {
+    if (!window) return false;
+    std::vector<QObject*> stack;
+    std::unordered_set<QObject const*> visited;
+    auto push = [&](QObject* obj) {
+        if (obj && visited.insert(obj).second) stack.push_back(obj);
+    };
+    push(window);
+    if (QQuickItem* content = window->contentItem()) {
+        push(content);
+        if (QQuickItem* rootParent = content->parentItem()) push(rootParent);
+    }
+    if (QObject* overlay = window->property("overlay").value<QObject*>()) {
+        push(overlay);
+    }
+    if (QQuickItem* focused = window->activeFocusItem()) {
+        for (QQuickItem* cur = focused; cur; cur = cur->parentItem()) push(cur);
+    }
+    while (!stack.empty()) {
+        QObject* current = stack.back();
+        stack.pop_back();
+        if (IsOpenEscapePopupObject(current)) return true;
+        // Traverse both QObject children (covers QQuickPopup owned by any QQuickItem,
+        // such as BernPopup, BernDialog, BernDrawer, or ComboBox.popup) and QQuickItem
+        // visual children (covers BernBoxItem/CreateQmlItem trees that only call
+        // setParentItem without setting QObject::parent).
+        for (QObject* child : current->children()) push(child);
+        if (auto* item = qobject_cast<QQuickItem*>(current)) {
+            for (QQuickItem* visualChild : item->childItems()) push(visualChild);
+            if (item->inherits("QQuickComboBox")) {
+                if (QObject* popup = item->property("popup").value<QObject*>()) push(popup);
+            }
+        }
+    }
+    return false;
+}
 
 struct Fault {
     std::string code;
@@ -1464,11 +1511,17 @@ Window {
             if (w->recordingShortcut) return false;
             Qt::KeyboardModifiers mods = ke->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier | Qt::AltModifier | Qt::MetaModifier);
             bool hasCommandMod = (mods & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier)) != 0;
+            bool plainEscape = mods == Qt::NoModifier && ke->key() == Qt::Key_Escape;
             bool standardTextEdit = (mods == Qt::ControlModifier || mods == Qt::MetaModifier) &&
                 (ke->key() == Qt::Key_X || ke->key() == Qt::Key_C || ke->key() == Qt::Key_V || ke->key() == Qt::Key_A);
             QQuickItem* focused = w->window ? w->window->activeFocusItem() : nullptr;
             bool inTextInput = focused && (focused->inherits("QQuickTextInput") || focused->inherits("QQuickTextEdit"));
-            if (inTextInput && (!hasCommandMod || standardTextEdit) && ke->key() != Qt::Key_Escape) {
+            bool imeComposing = inTextInput && !focused->property("preeditText").toString().isEmpty();
+            if (plainEscape && HasOpenEscapePopup(w->window)) {
+                if (w->idleRest) w->idleRest();
+                return false;
+            }
+            if (inTextInput && (((!hasCommandMod || standardTextEdit) && !plainEscape) || (plainEscape && imeComposing))) {
                 if (w->idleRest) w->idleRest();
                 return false;
             }

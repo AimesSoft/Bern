@@ -11170,3 +11170,43 @@ pub fn app(app: autofocus::Client, windows: AppWindows, #[session] draft: Draft)
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&out_dir);
 }
+
+#[test]
+fn escape_shortcut_fires_in_text_input_while_yielding_to_popups_and_palettes() {
+    let features = include_str!("../templates/cpp/bern_ui_features.inl");
+    let core = include_str!("../templates/cpp/bern_ui_core.inl");
+    let scene = include_str!("../templates/cpp/bern_ui_scene.inl");
+
+    assert!(
+        features.contains("inline bool FocusedEditorHasOpenPopup(")
+            && features.contains("suggest.IsSuggestionListOpen()")
+            && features.contains("combo.IsDropDownOpen()")
+            && features.contains("current.try_as<controls::ComboBoxItem>()")
+            && features.contains("child.try_as<controls::FlyoutPresenter>()"),
+        "WinUI 3 must detect open AutoSuggestBox, ComboBox, ComboBoxItem, and FlyoutPresenter popups"
+    );
+    assert!(
+        features.contains("if (fromPopover && targetKey == VirtualKey::Escape) return false;"),
+        "popover Escape dismissal guard must remain intact"
+    );
+    assert!(
+        features.contains(
+            "bool plainEscape = held == VirtualKeyModifiers::None && targetKey == VirtualKey::Escape;"
+        ) && features.contains(
+            "if (plainEscape && (win->openSearchPalettes > 0 || FocusedEditorHasOpenPopup(scopeRoot))) return false;"
+        ) && features.contains(
+            "if ((plain || standardTextEdit) && !plainEscape && TextControlFocused(scopeRoot)) return false;"
+        ),
+        "DispatchWindowShortcut must exempt pure Escape from TextControlFocused while yielding to open popups and SearchPalette"
+    );
+    assert!(
+        core.contains("int openSearchPalettes = 0;")
+            && scene.contains(
+                "host.Children().Append(layer);\n        if (!open->counted) {\n            open->counted = true;\n            ++win->openSearchPalettes;\n        }"
+            )
+            && scene.contains("releaseCount();\n        if (!open->layer || open->closing) return;")
+            && scene.contains("--win->openSearchPalettes;")
+            && scene.contains("Reactive::OnImmediateCleanup([close] { (*close)(); });"),
+        "SearchPalette must maintain win->openSearchPalettes after mounting layer and always release it on close/cleanup"
+    );
+}

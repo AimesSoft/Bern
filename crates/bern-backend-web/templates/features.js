@@ -4168,7 +4168,7 @@ export function shortcut(spec, run, active, quiet = false, hold = null, holdAfte
   if (listening) return;
   listening = true;
   document.addEventListener("keydown", (event) => {
-    if (event.isComposing || recordingInput) return;
+    if (event.isComposing || event.keyCode === 229 || recordingInput) return;
     if (["Shift", "Control", "Alt", "Meta"].includes(event.key)) {
       const mod = event.key === "Shift" ? "shift"
         : event.key === "Alt" ? "alt"
@@ -4183,9 +4183,14 @@ export function shortcut(spec, run, active, quiet = false, hold = null, holdAfte
       }
       return;
     }
-    // Let the focused menu, menu bar, modal/alert dialog, or native popover handle Escape before an
-    // app's window-level shortcut (for example leaving the player) can act on it.
-    if (event.key === "Escape" && (document.querySelector('[popover="auto"]:popover-open') || document.querySelector(".bern-menubar-panel") || document.querySelector("dialog.bern-modal[open], .bern-window-dialog, .bern-alert"))) return;
+    // Let the focused menu, menu bar, search suggestions/palette, combobox dropdown,
+    // modal/alert dialog, or native popover handle Escape before an app's window-level
+    // shortcut can act on it.
+    if (
+      event.key === "Escape" &&
+      (document.querySelector('[popover="auto"]:popover-open') ||
+        document.querySelector(".bern-search-results:popover-open, .bern-combobox-list:not([hidden]), .bern-menubar-panel, dialog[open], .bern-window-dialog, .bern-alert"))
+    ) return;
     // While a dropdown menu, menu bar panel, or modal/alert dialog is open, let it own keyboard input.
     if (document.querySelector(".bern-menubar-panel, .bern-menu-popover:not([hidden]), dialog.bern-modal[open], .bern-window-dialog, .bern-alert")) return;
     const keys = pressed(event);
@@ -4200,7 +4205,7 @@ export function shortcut(spec, run, active, quiet = false, hold = null, holdAfte
     if (!found) return;
     const editing = isTextEditingTarget(event.target);
     const standardTextEdit = /^(cmd|ctrl)\+[xcva]$/.test(keys);
-    if (editing && (!/^(cmd|ctrl|alt)\+/.test(keys) || standardTextEdit)) return;
+    if (editing && keys !== "escape" && (!/^(cmd|ctrl|alt)\+/.test(keys) || standardTextEdit)) return;
     if (found.quiet) quietKeyEvents.add(event);
     else wakeIdleForKey(event);
     event.preventDefault();

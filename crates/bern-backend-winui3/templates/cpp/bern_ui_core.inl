@@ -2137,6 +2137,7 @@ struct Win {
     };
     uint64_t nextShortcutToken = 0;
     bool shortcutPreviewInstalled = false;
+    int openSearchPalettes = 0;
     std::vector<std::shared_ptr<WindowShortcut>> shortcuts;
     std::vector<std::shared_ptr<WindowShortcut>> menuBarShortcuts;
     std::vector<std::shared_ptr<HoldShortcut>> holdShortcuts;
