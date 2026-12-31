@@ -5598,9 +5598,11 @@ pub fn Layers(p: &Parent, ctx: &Ctx, props: LayersProps, children: Build) {
         &props.height,
         props.animate,
     );
-    if let Some(style) = props.style {
-        crate::style::surface(style, &layers);
-    }
+    let placed: gtk::Widget = if let Some(style) = props.style {
+        crate::style::surface(style, &layers)
+    } else {
+        layers.clone().upcast()
+    };
     if let Some(enabled) = bound_enabled(ctx, &props.enabled) {
         // Disabled content keeps its look: it only stops taking input and
         // leaves the accessibility tree.
@@ -5613,15 +5615,19 @@ pub fn Layers(p: &Parent, ctx: &Ctx, props: LayersProps, children: Build) {
         });
     }
     if props.under_bars {
-        under_bars(layers.upcast_ref());
+        layers.set_hexpand(true);
+        layers.set_vexpand(true);
+        under_bars(&placed);
     } else if p.is_window() && props.width.is_none() && props.height.is_none() {
         // Written directly in a window, a stack without a size fills it and
         // places its smaller layers there by its alignment.
         layers.set_hexpand(true);
         layers.set_vexpand(true);
+        placed.set_hexpand(true);
+        placed.set_vexpand(true);
     }
     children(&Parent::of_layers(&layers, halign, valign), ctx);
-    place(p, &layers);
+    place(p, &placed);
 }
 
 /// While `widget` is shown it fills the window, and the window's toolbar

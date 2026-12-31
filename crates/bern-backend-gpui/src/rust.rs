@@ -2090,11 +2090,37 @@ pub fn app() -> b::AppDef {{
             for (state, effects) in &resolved.states {
                 if *state == StyleState::Hover {
                     for effect in effects {
-                        if let StyleEffect::Background { color } = effect {
-                            fields.push(format!("hover_background: Some({})", color_expr(color)));
+                        match effect {
+                            StyleEffect::Background { color } => {
+                                fields
+                                    .push(format!("hover_background: Some({})", color_expr(color)));
+                            }
+                            StyleEffect::Scale { x, y, motion } => {
+                                fields.push(format!(
+                                    "hover_scale: Some(({}, {}))",
+                                    float(*x),
+                                    float(*y)
+                                ));
+                                fields.push(format!(
+                                    "hover_motion: Some({})",
+                                    motion::constant("M", motion)
+                                ));
+                            }
+                            StyleEffect::Shadow { radius, y, opacity } => {
+                                fields.push(format!(
+                                    "hover_shadow: Some(({}, {}, {}))",
+                                    float(*radius),
+                                    float(*y),
+                                    float(*opacity)
+                                ));
+                            }
+                            _ => {}
                         }
                     }
                 }
+            }
+            if let Some(settle) = &resolved.settle {
+                fields.push(format!("settle: Some({})", motion::constant("M", settle)));
             }
             fields.push("..b::Style::NONE".into());
             out.push_str(&format!(
@@ -2203,6 +2229,23 @@ pub fn app() -> b::AppDef {{
 
     fn stack_style(&self, element: &Element) -> String {
         self.surface_style("Stack", element)
+    }
+
+    fn stack_has_hover_scale(&self, element: &Element) -> bool {
+        bern_target_api::style::resolve(
+            self.app,
+            self.platform,
+            "Stack",
+            element.keyword("variant"),
+        )
+        .is_some_and(|resolved| {
+            resolved.states.iter().any(|(state, effects)| {
+                *state == StyleState::Hover
+                    && effects
+                        .iter()
+                        .any(|effect| matches!(effect, StyleEffect::Scale { .. }))
+            })
+        })
     }
 
     fn control_style(&self, element: &Element) -> String {
@@ -3308,13 +3351,23 @@ pub fn app() -> b::AppDef {{
                     children
                 };
                 let stack_key = string(&format!("stack.hover.{}", element.path));
-                format!(
-                    "b::stack(c, b::Layers {{ key: {stack_key}, under_bars: {under_bars}, align: b::Align::{}, width: {}, height: {}, style: {} }}, {children})",
-                    stack_align(element.keyword("align")),
-                    self.length(element, "width"),
-                    self.length(element, "height"),
-                    self.stack_style(element),
-                )
+                if self.stack_has_hover_scale(element) {
+                    format!(
+                        "b::stack_with(c, b::Layers {{ key: {stack_key}, under_bars: {under_bars}, align: b::Align::{}, width: {}, height: {}, style: {} }}, |c: &b::Ctx| {children})",
+                        stack_align(element.keyword("align")),
+                        self.length(element, "width"),
+                        self.length(element, "height"),
+                        self.stack_style(element),
+                    )
+                } else {
+                    format!(
+                        "b::stack(c, b::Layers {{ key: {stack_key}, under_bars: {under_bars}, align: b::Align::{}, width: {}, height: {}, style: {} }}, {children})",
+                        stack_align(element.keyword("align")),
+                        self.length(element, "width"),
+                        self.length(element, "height"),
+                        self.stack_style(element),
+                    )
+                }
             }
             "ScrollView" => {
                 let horizontal = element.keyword("axis") == Some("horizontal");

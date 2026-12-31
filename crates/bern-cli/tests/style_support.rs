@@ -4,7 +4,7 @@ use bern_ir::style::StyleState;
 use bern_target_api::Target;
 
 #[test]
-fn stack_hover_style_support_is_background_only_on_every_target() {
+fn stack_hover_style_support_matches_shared_matrix_on_every_target() {
     let descriptors = [
         ("swiftui", bern_backend_swiftui::SwiftUiMacos.descriptor()),
         ("web", bern_backend_web::WebBrowser.descriptor()),
@@ -32,8 +32,8 @@ fn stack_hover_style_support_is_background_only_on_every_target() {
             .unwrap_or(&[]);
         assert_eq!(
             hover,
-            &["background"],
-            "{name} Stack hover support must match the shared background-only matrix"
+            &["background", "scale", "shadow"],
+            "{name} Stack hover support must match the shared background/scale/shadow matrix"
         );
     }
 }

@@ -3982,3 +3982,155 @@ pub fn app(app: autofocus::Client, windows: AppWindows, #[session] draft: Draft)
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn stack_hover_scale_and_shadow_emit_style_fields_and_stack_with_only_when_scaled() {
+    let protocol = r#"
+#[bern::protocol(namespace = "card_demo", version = 1)]
+pub mod card_demo {
+    #[state]
+    pub struct State {
+        #[content]
+        pub title: String,
+    }
+
+    #[commands]
+    pub trait Commands {}
+}
+"#;
+    let ui = r#"
+use bern::prelude::*;
+
+style! {
+    Stack.poster_card {
+        corner: 12,
+        hover: scale(1.04, snappy) + shadow(16, y: 6, opacity: 0.24),
+        settle: jelly,
+    }
+
+    Stack.shadow_only {
+        corner: 10,
+        shadow: 4,
+        hover: shadow(14, y: 5, opacity: 0.2),
+    }
+
+    Stack.plain_row {
+        background: surface.raised,
+        hover: background(fill.subtle),
+    }
+}
+
+#[component]
+pub fn app(app: card_demo::Client, windows: AppWindows) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Cards" }, initial: open) {
+                Column(gap: 12) {
+                    Stack(variant: poster_card, width: 140, height: 200) {
+                        Text(content: app.title)
+                    }
+                    Stack(variant: shadow_only, width: 140, height: 80) {
+                        Text(content: app.title)
+                    }
+                    Stack(variant: plain_row, width: 140, height: 48) {
+                        Text(content: app.title)
+                    }
+                }
+            }
+        }
+    }
+}
+"#;
+    let root = workspace();
+    let dir = std::env::temp_dir().join(format!(
+        "bern-gpui-stack-hover-scale-shadow-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    for (package, source) in [
+        ("card-demo-proto", protocol),
+        ("card-demo-ui", ui),
+        ("card-demo-core", ""),
+    ] {
+        std::fs::create_dir_all(dir.join(package).join("src")).unwrap();
+        std::fs::write(
+            dir.join(package).join("Cargo.toml"),
+            format!("[package]\nname = \"{package}\"\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join(package).join("src/lib.rs"), source).unwrap();
+    }
+    std::fs::write(
+        dir.join("Bern.toml"),
+        "[app]\nid = \"card_demo\"\nbundle_id = \"dev.bern.carddemo\"\nversion = \"0.1.0\"\nname = { \"en\" = \"Cards\" }\n[languages]\nsupported = [\"en\"]\ndefault = \"en\"\n[protocol]\npackage = \"card-demo-proto\"\nsource = \"card-demo-proto/src/lib.rs\"\n[engine]\npackage = \"card-demo-core\"\ntype = \"card_demo_core::Engine\"\n[ui]\npackage = \"card-demo-ui\"\nsources = [\"card-demo-ui/src/lib.rs\"]\nroot = \"app\"\n[targets.macos]\nplatform = \"macos\"\nui = \"gpui\"\n",
+    )
+    .unwrap();
+    let config = bern_compiler::config::load(&dir.join("Bern.toml")).unwrap();
+    let compiled = bern_compiler::compile(&config).unwrap();
+
+    let gpui_cfg = gpui_macos();
+    let md3e_cfg = TargetConfig {
+        name: "gpui_md3e_macos".into(),
+        platform: "macos".into(),
+        ui: Some("gpui-md3e".into()),
+        channels: vec!["ipc".into()],
+        ..TargetConfig::default()
+    };
+    let problems = Gpui::MACOS.check(&compiled.app, &gpui_cfg);
+    assert!(problems.is_empty(), "gpui check failed: {problems:?}");
+    let md3e_problems = Gpui::MD3E_MACOS.check(&compiled.app, &md3e_cfg);
+    assert!(
+        md3e_problems.is_empty(),
+        "gpui-md3e check failed: {md3e_problems:?}"
+    );
+
+    let context = BuildContext {
+        project_dir: config.dir.clone(),
+        workspace_dir: root.clone(),
+        output_dir: dir.join("out"),
+        target: gpui_cfg,
+        protocol_package: config.protocol_package.name.clone(),
+        protocol_path: config.protocol_package.dir.clone(),
+        protocol_module: compiled.protocol_module.clone(),
+        engine_package: config.engine_package.name.clone(),
+        engine_path: config.engine_package.dir.clone(),
+        engine_type: config.engine_type.clone(),
+        modules: Vec::new(),
+        framework: Framework::Path(root.join("crates")),
+        release: false,
+    };
+    let files = Gpui::MACOS.generate(&compiled.app, &context).unwrap();
+    let generated = files
+        .iter()
+        .find(|file| file.path == Path::new("app/src/ui.rs"))
+        .map(|file| String::from_utf8_lossy(&file.contents).into_owned())
+        .unwrap();
+
+    assert!(
+        generated.contains("hover_scale: Some((1.04, 1.04))")
+            && generated.contains("hover_motion: Some(M_SNAPPY)")
+            && generated.contains("hover_shadow: Some((16.0, 6.0, 0.24))")
+            && generated.contains("settle: Some(M_JELLY)"),
+        "poster_card style must emit hover_scale, hover_motion, hover_shadow, and settle:\n{generated}"
+    );
+    assert!(
+        generated.contains("hover_shadow: Some((14.0, 5.0, 0.2))"),
+        "shadow_only style must emit hover_shadow:\n{generated}"
+    );
+    assert_eq!(
+        generated.matches("b::stack_with(c,").count(),
+        1,
+        "only the Stack with hover scale must emit b::stack_with:\n{generated}"
+    );
+    assert!(
+        generated.contains("|c: &b::Ctx|"),
+        "b::stack_with must pass a closure taking &b::Ctx:\n{generated}"
+    );
+    assert_eq!(
+        generated.matches("b::stack(c,").count(),
+        2,
+        "Stacks without hover scale must keep emitting b::stack:\n{generated}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

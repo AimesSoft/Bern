@@ -5142,3 +5142,137 @@ pub fn app(app: autofocus::Client, windows: AppWindows, #[session] draft: Draft)
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn stack_hover_scale_and_shadow_generates_style_and_runtime_wiring() {
+    let protocol = r#"
+#[bern::protocol(namespace = "stack_hover", version = 1)]
+pub mod stack_hover {
+    use bern::prelude::*;
+
+    #[state]
+    pub struct State {
+        pub active: bool,
+    }
+
+    #[commands]
+    pub trait Commands {}
+}
+"#;
+    let ui = r#"
+use bern::prelude::*;
+use stack_hover_protocol::stack_hover;
+
+style! {
+    Stack.card {
+        corner: 12,
+        hover: scale(1.03, snappy) + shadow(14, y: 6, opacity: 0.18),
+        settle: jelly,
+    }
+}
+
+#[component]
+pub fn app(app: stack_hover::Client, windows: AppWindows) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Cards" }, initial: open) {
+                Stack(variant: card, enabled: app.active) {
+                    Text(content: tr! { "en" => "Card" })
+                }
+            }
+        }
+    }
+}
+"#;
+    let dir = std::env::temp_dir().join(format!("bern-compose-stack-hover-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for (package, source) in [
+        ("stack-hover-protocol", protocol),
+        ("stack-hover-ui", ui),
+        ("stack-hover-core", ""),
+    ] {
+        std::fs::create_dir_all(dir.join(package).join("src")).unwrap();
+        std::fs::write(
+            dir.join(package).join("Cargo.toml"),
+            format!("[package]\nname = \"{package}\"\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join(package).join("src/lib.rs"), source).unwrap();
+    }
+    std::fs::write(
+        dir.join("Bern.toml"),
+        "[app]\nid = \"stack_hover\"\nbundle_id = \"dev.bern.stackhover\"\nversion = \"0.1.0\"\nname = { \"en\" = \"Stack Hover\" }\n[languages]\nsupported = [\"en\"]\ndefault = \"en\"\n[protocol]\npackage = \"stack-hover-protocol\"\nsource = \"stack-hover-protocol/src/lib.rs\"\n[engine]\npackage = \"stack-hover-core\"\ntype = \"stack_hover_core::Engine\"\n[ui]\npackage = \"stack-hover-ui\"\nsources = [\"stack-hover-ui/src/lib.rs\"]\nroot = \"app\"\n[targets.android]\nplatform = \"android\"\n",
+    )
+    .unwrap();
+    let config = bern_compiler::config::load(&dir.join("Bern.toml")).unwrap();
+    let compiled = bern_compiler::compile(&config).unwrap();
+    let problems = ComposeAndroid.check(&compiled.app, &android(&config));
+    assert!(
+        problems.is_empty(),
+        "unexpected check problems: {problems:?}"
+    );
+
+    let kotlin =
+        bern_backend_compose::Generator::new(&compiled.app).generate("dev.bern.stackhover", 0);
+    assert!(
+        kotlin.contains("val stackCard = BernStyle(")
+            && kotlin.contains("corner = 12.0")
+            && kotlin.contains("hover = BernLook(scaleX = 1.03f, scaleY = 1.03f, shadowRadius = 14.0, shadowY = 6.0, shadowOpacity = 0.18, motion = BernMotion(")
+            && kotlin.contains("settle = BernMotion("),
+        "expected Stack.card hover scale + shadow + settle style:\n{kotlin}"
+    );
+    assert!(
+        kotlin.contains("BernStack(") && kotlin.contains("style = BernStyles.stackCard, enabled ="),
+        "expected BernStack invocation with style and enabled:\n{kotlin}"
+    );
+
+    let scene = include_str!("../templates/BernScene.kt");
+    let stack_start = scene.find("fun BernStack(").expect("BernStack definition");
+    let stack_end = scene[stack_start..]
+        .find("fun BernScaleBox(")
+        .map(|offset| stack_start + offset)
+        .unwrap();
+    let stack_fn = &scene[stack_start..stack_end];
+    let transform_idx = stack_fn
+        .find("surface = surface.bernTransform(look, motion)")
+        .expect("BernStack must apply bernTransform when style.hasTransform");
+    let shadow_idx = stack_fn
+        .find("surface = surface.bernShadow(look, motion, shape ?: RectangleShape)")
+        .expect("BernStack must apply bernShadow when style.hasShadow");
+    let clip_idx = stack_fn
+        .find("if (shape != null) surface = surface.clip(shape)")
+        .expect("BernStack must clip after transform and shadow");
+    assert!(
+        transform_idx < shadow_idx && shadow_idx < clip_idx,
+        "BernStack must apply transform and shadow before clip:\n{stack_fn}"
+    );
+    assert!(
+        stack_fn.contains("if (style.hover != null)")
+            && stack_fn.contains("val activeHover = enabled && interaction.hovered")
+            && stack_fn.contains("style.look(false, activeHover, false, enabled)")
+            && stack_fn.contains("if (style.hasTransform)")
+            && stack_fn.contains("if (style.hasShadow)"),
+        "BernStack must gate hover/transform/shadow cleanly on style declarations:\n{stack_fn}"
+    );
+
+    let features = include_str!("../templates/BernFeatures.kt");
+    let shadow_start = features
+        .find("fun Modifier.bernShadow(")
+        .expect("bernShadow definition");
+    let shadow_end = features[shadow_start..]
+        .find("fun BernContentButton(")
+        .map(|offset| shadow_start + offset)
+        .unwrap();
+    let shadow_fn = &features[shadow_start..shadow_end];
+    assert!(
+        !shadow_fn.contains("if (bernReduceMotion()) return this"),
+        "bernShadow must keep drawing static shadows when reduce motion is active:\n{shadow_fn}"
+    );
+    assert!(
+        shadow_fn.contains("if (bernReduceMotion())")
+            && shadow_fn.contains("if (radius <= 0f) return this")
+            && shadow_fn.contains("shadowElevation = radius * density"),
+        "bernShadow must draw static shadow elevation under reduce motion:\n{shadow_fn}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

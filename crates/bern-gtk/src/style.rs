@@ -514,28 +514,204 @@ pub(crate) fn reload() {
     });
 }
 
+fn look_has_transform(look: &Look) -> bool {
+    look.scale.is_some() || look.offset.is_some() || look.opacity.is_some()
+}
+
+/// Whether a stack surface needs an outer [`MotionBox`] wrapper: for
+/// geometric transforms (e.g. `hover: scale(...)`) or to cast a bare dynamic
+/// or rounded-corner shadow outside the stack's `Overflow::Hidden` clip.
+pub(crate) fn stack_needs_motion(style: &StyleDef) -> bool {
+    let has_transform =
+        look_has_transform(&style.base) || style.hover.as_ref().is_some_and(look_has_transform);
+    let has_bare_outer_shadow = style.bare()
+        && (style
+            .hover
+            .as_ref()
+            .is_some_and(|look| look.shadow.is_some())
+            || (style.corner.is_some() && style.base.shadow.is_some()));
+    has_transform || has_bare_outer_shadow
+}
+
+/// Resolved transform, shadow, and motion curve for a stack surface.
+struct StackEffective {
+    scale: (f64, f64),
+    offset: (f64, f64),
+    opacity: f64,
+    shadow: Option<Shadow>,
+    moving: Option<Curve>,
+}
+
+/// Effective transform, shadow, and motion curve for a stack surface at rest
+/// or while hovered.
+fn stack_effective(style: &StyleDef, hovered: bool) -> StackEffective {
+    let mut scale = (1.0, 1.0);
+    let mut offset = (0.0, 0.0);
+    let mut opacity = 1.0;
+    let mut shadow = style.base.shadow;
+    let mut moving = style.base.motion;
+    if !style.base.system && !style.base.quiet {
+        if let Some(value) = style.base.scale {
+            scale = value;
+        }
+        if let Some(value) = style.base.offset {
+            offset = value;
+        }
+        if let Some(value) = style.base.opacity {
+            opacity = value;
+        }
+    }
+    if hovered && let Some(hover) = style.hover.as_ref() {
+        if hover.shadow.is_some() {
+            shadow = hover.shadow;
+        }
+        if !hover.system && !hover.quiet {
+            if let Some(value) = hover.scale {
+                scale = value;
+            }
+            if let Some(value) = hover.offset {
+                offset = value;
+            }
+            if let Some(value) = hover.opacity {
+                opacity = value;
+            }
+            if hover.motion.is_some() {
+                moving = hover.motion;
+            }
+        }
+    }
+    StackEffective {
+        scale,
+        offset,
+        opacity,
+        shadow,
+        moving,
+    }
+}
+
 /// Show `style` on a surface: a stack's background, foreground and
 /// corners. The corners clip what the layers draw. Without a surface of
-/// its own, its shadow is cast by what its layers draw.
-pub(crate) fn surface(style: &'static StyleDef, widget: &crate::layout::Layers) {
+/// its own, its shadow is cast by what its layers draw. Returns the widget
+/// to place in the parent (either `widget` directly, or an outer
+/// [`MotionBox`] when transforms or outer bare shadows require one).
+pub(crate) fn surface(style: &'static StyleDef, widget: &crate::layout::Layers) -> gtk::Widget {
     pane_surface(style, widget);
-    if style.bare() {
-        widget.set_shadow(style.base.shadow);
+    let motion = stack_needs_motion(style).then(|| MotionBox::wrap(widget));
+    let bare = style.bare();
+    if bare {
+        if let Some(motion) = &motion {
+            widget.set_shadow(None);
+            motion.set_shadow(style.base.shadow);
+        } else {
+            widget.set_shadow(style.base.shadow);
+        }
     } else {
         widget.set_solid(true);
     }
+
+    let has_transform =
+        look_has_transform(&style.base) || style.hover.as_ref().is_some_and(look_has_transform);
+    let layer = if has_transform {
+        motion.as_ref().map(|motion| motion.layer("state"))
+    } else {
+        None
+    };
+
+    if let Some(layer) = &layer {
+        let rest = stack_effective(style, false);
+        layer.sx.set(rest.scale.0);
+        layer.sy.set(rest.scale.1);
+        layer.x.set(rest.offset.0);
+        layer.y.set(rest.offset.1);
+        layer.opacity.set(rest.opacity);
+    }
+
     if style.hover.is_some() {
         widget.set_solid(true);
-        let motion = gtk::EventControllerMotion::new();
-        let entered = widget.clone();
-        motion.connect_enter(move |_, _, _| {
-            if entered.can_target() {
-                entered.add_css_class("bern-hover");
+        let hovered = Rc::new(Cell::new(false));
+        let last: Rc<Cell<Option<Curve>>> = Rc::new(Cell::new(None));
+        let weak_widget = widget.downgrade();
+        let weak_motion = motion.as_ref().map(MotionBox::downgrade);
+        let apply_hover: Rc<dyn Fn(bool)> = Rc::new(move |want: bool| {
+            let Some(widget) = weak_widget.upgrade() else {
+                return;
+            };
+            let enabled = widget.can_target()
+                && widget.is_sensitive()
+                && !widget.state_flags().contains(gtk::StateFlags::INSENSITIVE);
+            let active = want && enabled;
+            if hovered.replace(active) == active {
+                return;
+            }
+            if active {
+                widget.add_css_class("bern-hover");
+            } else {
+                widget.remove_css_class("bern-hover");
+            }
+            let effective = stack_effective(style, active);
+            if bare {
+                if let Some(motion) = weak_motion.as_ref().and_then(|weak| weak.upgrade()) {
+                    motion.set_shadow(effective.shadow);
+                } else {
+                    widget.set_shadow(effective.shadow);
+                }
+            }
+            if let Some(layer) = &layer {
+                let curve = if crate::motion::reduced() {
+                    None
+                } else if active {
+                    if effective.moving.is_some() {
+                        last.set(effective.moving);
+                    }
+                    effective.moving.or(style.settle).or(last.get())
+                } else {
+                    style.settle.or(last.get())
+                };
+                let to = |spring: &crate::motion::Spring, value: f64| {
+                    if (spring.target() - value).abs() > f64::EPSILON {
+                        spring.to(value, curve, None);
+                    }
+                };
+                to(&layer.sx, effective.scale.0);
+                to(&layer.sy, effective.scale.1);
+                to(&layer.x, effective.offset.0);
+                to(&layer.y, effective.offset.1);
+                to(&layer.opacity, effective.opacity);
             }
         });
-        let left = widget.clone();
-        motion.connect_leave(move |_| left.remove_css_class("bern-hover"));
-        widget.add_controller(motion);
+
+        let controller = gtk::EventControllerMotion::new();
+        let on_enter = Rc::clone(&apply_hover);
+        controller.connect_enter(move |_, _, _| on_enter(true));
+        let on_leave = Rc::clone(&apply_hover);
+        controller.connect_leave(move |_| on_leave(false));
+        widget.add_controller(controller);
+
+        let on_target = Rc::clone(&apply_hover);
+        widget.connect_notify_local(Some("can-target"), move |widget, _| {
+            if !widget.can_target() {
+                on_target(false);
+            }
+        });
+        let on_sensitive = Rc::clone(&apply_hover);
+        widget.connect_notify_local(Some("sensitive"), move |widget, _| {
+            if !widget.is_sensitive() {
+                on_sensitive(false);
+            }
+        });
+        let on_flags = Rc::clone(&apply_hover);
+        widget.connect_state_flags_changed(move |widget, _| {
+            if widget.state_flags().contains(gtk::StateFlags::INSENSITIVE) {
+                on_flags(false);
+            }
+        });
+        let on_unmap = Rc::clone(&apply_hover);
+        widget.connect_unmap(move |_| on_unmap(false));
+    }
+
+    match motion {
+        Some(motion) => motion.upcast(),
+        None => widget.clone().upcast(),
     }
 }
 
@@ -884,5 +1060,135 @@ mod tests {
             ".bern-dyn-0, .bern-dyn-0 label, .bern-dyn-0 image { color: @window_fg_color; }"
         ));
         assert!(css.contains(".bern-dyn-1 > contents { background-color: rgb(10, 20, 30); }"));
+    }
+
+    #[test]
+    fn stack_hover_scale_and_shadow_gate_motion_wrapper_and_resolve_looks() {
+        let plain_card = StyleDef {
+            name: "stackPlain",
+            base: Look {
+                background: Some(Color::Role("surface.panel")),
+                ..Look::NONE
+            },
+            corner: Some(8.0),
+            padding: None,
+            size: None,
+            draws: true,
+            hover: Some(Look {
+                background: Some(Color::Role("fill.subtle")),
+                ..Look::NONE
+            }),
+            pressed: None,
+            selected: None,
+            focus: None,
+            disabled: None,
+            settle: None,
+        };
+        let static_bare_shadow = StyleDef {
+            name: "stackBareStatic",
+            base: Look {
+                shadow: Some((10.0, 2.0, 0.45)),
+                ..Look::NONE
+            },
+            corner: None,
+            padding: None,
+            size: None,
+            draws: false,
+            hover: None,
+            pressed: None,
+            selected: None,
+            focus: None,
+            disabled: None,
+            settle: None,
+        };
+        let poster_hover = StyleDef {
+            name: "stackPoster",
+            base: Look::NONE,
+            corner: Some(10.0),
+            padding: None,
+            size: None,
+            draws: false,
+            hover: Some(Look {
+                scale: Some((1.03, 1.03)),
+                shadow: Some((16.0, 6.0, 0.3)),
+                motion: Some((0.22, 0.85)),
+                ..Look::NONE
+            }),
+            pressed: None,
+            selected: None,
+            focus: None,
+            disabled: None,
+            settle: Some((0.22, 0.85)),
+        };
+        let surface_hover = StyleDef {
+            name: "stackSurfaceHover",
+            base: Look {
+                background: Some(Color::Role("surface.panel")),
+                shadow: Some((4.0, 1.0, 0.12)),
+                ..Look::NONE
+            },
+            corner: Some(12.0),
+            padding: None,
+            size: None,
+            draws: true,
+            hover: Some(Look {
+                scale: Some((1.02, 1.02)),
+                shadow: Some((18.0, 6.0, 0.28)),
+                motion: Some((0.22, 0.85)),
+                ..Look::NONE
+            }),
+            pressed: None,
+            selected: None,
+            focus: None,
+            disabled: None,
+            settle: Some((0.22, 0.85)),
+        };
+        let rounded_bare_shadow = StyleDef {
+            name: "stackRoundedBare",
+            base: Look {
+                shadow: Some((8.0, 2.0, 0.2)),
+                ..Look::NONE
+            },
+            corner: Some(10.0),
+            padding: None,
+            size: None,
+            draws: false,
+            hover: None,
+            pressed: None,
+            selected: None,
+            focus: None,
+            disabled: None,
+            settle: None,
+        };
+
+        assert!(!stack_needs_motion(&plain_card));
+        assert!(!stack_needs_motion(&static_bare_shadow));
+        assert!(stack_needs_motion(&poster_hover));
+        assert!(stack_needs_motion(&surface_hover));
+        assert!(stack_needs_motion(&rounded_bare_shadow));
+
+        let rest = stack_effective(&poster_hover, false);
+        assert_eq!(rest.scale, (1.0, 1.0));
+        assert_eq!(rest.shadow, None);
+
+        let hover = stack_effective(&poster_hover, true);
+        assert_eq!(hover.scale, (1.03, 1.03));
+        assert_eq!(hover.shadow, Some((16.0, 6.0, 0.3)));
+        assert_eq!(hover.moving, Some((0.22, 0.85)));
+
+        let surf_rest = stack_effective(&surface_hover, false);
+        assert_eq!(surf_rest.scale, (1.0, 1.0));
+        assert_eq!(surf_rest.shadow, Some((4.0, 1.0, 0.12)));
+
+        let surf_hover = stack_effective(&surface_hover, true);
+        assert_eq!(surf_hover.scale, (1.02, 1.02));
+        assert_eq!(surf_hover.shadow, Some((18.0, 6.0, 0.28)));
+
+        // A bare stack leaves hover shadows to MotionBox; a surfaced stack emits CSS box-shadow.
+        let css = sheet_for(&[poster_hover, surface_hover], &[], false);
+        assert!(!css.contains(".bern-style-stackPoster.bern-hover"));
+        assert!(css.contains(
+            ".bern-style-stackSurfaceHover.bern-hover { box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28); }"
+        ));
     }
 }

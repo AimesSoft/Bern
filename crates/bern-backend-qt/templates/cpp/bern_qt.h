@@ -1082,6 +1082,10 @@ void ApplyStyle(QQuickItem* item, Ctx const& ctx, StyleDef const* style,
 void ApplyShadow(QQuickItem* item, StyleDef const* style,
     bool hovered = false, bool pressed = false, bool selected = false,
     bool focused = false, bool disabled = false);
+bool ReducedMotion();
+int64_t PushReduceMotionHolder(bool active);
+void SetReduceMotionHolder(int64_t token, bool active);
+void PopReduceMotionHolder(int64_t token);
 std::optional<std::string> ResourceUrl(char const* name);
 bool Accepts(std::string const& url, char const* kind);
 std::function<void()> FocusOf(QQuickItem* item);

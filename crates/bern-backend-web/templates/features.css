@@ -232,13 +232,13 @@
    pointer targets, and actual controls/content keep receiving events. Using
    zero specificity (`:where`) lets explicit `pointer-events: none` rules
    (glow lights, rails, icon glyphs, placeholders, skeletons) win. */
-:where(.bern-layers :is(.bern-stack, .bern-layers, .bern-spacer):not(.bern-styled-look, .bern-pointer-target, [tabindex], [role="button"])) {
+:where(.bern-layers :is(.bern-stack, .bern-layers, .bern-spacer):not(.bern-styled-look, .bern-styled-hover, .bern-pointer-target, [tabindex], [role="button"])) {
   pointer-events: none;
 }
 
 :where(
-  .bern-layers :is(.bern-stack, .bern-layers, .bern-spacer):not(.bern-styled-look, .bern-pointer-target, [tabindex], [role="button"]) > :not(.bern-stack, .bern-layers, .bern-spacer),
-  .bern-layers :is(.bern-stack, .bern-layers, .bern-spacer):is(.bern-styled-look, .bern-pointer-target, [tabindex], [role="button"])
+  .bern-layers :is(.bern-stack, .bern-layers, .bern-spacer):not(.bern-styled-look, .bern-styled-hover, .bern-pointer-target, [tabindex], [role="button"]) > :not(.bern-stack, .bern-layers, .bern-spacer),
+  .bern-layers :is(.bern-stack, .bern-layers, .bern-spacer):is(.bern-styled-look, .bern-styled-hover, .bern-pointer-target, [tabindex], [role="button"])
 ):where(:not([inert], [inert] *)) {
   pointer-events: auto;
 }

@@ -3402,3 +3402,94 @@ pub fn app(app: stage::Client, windows: AppWindows, #[session] draft: Draft) -> 
         "{generated}"
     );
 }
+
+#[test]
+fn stack_hover_scale_and_shadow_generate_for_gtk() {
+    let ui = r#"
+use bern::prelude::*;
+
+style! {
+    Stack.poster {
+        corner: 10,
+        hover: scale(1.03, snappy) + shadow(16, y: 6, opacity: 0.3),
+        settle: snappy,
+    }
+    Stack.card {
+        background: surface.panel,
+        corner: 12,
+        shadow: shadow(4, y: 1, opacity: 0.12),
+        hover: background(fill.subtle) + scale(1.02, snappy) + shadow(18, y: 6, opacity: 0.28),
+        settle: snappy,
+    }
+}
+
+#[component]
+pub fn app(app: stage::Client, windows: AppWindows) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Hover Stack" }, initial: open) {
+                Column(gap: 12) {
+                    Stack(variant: poster) {
+                        Text(content: tr! { "en" => "Poster" })
+                    }
+                    Stack(variant: card) {
+                        Text(content: tr! { "en" => "Card" })
+                    }
+                }
+            }
+        }
+    }
+}
+"#;
+    let root = workspace();
+    let (config, compiled) = stage_project(
+        &root.join("target/bern-test/gtk-stack-hover-scale-shadow-src"),
+        ui,
+    );
+    let app = compiled.app.on_platform("linux");
+    let problems = GtkLinux.check(&app, &linux_target(&config));
+    assert!(problems.is_empty(), "{problems:?}");
+    let output = root.join("target/bern-test/gtk-stack-hover-scale-shadow");
+    let _ = std::fs::remove_dir_all(&output);
+    let context = stage_context(&config, &compiled, &output);
+    let files = GtkLinux.generate(&app, &context).unwrap();
+    let generated = String::from_utf8(
+        files
+            .iter()
+            .find(|f| f.path == Path::new("app/src/ui.rs"))
+            .unwrap()
+            .contents
+            .clone(),
+    )
+    .unwrap();
+    for expected in [
+        "name: \"stackPoster\"",
+        "scale: Some((1.03, 1.03))",
+        "motion: Some(M_SNAPPY)",
+        "shadow: Some((16.0, 6.0, 0.3))",
+        "settle: Some(M_SNAPPY)",
+        "name: \"stackCard\"",
+        "scale: Some((1.02, 1.02))",
+        "shadow: Some((18.0, 6.0, 0.28))",
+    ] {
+        assert!(
+            generated.contains(expected),
+            "GTK Stack hover generation lacks `{expected}`:\n{generated}"
+        );
+    }
+    let gtk_style = include_str!("../../bern-gtk/src/style.rs");
+    for expected in [
+        "pub(crate) fn stack_needs_motion(",
+        "MotionBox::wrap(widget)",
+        "motion.set_shadow(effective.shadow);",
+        "crate::motion::reduced()",
+        "connect_notify_local(Some(\"can-target\")",
+        "connect_notify_local(Some(\"sensitive\")",
+        "gtk::StateFlags::INSENSITIVE",
+    ] {
+        assert!(
+            gtk_style.contains(expected),
+            "bern-gtk style.rs lacks `{expected}`"
+        );
+    }
+}

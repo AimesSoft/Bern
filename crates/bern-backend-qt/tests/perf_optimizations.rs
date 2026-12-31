@@ -459,7 +459,7 @@ fn layers_background_isolation_wrapper_forwarding_and_frame_sink_ffi() {
     }
     for expected in [
         "relayoutMounted",
-        "ApplyShadow(weak, props.style, hovered);",
+        "ApplyShadow(weak, props.style, hovered, false, false, false, !enabled);",
         "weakSv->setImplicitHeight(ih);",
         "sv->setProperty(\"bernFillH\", !horizontal || both);",
         "inner->isolatesParentLayout = true;",
