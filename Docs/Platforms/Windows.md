@@ -110,6 +110,7 @@ Useful debugging environment variables:
 - **WebView**: `WebPage` uses WebView2 when `webview = true` is set on the target.
 - **Markdown**: Inline Markdown (`Text(markdown)`) strips markup to plain text on Windows.
 - **Menu bar**: `MenuBar` renders as a native WinUI 3 / XAML Islands `MenuBar` on the primary standard window (secondary, dialog, utility, and settings windows do not mount it). On WinUI 3, when the primary window declares `chrome: unified`, the `MenuBar` merges directly into the native `TitleBar` strip alongside the icon, page tools, drag area, and caption buttons; otherwise (and on XAML Islands) it appears as a dedicated row above the content.
+- **Secrets**: `bern::secrets` encrypts each secret with per-user Windows DPAPI (`CryptProtectData`, bound to the application ID and key name via `OptionalEntropy`) and writes the ciphertext atomically under `%LOCALAPPDATA%\<bundle_id>\bern-credentials\`. This removes Windows Credential Manager's 2560-byte blob limit for larger payloads (such as cookies or multi-account credentials) with no prompts, while lazily migrating and cleaning up older Windows Credential Manager entries on read, write, and delete.
 - **Native views**: Co-located WinUI 3 / C++ views mount via `NativeView(windows: "...")`. See [Native views](../Topics/Native-Views.md).
 
 ## Packaging and signing
