@@ -3481,7 +3481,7 @@ pub fn app(app: stage::Client, windows: AppWindows) -> impl View {
     for expected in [
         "pub(crate) fn stack_needs_motion(",
         "MotionBox::wrap(widget)",
-        "motion.set_shadow(shadow);",
+        "motion.set_shadow(effective.shadow);",
         "crate::motion::reduced()",
         "connect_notify_local(Some(\"can-target\")",
         "connect_notify_local(Some(\"sensitive\")",
