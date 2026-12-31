@@ -398,7 +398,7 @@ def replace_manifest_versions(text: str, new_version: str, *, is_kit: bool = Fal
                 rf"\g<1>{new_version}\3",
                 line,
             )
-        if re.match(r"^\s*bern(?:-[a-z0-9_]+)?\s*=\s*\{", line):
+        if re.match(r"^\s*bern(?:-[a-z0-9_]+)*\s*=\s*\{", line):
             line = re.sub(
                 r'(version\s*=\s*"=?)(\d+\.\d+\.\d+)(")',
                 rf'\g<1>{new_version}\3',
@@ -441,7 +441,7 @@ def verify_versions(root: pathlib.Path, expected_version: str) -> list[str]:
     for rel in ["Cargo.toml", *STANDALONE_MANIFESTS]:
         text = (root / rel).read_text(encoding="utf-8")
         for lineno, line in enumerate(text.splitlines(), 1):
-            if re.match(r"^\s*bern(?:-[a-z0-9_]+)?\s*=\s*\{", line):
+            if re.match(r"^\s*bern(?:-[a-z0-9_]+)*\s*=\s*\{", line):
                 m = re.search(r'version\s*=\s*"([^"]+)"', line)
                 if m and m.group(1) != f"={expected_version}":
                     errors.append(
