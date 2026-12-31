@@ -1055,19 +1055,31 @@ inline void DrawMarks(controls::TextBlock const& block, controls::Canvas const& 
 
 /// A shadow below a control, as if lifted off the page: `radius` of blur,
 /// `y` down, black at `opacity`; drawn only outside the control's shape.
+/// Hosted inside an unclipped `Canvas` with explicit logical dimensions so a
+/// high-DPI `WriteableBitmap` never inflates its parent `Grid` during layout.
 struct ShadowImage {
+    controls::Canvas host;
     controls::Image image;
     double radius = 0, y = 0, opacity = 0, corner = 4;
     double width = 0, height = 0, scale = 1;
     media::Imaging::WriteableBitmap bitmap{nullptr};
+
+    ShadowImage() {
+        host.IsHitTestVisible(false);
+        image.IsHitTestVisible(false);
+        image.Stretch(media::Stretch::Fill);
+        host.Children().Append(image);
+    }
 
     double Pad() const { return radius * 2 + std::abs(y); }
 
     void Draw() {
         if (width <= 0 || height <= 0 || radius < 0) return;
         double pad = Pad();
+        double totalWidth = width + pad * 2;
+        double totalHeight = height + pad * 2;
         Draw::Surface surface;
-        if (!surface.Begin(width + pad * 2, height + pad * 2, scale)) return;
+        if (!surface.Begin(totalWidth, totalHeight, scale)) return;
         auto rect = D2D1::RectF(static_cast<float>(pad), static_cast<float>(pad + y), static_cast<float>(pad + width), static_cast<float>(pad + y + height));
         float r = static_cast<float>((std::min)({corner, width / 2, height / 2}));
         if (surface.context) {
@@ -1102,7 +1114,11 @@ struct ShadowImage {
         }
         auto previous = bitmap;
         if (surface.End(bitmap) && bitmap != previous) image.Source(bitmap);
-        image.Margin(xaml::Thickness{-pad, -pad, -pad, -pad});
+        image.Margin(xaml::Thickness{0, 0, 0, 0});
+        image.Width(totalWidth);
+        image.Height(totalHeight);
+        controls::Canvas::SetLeft(image, -pad);
+        controls::Canvas::SetTop(image, -pad);
     }
 };
 

@@ -2925,7 +2925,7 @@ inline void StyleButton(controls::Button const& button, xaml::UIElement const& m
 
     auto state = std::make_shared<StyleState>();
     auto initialized = std::make_shared<bool>(false);
-    auto changed = [weak = winrt::make_weak(moving), style, state, shadow, cast, selfShadowedIcon, defaultIconForeground, initialized] {
+    auto changed = [weak = winrt::make_weak(moving), weakButton = winrt::make_weak(button), style, state, shadow, cast, selfShadowedIcon, defaultIconForeground, initialized] {
         auto element = weak.get();
         if (!element) return;
         MoveTo(element, *style, *state);
@@ -2941,16 +2941,30 @@ inline void StyleButton(controls::Button const& button, xaml::UIElement const& m
                         cast->SetActive(true);
                         cast->Set(radius, y, opacity);
                     }
-                    if (shadow && (radius != shadow->radius || y != shadow->y || opacity != shadow->opacity)) {
-                        shadow->radius = radius;
-                        shadow->y = y;
-                        shadow->opacity = opacity;
-                        shadow->Draw();
+                    if (shadow) {
+                        bool sizeChanged = false;
+                        if (auto b = weakButton.get(); b && b.ActualWidth() > 0 && b.ActualHeight() > 0) {
+                            double nextWidth = b.ActualWidth();
+                            double nextHeight = b.ActualHeight();
+                            double nextScale = ScaleOf(b);
+                            if (nextWidth != shadow->width || nextHeight != shadow->height || nextScale != shadow->scale) {
+                                shadow->width = nextWidth;
+                                shadow->height = nextHeight;
+                                shadow->scale = nextScale;
+                                sizeChanged = true;
+                            }
+                        }
+                        if (sizeChanged || radius != shadow->radius || y != shadow->y || opacity != shadow->opacity || !shadow->bitmap) {
+                            shadow->radius = radius;
+                            shadow->y = y;
+                            shadow->opacity = opacity;
+                            shadow->Draw();
+                        }
                     }
                 } else if (cast) {
                     cast->SetActive(false);
                 }
-                xaml::UIElement shown = shadow ? xaml::UIElement(shadow->image) : xaml::UIElement(cast->host);
+                xaml::UIElement shown = shadow ? xaml::UIElement(shadow->host) : xaml::UIElement(cast->host);
                 double targetOpacity = look.shadow ? 1 : 0;
                 if (!*initialized) {
                     *initialized = true;
@@ -3017,10 +3031,8 @@ inline xaml::UIElement Shadowed(controls::Button const& button, StyleDef const* 
     }
     shadow = std::make_shared<ShadowImage>();
     shadow->corner = style->corner.value_or(4);
-    shadow->image.IsHitTestVisible(false);
-    shadow->image.Stretch(media::Stretch::Fill);
-    shadow->image.Visibility(xaml::Visibility::Collapsed);
-    wrapper.Children().InsertAt(0, shadow->image);
+    shadow->host.Visibility(xaml::Visibility::Collapsed);
+    wrapper.Children().InsertAt(0, shadow->host);
     button.SizeChanged([weak = std::weak_ptr<ShadowImage>(shadow), button = winrt::make_weak(button)](auto&&, xaml::SizeChangedEventArgs const& args) {
         auto image = weak.lock();
         auto control = button.get();
@@ -6873,10 +6885,8 @@ inline void Layers(Parent const& p, Ctx const& ctx, LayersProps props, Build con
                 if (boxShadow) {
                     shadowImage = std::make_shared<ShadowImage>();
                     shadowImage->corner = style->corner.value_or(0);
-                    shadowImage->image.IsHitTestVisible(false);
-                    shadowImage->image.Stretch(media::Stretch::Fill);
-                    shadowImage->image.Visibility(xaml::Visibility::Collapsed);
-                    wrapper.Children().InsertAt(0, shadowImage->image);
+                    shadowImage->host.Visibility(xaml::Visibility::Collapsed);
+                    wrapper.Children().InsertAt(0, shadowImage->host);
                     holder.SizeChanged([weak = std::weak_ptr<ShadowImage>(shadowImage), target = winrt::make_weak(holder)](auto&&, xaml::SizeChangedEventArgs const& args) {
                         auto image = weak.lock();
                         auto control = target.get();
@@ -6945,7 +6955,7 @@ inline void Layers(Parent const& p, Ctx const& ctx, LayersProps props, Build con
                     bool quiet = false, system = false;
                     auto look = Merged(*style, false, activeHover, false, false, false, quiet, system);
                     static Motion const fade{0.25, 1};
-                    xaml::UIElement shown = shadowImage ? xaml::UIElement(shadowImage->image) : xaml::UIElement(outerCast->host);
+                    xaml::UIElement shown = shadowImage ? xaml::UIElement(shadowImage->host) : xaml::UIElement(outerCast->host);
                     double targetOpacity = look.shadow ? 1.0 : 0.0;
                     if (!*shadowInitialized) {
                         *shadowInitialized = true;
@@ -6972,14 +6982,19 @@ inline void Layers(Parent const& p, Ctx const& ctx, LayersProps props, Build con
                             outerCast->Set(radius, y, opacity);
                         }
                         if (shadowImage) {
-                            if (shadowImage->width <= 0 || shadowImage->height <= 0) {
-                                if (auto h = weakHolder.get(); h && h.ActualWidth() > 0 && h.ActualHeight() > 0) {
-                                    shadowImage->width = h.ActualWidth();
-                                    shadowImage->height = h.ActualHeight();
-                                    shadowImage->scale = ScaleOf(h);
+                            bool sizeChanged = false;
+                            if (auto h = weakHolder.get(); h && h.ActualWidth() > 0 && h.ActualHeight() > 0) {
+                                double nextWidth = h.ActualWidth();
+                                double nextHeight = h.ActualHeight();
+                                double nextScale = ScaleOf(h);
+                                if (nextWidth != shadowImage->width || nextHeight != shadowImage->height || nextScale != shadowImage->scale) {
+                                    shadowImage->width = nextWidth;
+                                    shadowImage->height = nextHeight;
+                                    shadowImage->scale = nextScale;
+                                    sizeChanged = true;
                                 }
                             }
-                            if (radius != shadowImage->radius || y != shadowImage->y || opacity != shadowImage->opacity || !shadowImage->bitmap) {
+                            if (sizeChanged || radius != shadowImage->radius || y != shadowImage->y || opacity != shadowImage->opacity || !shadowImage->bitmap) {
                                 shadowImage->radius = radius;
                                 shadowImage->y = y;
                                 shadowImage->opacity = opacity;

@@ -11345,7 +11345,7 @@ pub fn app(app: hoverstack::Client, windows: AppWindows) -> impl View {
     let block = &widgets[start..end];
     for expected in [
         "auto wrapper = Wrap(holder);",
-        "wrapper.Children().InsertAt(0, shadowImage->image);",
+        "wrapper.Children().InsertAt(0, shadowImage->host);",
         "wrapper.Children().InsertAt(0, outerCast->host);",
         "MoveTo(moving, *style, effective);",
         "LayerTo(shown, \"state\", 0, 0, 1, 1, targetOpacity, &fade);",
@@ -11357,6 +11357,35 @@ pub fn app(app: hoverstack::Client, windows: AppWindows) -> impl View {
             "WinUI 3 Layers hover motion/shadow block lacks `{expected}`:\n{block}"
         );
     }
+    let drawing = include_str!("../templates/cpp/bern_ui_drawing.inl");
+    let shadow_start = drawing
+        .find("struct ShadowImage {")
+        .expect("ShadowImage struct");
+    let shadow_end = drawing[shadow_start..]
+        .find("struct ShadowedIconState")
+        .map(|offset| shadow_start + offset)
+        .expect("ShadowImage end");
+    let shadow_block = &drawing[shadow_start..shadow_end];
+    for expected in [
+        "controls::Canvas host;",
+        "host.Children().Append(image);",
+        "image.Margin(xaml::Thickness{0, 0, 0, 0});",
+        "image.Width(totalWidth);",
+        "image.Height(totalHeight);",
+        "controls::Canvas::SetLeft(image, -pad);",
+        "controls::Canvas::SetTop(image, -pad);",
+    ] {
+        assert!(
+            shadow_block.contains(expected),
+            "WinUI 3 ShadowImage lacks logical sizing / Canvas isolation `{expected}`:\n{shadow_block}"
+        );
+    }
+    assert!(
+        widgets.contains("wrapper.Children().InsertAt(0, shadow->host);")
+            && !widgets.contains("wrapper.Children().InsertAt(0, shadow->image);")
+            && !widgets.contains("wrapper.Children().InsertAt(0, shadowImage->image);"),
+        "WinUI 3 widgets must host ShadowImage via its zero-measure Canvas rather than inserting shadow image directly into wrapper Grid"
+    );
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&out_dir);
 }
