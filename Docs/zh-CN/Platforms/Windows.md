@@ -110,6 +110,7 @@ target\bern\windows\bin\tasks.exe window screenshot --output win.png
 - **网页视图**：在目标中开启 `webview = true` 后，`WebPage` 使用系统 WebView2。
 - **行内 Markdown**：`Text(markdown)` 在 Windows 上会去除标记并以纯文本显示。
 - **菜单栏**：`MenuBar` 在主标准窗口上渲染为原生 WinUI 3 / XAML Islands `MenuBar`（次级、对话框、工具与设置窗口不挂载）。在 WinUI 3 下，主窗口声明 `chrome: unified` 时会将原生 `MenuBar` 直接融合进 `TitleBar` 单层显示，与图标、页面工具、拖拽区和系统窗口按钮并排；其余情况与 XAML Islands 仍在内容区上方独立显示菜单栏行。
+- **凭据存储**：`bern::secrets` 使用当前用户级 Windows DPAPI（`CryptProtectData`，并通过 `OptionalEntropy` 绑定应用标识与键名）加密每条凭据，再原子写入 `%LOCALAPPDATA%\<bundle_id>\bern-credentials\`。这样既不弹窗、仍绑定本机当前 Windows 用户，又彻底解除 Windows 凭据管理器 2560 字节的体积上限（便于保存长 Cookie 或多账号凭据）；历史写入 Windows 凭据管理器的旧条目会在读取时自动懒迁移并清理，写入与删除时也会同步清理旧条目。
 - **原生视图**：可通过 `NativeView(windows: "...")` 挂载同仓的 WinUI 3 / C++ 视图。详见 [原生视图](../Topics/Native-Views.md)。
 
 ## 打包与签名
