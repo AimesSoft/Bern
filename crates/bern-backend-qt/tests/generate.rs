@@ -1615,3 +1615,29 @@ pub fn app(app: autofocus::Client, windows: AppWindows, #[session] draft: Draft)
     assert!(controls_cpp.contains("void AutoFocus(Ctx const& c, char const* id) {"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn escape_shortcut_fires_in_text_input_while_yielding_to_ime_and_visual_tree_popups() {
+    let windows_cpp = include_str!("../templates/cpp/bern_qt_windows.cpp");
+    assert!(
+        windows_cpp.contains("static bool HasOpenEscapePopup(QQuickWindow* window)")
+            && windows_cpp.contains("item->childItems()")
+            && windows_cpp.contains("current->children()")
+            && windows_cpp.contains("window->property(\"overlay\")")
+            && windows_cpp.contains("item->inherits(\"QQuickComboBox\")")
+            && windows_cpp.contains("obj->inherits(\"QQuickPopup\")")
+            && windows_cpp.contains("obj->inherits(\"QQuickToolTip\")")
+            && windows_cpp.contains("BernToolTip")
+            && windows_cpp.contains(
+                "obj->property(\"visible\").toBool() || obj->property(\"opened\").toBool()"
+            ),
+        "Qt 6 Escape popup guard must traverse visual childItems, QObject children, overlay, and ComboBox popups while excluding tooltips"
+    );
+    assert!(
+        windows_cpp.contains("bool plainEscape = mods == Qt::NoModifier && ke->key() == Qt::Key_Escape;")
+            && windows_cpp.contains("bool imeComposing = inTextInput && !focused->property(\"preeditText\").toString().isEmpty();")
+            && windows_cpp.contains("if (plainEscape && HasOpenEscapePopup(w->window))")
+            && windows_cpp.contains("if (inTextInput && (((!hasCommandMod || standardTextEdit) && !plainEscape) || (plainEscape && imeComposing)))"),
+        "Qt 6 shortcut filter must guard IME preeditText and open popups while allowing pure Escape in focused text inputs"
+    );
+}

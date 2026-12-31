@@ -1770,9 +1770,10 @@ inline void SearchPalette(Parent const& p, Ctx const& ctx, SearchProps props, Bu
         /// The field's rectangle and the panel's: left, top, width, height
         /// (the panel's most) and corner, in the layer.
         std::array<double, 5> from{}, to{};
-        bool started = false, closing = false;
+        bool started = false, closing = false, counted = false;
     };
     auto open = std::make_shared<Open>();
+    std::weak_ptr<bool> winAlive(win->life);
     auto close = std::make_shared<std::function<void()>>();
     // The panel where its springs stand: between the field and its place,
     // as tall as its results; its content shows once it has mostly grown
@@ -1830,7 +1831,14 @@ inline void SearchPalette(Parent const& p, Ctx const& ctx, SearchProps props, Bu
         double list = open->list ? open->list.ActualHeight() : 0;
         return (std::min)(open->to[3], 59 + list);
     };
-    *close = [open, place, shrink, weakEntry = winrt::make_weak(entry)] {
+    auto releaseCount = [open, win, winAlive] {
+        if (open->counted) {
+            open->counted = false;
+            if (!winAlive.expired() && win->openSearchPalettes > 0) --win->openSearchPalettes;
+        }
+    };
+    *close = [open, place, shrink, releaseCount, weakEntry = winrt::make_weak(entry)] {
+        releaseCount();
         if (!open->layer || open->closing) return;
         open->closing = true;
         auto finish = [open, weakEntry] {
@@ -1858,9 +1866,9 @@ inline void SearchPalette(Parent const& p, Ctx const& ctx, SearchProps props, Bu
         place();
         open->progress->To(0, shrink, finish);
     };
-    auto show = [open, close, place, measure, wanted, win, ctx, field, panelPrompt, results, submit, grow, follow, weakEntry = winrt::make_weak(entry)] {
+    auto show = [open, close, place, measure, wanted, win, winAlive, ctx, field, panelPrompt, results, submit, grow, follow, weakEntry = winrt::make_weak(entry)] {
         auto entry = weakEntry.get();
-        if (open->layer || !entry || !entry.XamlRoot() || !win) return;
+        if (open->layer || !entry || !entry.XamlRoot() || !win || winAlive.expired()) return;
         auto host = win->host ? win->host : win->root;
         if (!host) return;
         // What the open palette runs belongs to its own scope, ended when
@@ -2018,6 +2026,10 @@ inline void SearchPalette(Parent const& p, Ctx const& ctx, SearchProps props, Bu
             if (open->started && !open->closing && open->tall) open->tall->To(wanted(), follow);
         });
         host.Children().Append(layer);
+        if (!open->counted) {
+            open->counted = true;
+            ++win->openSearchPalettes;
+        }
     };
     if (iconEntry) {
         iconEntry.Click([show](auto&&, auto&&) { show(); });

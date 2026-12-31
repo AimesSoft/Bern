@@ -191,6 +191,9 @@ pub fn SearchPalette(
             let owner = Scope::detached();
             owner.run(|| {
                 untrack(|| {
+                    let modal_win = Rc::clone(ctx.win());
+                    modal_win.enter_modal();
+                    on_cleanup(move || modal_win.leave_modal());
                     bound.set(Value::Text(String::new()));
                     let frame = ModalFrame::above(ctx.win(), size.0, Some(size.1));
                     let card = gtk::Box::new(gtk::Orientation::Vertical, 0);

@@ -9793,6 +9793,7 @@ struct BernSearchPaletteHost<Content: View>: View {
     var fits = false
     @ViewBuilder let content: () -> Content
     @State private var palette = BernPaletteState()
+    @Environment(BernWindowContext.self) private var window: BernWindowContext?
     @Environment(\.colorScheme) private var scheme
     @BernReducedMotion private var reduceMotion
 
@@ -9811,6 +9812,14 @@ struct BernSearchPaletteHost<Content: View>: View {
         }
         .environment(palette)
         .onChange(of: reduceMotion, initial: true) { palette.reduceMotion = reduceMotion }
+        #if os(macOS)
+        .onChange(of: palette.presented, initial: true) { _, presented in
+            window?.searchPaletteOpen = presented
+        }
+        .onDisappear {
+            window?.searchPaletteOpen = false
+        }
+        #endif
     }
 
     /// The content under the palette, which covers it while presented.
@@ -12449,6 +12458,16 @@ enum BernPlainShortcutMonitor {
         return name.contains("WKContentView") || name.contains("WKWebView")
     }
 
+    static func hasMarkedText(in window: NSWindow?) -> Bool {
+        (window?.firstResponder as? NSTextInputClient)?.hasMarkedText() ?? false
+    }
+
+    static func hasOpenInteractiveChildWindow(in window: NSWindow?) -> Bool {
+        window?.childWindows?.contains(where: {
+            $0.isVisible && !$0.ignoresMouseEvents && !($0 is BernAttachedPanel)
+        }) ?? false
+    }
+
     private static func ownerContext(for eventWindow: NSWindow?) -> BernWindowContext? {
         guard let eventWindow else { return nil }
         let contexts = Array(BernHost.shared.windows.values)
@@ -12497,7 +12516,9 @@ enum BernPlainShortcutMonitor {
 
     private static func handle(_ event: NSEvent) -> Bool {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let mods = flags.intersection([.command, .control, .option, .shift])
         let isPlain = flags.isDisjoint(with: [.command, .control, .option])
+        let isPlainEscape = event.keyCode == 53 && mods.isEmpty
         let isPasteboardCmd = !isPlain && isStandardPasteboardCommand(event, flags: flags)
         // Modified shortcuts (Cmd/Ctrl/Option) normally route through AppKit's
         // key-equivalent dispatch ahead of focused buttons and keep native menu
@@ -12505,7 +12526,9 @@ enum BernPlainShortcutMonitor {
         // with the system Edit menu's `.pasteboard` group when no native text
         // control is focused, so dispatch enabled app-registered handlers here.
         guard isPlain || isPasteboardCmd else { return false }
-        guard !isTextEditing(in: event.window) else { return false }
+        if isTextEditing(in: event.window) {
+            guard isPlainEscape, !hasMarkedText(in: event.window) else { return false }
+        }
 
         let owner = ownerContext(for: event.window)
         guard canIntercept(event: event, owner: owner) else { return false }
@@ -12533,9 +12556,15 @@ enum BernPlainShortcutMonitor {
             return false
         }
 
-        // Let an open popover dismiss on Escape before any window Escape shortcut.
-        if event.keyCode == 53, let owner, !owner.popoverStack.isEmpty {
-            return false
+        // Let an open popover, search palette, or interactive popup child window
+        // dismiss on Escape before any window Escape shortcut.
+        if event.keyCode == 53 {
+            if let owner, !owner.popoverStack.isEmpty || owner.searchPaletteOpen {
+                return false
+            }
+            if hasOpenInteractiveChildWindow(in: event.window) {
+                return false
+            }
         }
         // Hold shortcuts own their own tap/hold lifecycle.
         if let owner, owner.holdShortcutMatchers.values.contains(where: { $0(event) }) {

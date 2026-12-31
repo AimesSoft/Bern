@@ -6290,3 +6290,85 @@ test("TextInput and Search autoFocus focus once on mount even when another contr
 
   scope.dispose();
 });
+
+test("Escape shortcut fires while a text input is focused, while plain keys, IME composition, and open overlays still yield", () => {
+  const { B, F, Element, document } = runtime();
+  const input = new Element("INPUT");
+  input.setAttribute("type", "search");
+  input.closest = (selector) => selector.includes("input") ? input : null;
+  const overlay = new Element("div");
+  const escEnabled = B.cell(true);
+  let escRuns = 0, spaceRuns = 0, letterRuns = 0, shiftEscRuns = 0, selectAllRuns = 0;
+  let openSearchResults = false, openCombobox = false, openDialog = false;
+
+  document.querySelector = (selector) => {
+    if (selector.includes(".bern-search-results:popover-open") && openSearchResults) return overlay;
+    if (selector.includes(".bern-combobox-list:not([hidden])") && openCombobox) return overlay;
+    if (selector.includes("dialog[open]") && openDialog) return overlay;
+    return null;
+  };
+
+  const scope = new B.Scope();
+  B.within(scope, () => {
+    F.KeyShortcut(null, {}, { key: "escape", enabled: () => escEnabled.get() }, () => escRuns++);
+    F.KeyShortcut(null, {}, { key: "shift+escape" }, () => shiftEscRuns++);
+    F.KeyShortcut(null, {}, { key: "space" }, () => spaceRuns++);
+    F.KeyShortcut(null, {}, { key: "k" }, () => letterRuns++);
+    F.KeyShortcut(null, {}, { key: "cmd+a" }, () => selectAllRuns++);
+  });
+
+  const dispatch = (init) => {
+    const event = {
+      target: input,
+      prevented: false,
+      stopped: false,
+      preventDefault() { this.prevented = true; },
+      stopPropagation() { this.stopped = true; },
+      ...init,
+    };
+    for (const listener of document.listeners.keydown ?? []) listener(event);
+    return event;
+  };
+
+  // Plain keys and standard text-edit shortcuts must still yield to the focused input.
+  assert.equal(dispatch({ key: " ", code: "Space" }).prevented, false);
+  assert.equal(dispatch({ key: "k", code: "KeyK" }).prevented, false);
+  assert.equal(dispatch({ key: "Escape", code: "Escape", shiftKey: true }).prevented, false);
+  assert.equal(dispatch({ key: "a", code: "KeyA", metaKey: true }).prevented, false);
+  assert.equal(spaceRuns, 0);
+  assert.equal(letterRuns, 0);
+  assert.equal(shiftEscRuns, 0);
+  assert.equal(selectAllRuns, 0);
+
+  // Active IME composition (either isComposing or keyCode 229) must consume Escape first.
+  assert.equal(dispatch({ key: "Escape", code: "Escape", isComposing: true }).prevented, false);
+  assert.equal(dispatch({ key: "Escape", code: "Escape", keyCode: 229 }).prevented, false);
+  assert.equal(escRuns, 0);
+
+  // Open search suggestions, combobox dropdown, or dialog/search palette must consume Escape first.
+  openSearchResults = true;
+  assert.equal(dispatch({ key: "Escape", code: "Escape" }).prevented, false);
+  openSearchResults = false;
+  openCombobox = true;
+  assert.equal(dispatch({ key: "Escape", code: "Escape" }).prevented, false);
+  openCombobox = false;
+  openDialog = true;
+  assert.equal(dispatch({ key: "Escape", code: "Escape" }).prevented, false);
+  openDialog = false;
+  assert.equal(escRuns, 0);
+
+  // Non-composing pure Escape with no open overlay fires the mounted Escape shortcut.
+  const fired = dispatch({ key: "Escape", code: "Escape" });
+  assert.equal(fired.prevented, true);
+  assert.equal(fired.stopped, true);
+  assert.equal(escRuns, 1);
+
+  // When no Escape shortcut is enabled, Escape passes through untouched for native input behavior.
+  escEnabled.set(false);
+  const passthrough = dispatch({ key: "Escape", code: "Escape" });
+  assert.equal(passthrough.prevented, false);
+  assert.equal(passthrough.stopped, false);
+  assert.equal(escRuns, 1);
+
+  scope.dispose();
+});

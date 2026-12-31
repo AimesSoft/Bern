@@ -3002,6 +3002,43 @@ inline bool HasOpenBlockingPopup(xaml::FrameworkElement const& scopeRoot) {
     return false;
 }
 
+/// Whether the focused editor or active XamlRoot currently has an open
+/// suggestion/dropdown popup (`AutoSuggestBox` suggestion list, `ComboBox`
+/// dropdown, or transient `FlyoutPresenter` such as search results) that
+/// should consume Escape before a window-level Escape shortcut fires.
+inline bool FocusedEditorHasOpenPopup(xaml::FrameworkElement const& scopeRoot) {
+    if (!scopeRoot || !scopeRoot.XamlRoot()) return false;
+    auto xamlRoot = scopeRoot.XamlRoot();
+    if (auto focused = xaml::Input::FocusManager::GetFocusedElement(xamlRoot)) {
+        if (auto node = focused.try_as<xaml::DependencyObject>()) {
+            for (xaml::DependencyObject current = node; current; current = media::VisualTreeHelper::GetParent(current)) {
+                if (auto suggest = current.try_as<controls::AutoSuggestBox>(); suggest && suggest.IsSuggestionListOpen()) {
+                    return true;
+                }
+                if (auto combo = current.try_as<controls::ComboBox>(); combo && combo.IsDropDownOpen()) {
+                    return true;
+                }
+                // An open ComboBox dropdown hosts its focused ComboBoxItem inside a
+                // separate PopupRoot whose visual parent chain does not reach ComboBox.
+                if (current.try_as<controls::ComboBoxItem>()) {
+                    return true;
+                }
+            }
+        }
+    }
+    for (auto const& popup : media::VisualTreeHelper::GetOpenPopupsForXamlRoot(xamlRoot)) {
+        if (!popup || !popup.IsOpen()) continue;
+        auto child = popup.Child();
+        if (!child) continue;
+        if (child.try_as<controls::FlyoutPresenter>()) return true;
+        auto cls = winrt::get_class_name(child);
+        if (std::wstring_view(cls).find(L"FlyoutPresenter") != std::wstring_view::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /// Dispatches mounted window/control and menu-bar shortcuts during tunneling
 /// `PreviewKeyDown` so focused buttons or menus do not swallow keys such as
 /// Space before the shortcut sees them.
@@ -3014,10 +3051,14 @@ inline bool DispatchWindowShortcut(Win* win, xaml::FrameworkElement const& scope
     if (fromPopover && targetKey == VirtualKey::Escape) return false;
     auto held = HeldModifiers();
     bool plain = (held & (VirtualKeyModifiers::Control | VirtualKeyModifiers::Menu)) == VirtualKeyModifiers::None;
+    // During active Windows IME composition, WinUI delivers VirtualKey::Process (229)
+    // instead of VirtualKey::Escape, so `plainEscape` stays false and IME cancels first.
+    bool plainEscape = held == VirtualKeyModifiers::None && targetKey == VirtualKey::Escape;
     bool standardTextEdit = held == VirtualKeyModifiers::Control &&
         (targetKey == VirtualKey::X || targetKey == VirtualKey::C || targetKey == VirtualKey::V || targetKey == VirtualKey::A);
     if (HasOpenBlockingPopup(scopeRoot)) return false;
-    if ((plain || standardTextEdit) && TextControlFocused(scopeRoot)) return false;
+    if (plainEscape && (win->openSearchPalettes > 0 || FocusedEditorHasOpenPopup(scopeRoot))) return false;
+    if ((plain || standardTextEdit) && !plainEscape && TextControlFocused(scopeRoot)) return false;
     // Active `Shortcut(hold:)` entries own their key's tap/hold lifecycle.
     for (auto const& hold : win->holdShortcuts) {
         if (hold && hold->key == targetKey && hold->modifiers == held && (!hold->active || hold->active())) {
