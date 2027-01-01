@@ -3890,6 +3890,7 @@ inline xaml::Style PresenterTheme(wchar_t const* target, std::string const& appe
         }
         wchar_t const* background = kind == L"MenuFlyoutPresenter" ? L"MenuFlyoutPresenterBackground" : kind == L"FlyoutPresenter" ? L"FlyoutPresenterBackground" : nullptr;
         wchar_t const* border = kind == L"MenuFlyoutPresenter" ? L"MenuFlyoutPresenterBorderBrush" : kind == L"FlyoutPresenter" ? L"FlyoutBorderThemeBrush" : nullptr;
+#if BERN_WINUI
         auto resources = xaml::Application::Current().Resources();
         auto lookup = [&](wchar_t const* name) -> winrt::Windows::Foundation::IInspectable {
             if (!name) return nullptr;
@@ -3899,14 +3900,24 @@ inline xaml::Style PresenterTheme(wchar_t const* target, std::string const& appe
         };
         if (auto value = lookup(background)) {
             style.Setters().Append(xaml::Setter(controls::Control::BackgroundProperty(), value));
-        } else if (!kWinUI && background) {
-            style.Setters().Append(xaml::Setter(controls::Control::BackgroundProperty(), RoleBrush("surface.raised", dark)));
         }
         if (auto value = lookup(border)) {
             style.Setters().Append(xaml::Setter(controls::Control::BorderBrushProperty(), value));
-        } else if (!kWinUI && border) {
+        }
+#else
+        // On Windows 10 XAML Islands, global ThemeDictionaries brushes resolve
+        // against the OS system theme rather than the presenter's RequestedTheme.
+        // Always assign explicit role brushes matching the requested dark/light mode.
+        if (background) {
+            style.Setters().Append(xaml::Setter(controls::Control::BackgroundProperty(), RoleBrush("surface.raised", dark)));
+        }
+        if (border) {
             style.Setters().Append(xaml::Setter(controls::Control::BorderBrushProperty(), RoleBrush("control.border", dark)));
         }
+        if (background || border) {
+            style.Setters().Append(xaml::Setter(controls::Control::ForegroundProperty(), RoleBrush("text.primary", dark)));
+        }
+#endif
     } catch (winrt::hresult_error const& error) {
         Report("styles: " + Utf8(error.message()));
     }
