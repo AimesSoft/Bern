@@ -2693,6 +2693,7 @@ inline void WireDragArea(Win* win, xaml::UIElement const& surface);
 inline void BeginPointerWindowDrag(Win& w);
 inline void EndPointerWindowDrag(Win& w, xaml::UIElement const& surface);
 inline bool IsPointerDragStillPressed(xaml::Input::PointerRoutedEventArgs const& args);
+inline void SnapFloatingWindowPos(Win const& win, int& x, int& y, int w, int h);
 inline void RepositionAttached(Win& host, bool forceZOrder = false);
 #if BERN_WINUI
 inline bool IsPointInCaptionButtons(Win const& win, winrt::Windows::Foundation::Point const& pt);

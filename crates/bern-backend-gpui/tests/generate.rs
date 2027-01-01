@@ -2557,6 +2557,7 @@ pub fn app(app: tool::Client, windows: AppWindows) -> impl View {
                 role: utility,
                 no_activate: true,
                 hide_on_deactivate: app.auto_hide,
+                snap_to_edges: app.auto_hide,
                 multi: true
             ) {
                 tool_view(windows: windows)
@@ -2674,14 +2675,35 @@ ui = "gpui"
         "b::window_command(c, b::WindowOp::Open, \"main\")",
         "b::window_command_keyed(c, b::WindowOp::Close, \"tool\", rt::plain(&c.window(\"key\")))",
         "pub(crate) fn window_tool_hide_on_deactivate(c: &b::Ctx) -> bool",
-        "has_drag_area: true, hide_on_deactivate: Some(window_tool_hide_on_deactivate), no_activate: true, multi: true",
-        "has_drag_area: false, hide_on_deactivate: None, no_activate: false, multi: false",
+        "pub(crate) fn window_tool_snap_to_edges(c: &b::Ctx) -> bool",
+        "has_drag_area: true, hide_on_deactivate: Some(window_tool_hide_on_deactivate), snap_to_edges: Some(window_tool_snap_to_edges), no_activate: true, multi: true",
+        "has_drag_area: false, hide_on_deactivate: None, snap_to_edges: None, no_activate: false, multi: false",
     ] {
         assert!(
             code.contains(expected),
             "GPUI floating tool / multi-window generation lacks `{expected}`:\n{code}"
         );
     }
+    let gpui_native = include_str!("../../bern-gpui/src/native.rs");
+    let gpui_windows = include_str!("../../bern-gpui/src/windows.rs");
+    for expected in [
+        "RawWindowHandle::Xcb(w), RawDisplayHandle::Xcb(d)",
+        "OnceLock<Option<XcbFns>>",
+        "libxcb.so.1",
+        "libxcb-randr.so.0",
+        "xcb_configure_window",
+        "libc::free(self.0.cast())",
+    ] {
+        assert!(
+            gpui_native.contains(expected),
+            "bern-gpui native.rs missing XCB edge-snap guard `{expected}`"
+        );
+    }
+    assert!(
+        gpui_windows.contains("last_window_bounds")
+            && gpui_windows.contains("origin != prev_origin && cur_size == prev_size"),
+        "bern-gpui windows.rs must gate edge snapping to pure move events"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 

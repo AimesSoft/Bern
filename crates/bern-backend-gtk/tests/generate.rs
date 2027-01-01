@@ -2892,6 +2892,7 @@ pub fn app(app: stage::Client, windows: AppWindows, #[session] draft: ToolDraft)
                 role: utility,
                 no_activate: true,
                 hide_on_deactivate: draft.auto_hide,
+                snap_to_edges: draft.auto_hide,
                 multi: true
             ) {
                 tool_view(windows: windows)
@@ -2937,8 +2938,8 @@ pub fn tool_view(windows: AppWindows, #[session] draft: ToolDraft) -> impl View 
         "b::toggle_fullscreen_keyed(c, \"tool\", &rt::plain(&V::Text(\"inspector\".into())))",
         "b::activate_window(c, \"main\")",
         "b::close_window_keyed(c, \"tool\", &rt::plain(&c.window(\"key\")))",
-        "has_drag_area: true, hide_on_deactivate: Some(|c: &b::Ctx| rt::truthy(&c.session(0, 0))), multi: true",
-        "has_drag_area: false, hide_on_deactivate: None, multi: false",
+        "has_drag_area: true, hide_on_deactivate: Some(|c: &b::Ctx| rt::truthy(&c.session(0, 0))), snap_to_edges: Some(|c: &b::Ctx| rt::truthy(&c.session(0, 0))), multi: true",
+        "has_drag_area: false, hide_on_deactivate: None, snap_to_edges: None, multi: false",
     ] {
         assert!(
             generated.contains(expected),

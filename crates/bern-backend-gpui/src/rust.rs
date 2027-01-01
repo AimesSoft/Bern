@@ -1325,6 +1325,7 @@ impl<'a> Generator<'a> {
             ("idle_enabled", &window.idle_enabled),
             ("keep_screen_on", &window.keep_screen_on),
             ("hide_on_deactivate", &window.hide_on_deactivate),
+            ("snap_to_edges", &window.snap_to_edges),
         ] {
             if let Some(expr) = expr {
                 out.push_str(&format!(
@@ -1595,7 +1596,7 @@ impl<'a> Generator<'a> {
                     .unwrap_or_else(|| "None".into());
                 let has_drag_area = app.window_has_drag_area(&window.id);
                 format!(
-                    "b::WindowDef {{ id: {}, title: {}, open: {}, settings: {}, utility: {}, dialog: {}, overlay: {overlay}, width: {}, height: {}, min_width: {}, min_height: {}, unified: {}, borderless: {}, resizable: {}, idle_after: {}, immersive: {}, idle_enabled: {}, keep_screen_on: {}, has_drag_area: {has_drag_area}, hide_on_deactivate: {}, no_activate: {}, multi: {}, close: {}, engine_fields: &[{}], content: window_{} }},",
+                    "b::WindowDef {{ id: {}, title: {}, open: {}, settings: {}, utility: {}, dialog: {}, overlay: {overlay}, width: {}, height: {}, min_width: {}, min_height: {}, unified: {}, borderless: {}, resizable: {}, idle_after: {}, immersive: {}, idle_enabled: {}, keep_screen_on: {}, has_drag_area: {has_drag_area}, hide_on_deactivate: {}, snap_to_edges: {}, no_activate: {}, multi: {}, close: {}, engine_fields: &[{}], content: window_{} }},",
                     string(&window.id),
                     string(&window.title.key),
                     window.initial == WindowInitial::Open && window.attach_to.is_none(),
@@ -1624,6 +1625,10 @@ impl<'a> Generator<'a> {
                     },
                     match window.hide_on_deactivate {
                         Some(_) => format!("Some(window_{}_hide_on_deactivate)", window.id),
+                        None => "None".into(),
+                    },
+                    match window.snap_to_edges {
+                        Some(_) => format!("Some(window_{}_snap_to_edges)", window.id),
                         None => "None".into(),
                     },
                     window.no_activate,

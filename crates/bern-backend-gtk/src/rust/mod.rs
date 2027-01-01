@@ -612,6 +612,12 @@ impl<'a> Generator<'a> {
                     .as_ref()
                     .map(|expr| format!("|c: &b::Ctx| {}", self.condition(expr))),
             );
+            let snap_to_edges = some(
+                window
+                    .snap_to_edges
+                    .as_ref()
+                    .map(|expr| format!("|c: &b::Ctx| {}", self.condition(expr))),
+            );
             let has_drag_area = app.window_has_drag_area(&window.id);
             let backdrop = some(
                 window
@@ -656,7 +662,7 @@ impl<'a> Generator<'a> {
                 .unwrap_or_else(|| "None".into());
             let reusable = self.window_is_reusable(window);
             out.line(format!(
-                "b::WindowDef {{ id: {}, title: {}, settings: {}, width: {}, height: {}, min_width: {}, min_height: {}, max_width: {}, max_height: {}, resizable: {resizable}, initial_open: {}, sessions: vec![{}], render: w_{}, close: {}, dialog: {}, utility: {}, overlay: {overlay}, unified: {}, borderless: {}, always_on_top: {always_on_top}, skip_taskbar: {}, backdrop: {backdrop}, appearance: {appearance}, dynamic_height: {dynamic_height}, persist_frame: {}, hover_leave_delay: {}, attach_to: {attach_to}, attach_edge: {attach_edge}, attach_gap: {}, attach_inset: {}, pass_through: {}, no_activate: {}, shown: {shown}, idle_after: {}, immersive: {immersive}, idle_enabled: {idle_enabled}, keep_screen_on: {keep_screen_on}, has_drag_area: {has_drag_area}, hide_on_deactivate: {hide_on_deactivate}, multi: {}, reusable: {reusable} }},",
+                "b::WindowDef {{ id: {}, title: {}, settings: {}, width: {}, height: {}, min_width: {}, min_height: {}, max_width: {}, max_height: {}, resizable: {resizable}, initial_open: {}, sessions: vec![{}], render: w_{}, close: {}, dialog: {}, utility: {}, overlay: {overlay}, unified: {}, borderless: {}, always_on_top: {always_on_top}, skip_taskbar: {}, backdrop: {backdrop}, appearance: {appearance}, dynamic_height: {dynamic_height}, persist_frame: {}, hover_leave_delay: {}, attach_to: {attach_to}, attach_edge: {attach_edge}, attach_gap: {}, attach_inset: {}, pass_through: {}, no_activate: {}, shown: {shown}, idle_after: {}, immersive: {immersive}, idle_enabled: {idle_enabled}, keep_screen_on: {keep_screen_on}, has_drag_area: {has_drag_area}, hide_on_deactivate: {hide_on_deactivate}, snap_to_edges: {snap_to_edges}, multi: {}, reusable: {reusable} }},",
                 string(&window.id),
                 string(&window.title.key),
                 window.role == WindowRole::Settings,

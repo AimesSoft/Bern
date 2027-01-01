@@ -848,24 +848,57 @@ static void RestorePersistedFrame(Win& win) {
     int w = e.value(QStringLiteral("width")).toInt();
     int h = e.value(QStringLiteral("height")).toInt();
     if (w > 40 && h > 40) {
+        win.restoringFrame = true;
+        win.snapHasLastTarget = true;
+        win.snapLastTarget = QPoint(x, y);
+        win.snapSuppressUntilMs = QDateTime::currentMSecsSinceEpoch() + 250;
         win.window->setGeometry(x, y, w, h);
+        win.restoringFrame = false;
     }
 }
 
-static void SnapWindowToScreenEdges(Win& win) {
-    if (!win.snapToEdgesActive || win.snapInProgress || !win.window || win.attachedHost) return;
-    if (!win.Def().borderless) return;
-    if (QGuiApplication::platformName().contains(QStringLiteral("wayland"), Qt::CaseInsensitive)) return;
-    if ((QGuiApplication::mouseButtons() & Qt::LeftButton) == 0) return;
+static void RepositionAttached(Win& host);
+
+static bool IsWaylandPlatform() {
+    return QGuiApplication::platformName().contains(QStringLiteral("wayland"), Qt::CaseInsensitive);
+}
+
+static QScreen* ScreenForWindowRect(QWindow const* window, QRect const& g) {
+    QPoint const center = g.center();
+    for (QScreen* candidate : QGuiApplication::screens()) {
+        if (candidate && candidate->geometry().contains(center)) return candidate;
+    }
+    if (window && window->screen()) return window->screen();
+    return QGuiApplication::primaryScreen();
+}
+
+static void ApplyPendingEdgeSnap(std::shared_ptr<Win> const& win) {
+    if (!win || win->closed || win->parked || win->restoringFrame || !win->window || win->attachedHost) return;
+    if (!win->snapToEdgesActive || !win->Def().borderless) return;
+    if (IsWaylandPlatform()) return;
+    if (win->window->windowStates() & (Qt::WindowFullScreen | Qt::WindowMaximized)) return;
+    // Do not fight an active X11 WM drag: wait briefly until the primary button is released,
+    // capped at ~30s so a stale X11 button state never polls forever.
+    if ((QGuiApplication::mouseButtons() & Qt::LeftButton) != 0) {
+        if (win->snapDeferCount < 500 && win->snapSettleTimer) {
+            ++win->snapDeferCount;
+            win->snapSettleTimer->start(60);
+        } else {
+            win->snapDeferCount = 0;
+        }
+        return;
+    }
+    win->snapDeferCount = 0;
     if ((QGuiApplication::keyboardModifiers() & Qt::AltModifier) != 0) return;
-    QScreen* screen = win.window->screen();
-    if (!screen) screen = QGuiApplication::primaryScreen();
+
+    QRect const g = win->window->geometry();
+    if (g.width() <= 0 || g.height() <= 0) return;
+    QScreen* screen = ScreenForWindowRect(win->window.data(), g);
     if (!screen) return;
 
     constexpr int kThresh = 14;
-    QRect g = win.window->geometry();
-    QRect avail = screen->availableGeometry();
-    QRect full = screen->geometry();
+    QRect const avail = screen->availableGeometry();
+    QRect const full = screen->geometry();
     auto snapAxis = [](int val, int const* targets, size_t n) {
         int best = val;
         int bestDist = kThresh + 1;
@@ -883,10 +916,36 @@ static void SnapWindowToScreenEdges(Win& win) {
     int nx = snapAxis(g.x(), xs, 4);
     int ny = snapAxis(g.y(), ys, 4);
     if (nx != g.x() || ny != g.y()) {
-        win.snapInProgress = true;
-        win.window->setPosition(nx, ny);
-        win.snapInProgress = false;
+        win->snapHasLastTarget = true;
+        win->snapLastTarget = QPoint(nx, ny);
+        win->snapSuppressUntilMs = QDateTime::currentMSecsSinceEpoch() + 250;
+        win->window->setPosition(nx, ny);
+        RepositionAttached(*win);
     }
+}
+
+static void ScheduleEdgeSnap(std::shared_ptr<Win> const& win) {
+    if (!win || win->closed || win->parked || win->restoringFrame || !win->window || win->attachedHost) return;
+    if (!win->snapToEdgesActive || !win->Def().borderless) return;
+    if (IsWaylandPlatform()) return;
+    if (win->window->windowStates() & (Qt::WindowFullScreen | Qt::WindowMaximized)) return;
+
+    qint64 const nowMs = QDateTime::currentMSecsSinceEpoch();
+    if (win->snapHasLastTarget && nowMs <= win->snapSuppressUntilMs) {
+        QPoint const pos = win->window->position();
+        if (pos == win->snapLastTarget) return;
+    }
+
+    if (!win->snapSettleTimer) {
+        win->snapSettleTimer = new QTimer(win->window.data());
+        win->snapSettleTimer->setSingleShot(true);
+        std::weak_ptr<Win> weakWin(win);
+        QObject::connect(win->snapSettleTimer, &QTimer::timeout, win->window.data(), [weakWin] {
+            if (auto w = weakWin.lock()) ApplyPendingEdgeSnap(w);
+        });
+    }
+    win->snapDeferCount = 0;
+    win->snapSettleTimer->start(80);
 }
 
 static void RepositionAttached(Win& host) {
@@ -943,6 +1002,7 @@ static void FinishClose(std::shared_ptr<Win> const& win, bool forceDestroy) {
             bern_window_closed(Host::handle, static_cast<uint32_t>(win->kind), win->generation);
         }
         std::erase_if(all, [&](std::shared_ptr<Win> const& item) { return item.get() == win.get(); });
+        if (win->snapSettleTimer) win->snapSettleTimer->stop();
         win->parked = true;
         win->focused = false;
         win->allowClose = false;
@@ -977,6 +1037,9 @@ static void FinishClose(std::shared_ptr<Win> const& win, bool forceDestroy) {
 
     if (win->surfaceTrimTimer) {
         win->surfaceTrimTimer->stop();
+    }
+    if (win->snapSettleTimer) {
+        win->snapSettleTimer->stop();
     }
     if (!wasParked) {
         SavePersistedFrame(*win);
@@ -1472,14 +1535,14 @@ Window {
     QObject::connect(qwin, &QQuickWindow::heightChanged, qwin, syncRootSize);
     QObject::connect(qwin, &QQuickWindow::xChanged, qwin, [weakWin] {
         if (auto w = weakWin.lock()) {
-            SnapWindowToScreenEdges(*w);
+            ScheduleEdgeSnap(w);
             RepositionAttached(*w);
             w->ScheduleReport();
         }
     });
     QObject::connect(qwin, &QQuickWindow::yChanged, qwin, [weakWin] {
         if (auto w = weakWin.lock()) {
-            SnapWindowToScreenEdges(*w);
+            ScheduleEdgeSnap(w);
             RepositionAttached(*w);
             w->ScheduleReport();
         }
@@ -1770,7 +1833,12 @@ Window {
                 w->hideOnDeactivateActive = d.hideOnDeactivate(rootCtx);
             }
             if (d.snapToEdges) {
-                w->snapToEdgesActive = d.snapToEdges(rootCtx);
+                bool wantSnap = d.snapToEdges(rootCtx);
+                w->snapToEdgesActive = wantSnap;
+                if (!wantSnap) {
+                    w->snapDeferCount = 0;
+                    if (w->snapSettleTimer) w->snapSettleTimer->stop();
+                }
             }
             if (d.immersive) {
                 w->immersive.Set(d.immersive(rootCtx));

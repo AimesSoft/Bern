@@ -123,6 +123,7 @@ pub(crate) fn button_clicks(
             return false;
         };
         toplevel.begin_move(&device, gtk::gdk::BUTTON_PRIMARY as i32, x, y, event.time());
+        crate::windows::schedule_x11_edge_snap_after_drag(&win);
         true
     };
     let Some(double) = double else {

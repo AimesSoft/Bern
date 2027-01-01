@@ -741,7 +741,11 @@ struct Win {
     bool alwaysOnTopActive = false;
     bool hideOnDeactivateActive = false;
     bool snapToEdgesActive = false;
-    bool snapInProgress = false;
+    bool restoringFrame = false;
+    bool snapHasLastTarget = false;
+    QPoint snapLastTarget;
+    qint64 snapSuppressUntilMs = 0;
+    int snapDeferCount = 0;
     bool hiddenByDeactivate = false;
     bool keepScreenOnRequested = false;
     bool screenInhibited = false;
@@ -759,6 +763,7 @@ struct Win {
 
     QPointer<QTimer> idleTimer;
     QPointer<QTimer> hoverLeaveTimer;
+    QPointer<QTimer> snapSettleTimer;
     std::vector<std::pair<QPointer<QQuickItem>, double>> idleAreas;
     std::function<void()> idleRest;
 

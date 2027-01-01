@@ -1851,7 +1851,7 @@ mod tests {
                     chrome: WindowChrome::Standard,
                     always_on_top: None,
                     hide_on_deactivate: None,
-            snap_to_edges: None,
+                    snap_to_edges: None,
                     skip_taskbar: false,
                     multi: false,
                     backdrop: None,

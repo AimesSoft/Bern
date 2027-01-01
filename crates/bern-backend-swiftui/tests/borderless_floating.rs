@@ -1715,3 +1715,100 @@ enum PanelRuntimeTest {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn snap_to_edges_wires_both_floating_panel_and_standard_window_behavior() {
+    let mut app = sample_app();
+    let mut floating_panel = app.windows.windows[1].clone();
+    floating_panel.id = "floating_panel".into();
+    floating_panel.no_activate = true;
+    floating_panel.snap_to_edges = Some(engine_bool(0));
+    app.windows.windows.push(floating_panel);
+
+    let mut plain_borderless = app.windows.windows[1].clone();
+    plain_borderless.id = "plain_borderless".into();
+    plain_borderless.no_activate = false;
+    plain_borderless.multi = false;
+    plain_borderless.snap_to_edges = Some(Expr {
+        kind: ExprKind::Literal {
+            value: Value::Bool(true),
+        },
+        ty: Type::Bool,
+    });
+    app.windows.windows.push(plain_borderless);
+
+    let root = workspace();
+    let dir = std::env::temp_dir().join(format!("bern-swiftui-snap-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let target_config = TargetConfig {
+        name: "macos".into(),
+        ui: Some("swiftui".into()),
+        platform: "macos".into(),
+        ..TargetConfig::default()
+    };
+    let context = BuildContext {
+        project_dir: root.clone(),
+        workspace_dir: root.clone(),
+        output_dir: dir.clone(),
+        target: target_config,
+        protocol_package: "demo_protocol".into(),
+        protocol_path: root.clone(),
+        protocol_module: "demo_protocol".into(),
+        engine_package: "demo_engine".into(),
+        engine_path: root.clone(),
+        engine_type: "demo_engine::Engine".into(),
+        modules: Vec::new(),
+        framework: Framework::Path(root.join("crates")),
+        release: false,
+    };
+    let files = SwiftUiMacos.generate(&app, &context).unwrap();
+    let combined: String = files
+        .iter()
+        .filter(|f| f.path.extension().and_then(|e| e.to_str()) == Some("swift"))
+        .filter_map(|f| std::str::from_utf8(&f.contents).ok())
+        .collect();
+    assert!(
+        combined.contains("BernFloatingPanelBehavior(")
+            && combined.contains("snapToEdges: bernEngine.pinned"),
+        "Floating panel behavior must forward reactive snapToEdges"
+    );
+    assert!(
+        combined.contains("BernWindowBehavior(") && combined.contains("snapToEdges: true"),
+        "Standard borderless BernWindowBehavior must forward snapToEdges"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let appkit = include_str!("../templates/BernAppKit.swift");
+    let style = include_str!("../templates/BernStyle.swift");
+    assert!(
+        !appkit.contains("guard isFloatingPanel, !styleMask.contains(.titled)"),
+        "BernAppKit must not restrict snap_to_edges to isFloatingPanel"
+    );
+    for expected in [
+        "var snapToEdgesEnabled = false",
+        "var isManualDragging = false",
+        "private var isSnappingToEdges = false",
+        "private var snapSettleAttempts = 0",
+        "func canSnapWindow(_ window: NSWindow) -> Bool",
+        "func applyEdgeSnapNow(_ window: NSWindow, kindID: String? = nil)",
+        "private func scheduleSnapSettleCheck(for window: NSWindow, kindID: String)",
+        "func noteWindowMovedForSnap(_ window: NSWindow, kindID: String)",
+        "static func finishEdgeSnap(for window: NSWindow)",
+        "context.platform.cancelPendingEdgeSnap()",
+        "private var didDrag = false",
+        "override func viewDidMoveToWindow()",
+        ".onChange(of: snapToEdges)",
+        "context.platform.snapToEdgesEnabled = wantSnap",
+        "context.platform.snapToEdgesEnabled = effectiveSnap",
+        "guard !NSEvent.modifierFlags.contains(.option) else { return nil }",
+    ] {
+        assert!(
+            appkit.contains(expected),
+            "BernAppKit.swift missing `{expected}`"
+        );
+    }
+    assert!(
+        style.contains("BernWindowPlatform.finishEdgeSnap(for: target)"),
+        "BernStyle.swift Button(window_drag:) must trigger finishEdgeSnap after performDrag"
+    );
+}

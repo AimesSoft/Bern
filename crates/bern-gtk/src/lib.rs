@@ -264,6 +264,8 @@ pub struct WindowDef {
     pub has_drag_area: bool,
     /// While true, hides this window when it loses focus.
     pub hide_on_deactivate: Option<fn(&Ctx) -> bool>,
+    /// While true, borderless windows magnetically snap to screen and work-area edges on X11.
+    pub snap_to_edges: Option<fn(&Ctx) -> bool>,
     /// Whether this window supports multiple runtime instances keyed by string.
     pub multi: bool,
     /// Whether this auxiliary window is eligible for hot reuse across close/reopen.

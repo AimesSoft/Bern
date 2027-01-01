@@ -191,6 +191,10 @@ pub(crate) struct Win {
     always_on_top: StdCell<Option<bool>>,
     /// Latest reactive `hide_on_deactivate` value.
     hide_on_deactivate: StdCell<bool>,
+    /// Latest reactive `snap_to_edges` value.
+    snap_to_edges: StdCell<bool>,
+    /// Active post-drag X11 edge-snap watcher timer, if any.
+    snap_timer: RefCell<Option<glib::SourceId>>,
     /// Whether this window is currently hidden because the application deactivated.
     pub(crate) hidden_by_deactivate: StdCell<bool>,
     /// Debounced timer for persisting window width (`persist_frame`).
@@ -212,6 +216,9 @@ pub(crate) struct Win {
 
 impl Drop for Win {
     fn drop(&mut self) {
+        if let Some(src) = self.snap_timer.borrow_mut().take() {
+            src.remove();
+        }
         let cookie = self.inhibit_cookie.replace(0);
         if cookie != 0
             && let Some(app) = host().application.get()
@@ -2029,6 +2036,362 @@ fn apply_x11_wm_state(
 ) {
 }
 
+/// Pure edge-snapping calculation shared across platforms and unit tests.
+pub(crate) fn compute_snapped_origin(
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    work: (i32, i32, i32, i32),
+    full: (i32, i32, i32, i32),
+    threshold: i32,
+) -> Option<(i32, i32)> {
+    if w <= 0 || h <= 0 || threshold <= 0 {
+        return None;
+    }
+    let snap_axis = |value: i32, targets: [i32; 4]| -> i32 {
+        let mut best = value;
+        let mut best_dist = threshold + 1;
+        for target in targets {
+            let dist = (value - target).abs();
+            if dist < best_dist {
+                best_dist = dist;
+                best = target;
+            }
+        }
+        best
+    };
+    let nx = snap_axis(x, [work.0, full.0, work.2 - w, full.2 - w]);
+    let ny = snap_axis(y, [work.1, full.1, work.3 - h, full.3 - h]);
+    (nx != x || ny != y).then_some((nx, ny))
+}
+
+#[cfg(unix)]
+enum X11SnapResult {
+    Defer,
+    Done,
+}
+
+/// Attempt to snap a borderless window to X11 monitor/work-area edges once the
+/// primary mouse button is released. Degrades to a no-op on Wayland or when
+/// Xlib symbols are unavailable.
+#[cfg(unix)]
+fn try_snap_x11_window(window: &adw::ApplicationWindow) -> X11SnapResult {
+    if window.is_fullscreen() || window.is_maximized() {
+        return X11SnapResult::Done;
+    }
+    let display = gtk::prelude::WidgetExt::display(window);
+    if !display.type_().name().contains("X11") {
+        return X11SnapResult::Done;
+    }
+    let Some(surface) = window.surface() else {
+        return X11SnapResult::Done;
+    };
+    if !surface.type_().name().contains("X11") {
+        return X11SnapResult::Done;
+    }
+
+    #[repr(C, align(8))]
+    struct XWindowAttributes {
+        x: libc::c_int,
+        y: libc::c_int,
+        width: libc::c_int,
+        height: libc::c_int,
+        _pad: [u8; 256],
+    }
+
+    type GetXDisplay = unsafe extern "C" fn(*mut libc::c_void) -> *mut libc::c_void;
+    type GetXid = unsafe extern "C" fn(*mut libc::c_void) -> libc::c_ulong;
+    type XDefaultRootWindowFn = unsafe extern "C" fn(*mut libc::c_void) -> libc::c_ulong;
+    type XDefaultScreenFn = unsafe extern "C" fn(*mut libc::c_void) -> libc::c_int;
+    type XDisplayWidthFn = unsafe extern "C" fn(*mut libc::c_void, libc::c_int) -> libc::c_int;
+    type XDisplayHeightFn = unsafe extern "C" fn(*mut libc::c_void, libc::c_int) -> libc::c_int;
+    type XQueryPointerFn = unsafe extern "C" fn(
+        *mut libc::c_void,
+        libc::c_ulong,
+        *mut libc::c_ulong,
+        *mut libc::c_ulong,
+        *mut libc::c_int,
+        *mut libc::c_int,
+        *mut libc::c_int,
+        *mut libc::c_int,
+        *mut libc::c_uint,
+    ) -> libc::c_int;
+    type XGetWindowAttributesFn = unsafe extern "C" fn(
+        *mut libc::c_void,
+        libc::c_ulong,
+        *mut XWindowAttributes,
+    ) -> libc::c_int;
+    type XTranslateCoordinatesFn = unsafe extern "C" fn(
+        *mut libc::c_void,
+        libc::c_ulong,
+        libc::c_ulong,
+        libc::c_int,
+        libc::c_int,
+        *mut libc::c_int,
+        *mut libc::c_int,
+        *mut libc::c_ulong,
+    ) -> libc::c_int;
+    type XInternAtomFn =
+        unsafe extern "C" fn(*mut libc::c_void, *const libc::c_char, libc::c_int) -> libc::c_ulong;
+    type XGetWindowPropertyFn = unsafe extern "C" fn(
+        *mut libc::c_void,
+        libc::c_ulong,
+        libc::c_ulong,
+        libc::c_long,
+        libc::c_long,
+        libc::c_int,
+        libc::c_ulong,
+        *mut libc::c_ulong,
+        *mut libc::c_int,
+        *mut libc::c_ulong,
+        *mut libc::c_ulong,
+        *mut *mut u8,
+    ) -> libc::c_int;
+    type XFreeFn = unsafe extern "C" fn(*mut libc::c_void) -> libc::c_int;
+    type XMoveWindowFn = unsafe extern "C" fn(
+        *mut libc::c_void,
+        libc::c_ulong,
+        libc::c_int,
+        libc::c_int,
+    ) -> libc::c_int;
+    type XFlushFn = unsafe extern "C" fn(*mut libc::c_void) -> libc::c_int;
+
+    const BUTTON1_MASK: libc::c_uint = 1 << 8;
+    const MOD1_MASK: libc::c_uint = 1 << 3;
+    const XA_CARDINAL: libc::c_ulong = 6;
+
+    unsafe fn sym(name: &std::ffi::CStr) -> Option<*mut libc::c_void> {
+        let ptr = unsafe { libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr()) };
+        (!ptr.is_null()).then_some(ptr)
+    }
+
+    // SAFETY: Symbols are resolved from already-loaded GTK4 / Xlib libraries in
+    // this process only when both display and surface are GdkX11 objects.
+    unsafe {
+        let (
+            Some(get_xdisplay_p),
+            Some(get_xid_p),
+            Some(root_p),
+            Some(screen_p),
+            Some(dw_p),
+            Some(dh_p),
+            Some(query_p),
+            Some(attr_p),
+            Some(trans_p),
+            Some(move_p),
+            Some(flush_p),
+        ) = (
+            sym(c"gdk_x11_display_get_xdisplay"),
+            sym(c"gdk_x11_surface_get_xid"),
+            sym(c"XDefaultRootWindow"),
+            sym(c"XDefaultScreen"),
+            sym(c"XDisplayWidth"),
+            sym(c"XDisplayHeight"),
+            sym(c"XQueryPointer"),
+            sym(c"XGetWindowAttributes"),
+            sym(c"XTranslateCoordinates"),
+            sym(c"XMoveWindow"),
+            sym(c"XFlush"),
+        )
+        else {
+            return X11SnapResult::Done;
+        };
+
+        let get_xdisplay = std::mem::transmute::<*mut libc::c_void, GetXDisplay>(get_xdisplay_p);
+        let get_xid = std::mem::transmute::<*mut libc::c_void, GetXid>(get_xid_p);
+        let x_root = std::mem::transmute::<*mut libc::c_void, XDefaultRootWindowFn>(root_p);
+        let x_screen = std::mem::transmute::<*mut libc::c_void, XDefaultScreenFn>(screen_p);
+        let x_dw = std::mem::transmute::<*mut libc::c_void, XDisplayWidthFn>(dw_p);
+        let x_dh = std::mem::transmute::<*mut libc::c_void, XDisplayHeightFn>(dh_p);
+        let x_query = std::mem::transmute::<*mut libc::c_void, XQueryPointerFn>(query_p);
+        let x_attr = std::mem::transmute::<*mut libc::c_void, XGetWindowAttributesFn>(attr_p);
+        let x_trans = std::mem::transmute::<*mut libc::c_void, XTranslateCoordinatesFn>(trans_p);
+        let x_move = std::mem::transmute::<*mut libc::c_void, XMoveWindowFn>(move_p);
+        let x_flush = std::mem::transmute::<*mut libc::c_void, XFlushFn>(flush_p);
+
+        let xdisplay = get_xdisplay(display.as_ptr().cast());
+        let xid = get_xid(surface.as_ptr().cast());
+        if xdisplay.is_null() || xid == 0 {
+            return X11SnapResult::Done;
+        }
+        let root = x_root(xdisplay);
+        let mut root_ret = 0;
+        let mut child_ret = 0;
+        let mut ptr_rx = 0;
+        let mut ptr_ry = 0;
+        let mut ptr_wx = 0;
+        let mut ptr_wy = 0;
+        let mut mask = 0;
+        if x_query(
+            xdisplay,
+            root,
+            &mut root_ret,
+            &mut child_ret,
+            &mut ptr_rx,
+            &mut ptr_ry,
+            &mut ptr_wx,
+            &mut ptr_wy,
+            &mut mask,
+        ) != 0
+        {
+            if (mask & BUTTON1_MASK) != 0 {
+                return X11SnapResult::Defer;
+            }
+            if (mask & MOD1_MASK) != 0 {
+                return X11SnapResult::Done;
+            }
+        }
+        let mut attrs = std::mem::MaybeUninit::<XWindowAttributes>::zeroed();
+        if x_attr(xdisplay, xid, attrs.as_mut_ptr()) == 0 {
+            return X11SnapResult::Done;
+        }
+        let attrs = attrs.assume_init();
+        let mut rx = 0;
+        let mut ry = 0;
+        let mut child = 0;
+        if x_trans(xdisplay, xid, root, 0, 0, &mut rx, &mut ry, &mut child) == 0 {
+            return X11SnapResult::Done;
+        }
+        let scale = window.scale_factor().max(1);
+        let mut full = {
+            let screen_idx = x_screen(xdisplay);
+            let fw = x_dw(xdisplay, screen_idx);
+            let fh = x_dh(xdisplay, screen_idx);
+            if fw <= 0 || fh <= 0 {
+                return X11SnapResult::Done;
+            }
+            (0, 0, fw, fh)
+        };
+        let cx = rx + attrs.width / 2;
+        let cy = ry + attrs.height / 2;
+        let monitors = display.monitors();
+        for idx in 0..monitors.n_items() {
+            if let Some(obj) = monitors.item(idx)
+                && let Ok(mon) = obj.downcast::<gtk::gdk::Monitor>()
+            {
+                let g = mon.geometry();
+                let ms = mon.scale_factor().max(1);
+                let mx0 = g.x() * ms;
+                let my0 = g.y() * ms;
+                let mx1 = mx0 + g.width() * ms;
+                let my1 = my0 + g.height() * ms;
+                if cx >= mx0 && cx < mx1 && cy >= my0 && cy < my1 {
+                    full = (mx0, my0, mx1, my1);
+                    break;
+                }
+            }
+        }
+        let mut work = full;
+        if let (Some(intern_p), Some(get_prop_p), Some(free_p)) = (
+            sym(c"XInternAtom"),
+            sym(c"XGetWindowProperty"),
+            sym(c"XFree"),
+        ) {
+            let x_intern = std::mem::transmute::<*mut libc::c_void, XInternAtomFn>(intern_p);
+            let x_get_prop =
+                std::mem::transmute::<*mut libc::c_void, XGetWindowPropertyFn>(get_prop_p);
+            let x_free = std::mem::transmute::<*mut libc::c_void, XFreeFn>(free_p);
+            let atom = x_intern(xdisplay, c"_NET_WORKAREA".as_ptr(), 1);
+            if atom != 0 {
+                let mut actual_type = 0;
+                let mut actual_format = 0;
+                let mut nitems = 0;
+                let mut bytes_after = 0;
+                let mut data: *mut u8 = std::ptr::null_mut();
+                if x_get_prop(
+                    xdisplay,
+                    root,
+                    atom,
+                    0,
+                    4,
+                    0,
+                    XA_CARDINAL,
+                    &mut actual_type,
+                    &mut actual_format,
+                    &mut nitems,
+                    &mut bytes_after,
+                    &mut data,
+                ) == 0
+                    && !data.is_null()
+                {
+                    if actual_format == 32 && nitems >= 4 {
+                        let vals = std::slice::from_raw_parts(data as *const libc::c_long, 4);
+                        let wx0 = vals[0] as i32;
+                        let wy0 = vals[1] as i32;
+                        let wx1 = wx0 + vals[2] as i32;
+                        let wy1 = wy0 + vals[3] as i32;
+                        let ix0 = full.0.max(wx0);
+                        let iy0 = full.1.max(wy0);
+                        let ix1 = full.2.min(wx1);
+                        let iy1 = full.3.min(wy1);
+                        if ix1 > ix0 && iy1 > iy0 {
+                            work = (ix0, iy0, ix1, iy1);
+                        }
+                    }
+                    x_free(data.cast());
+                }
+            }
+        }
+        let threshold = (14 * scale).max(8);
+        if let Some((nx, ny)) =
+            compute_snapped_origin(rx, ry, attrs.width, attrs.height, work, full, threshold)
+        {
+            x_move(xdisplay, xid, nx, ny);
+            x_flush(xdisplay);
+        }
+        X11SnapResult::Done
+    }
+}
+
+/// Watch for release of an X11 interactive move and snap the borderless window
+/// to screen/work-area edges if `snap_to_edges` is active. Safely no-ops on
+/// Wayland and non-Unix platforms.
+pub(crate) fn schedule_x11_edge_snap_after_drag(win: &Rc<Win>) {
+    #[cfg(unix)]
+    {
+        if win.closed.get() || !win.def().borderless || !win.snap_to_edges.get() {
+            return;
+        }
+        let display = gtk::prelude::WidgetExt::display(&win.window);
+        if !display.type_().name().contains("X11") {
+            return;
+        }
+        if let Some(prev) = win.snap_timer.borrow_mut().take() {
+            prev.remove();
+        }
+        let weak = Rc::downgrade(win);
+        let remaining = StdCell::new(750u32);
+        let source = glib::timeout_add_local(std::time::Duration::from_millis(40), move || {
+            let Some(win) = weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            if win.closed.get() || !win.snap_to_edges.get() {
+                win.snap_timer.borrow_mut().take();
+                return glib::ControlFlow::Break;
+            }
+            let left = remaining.get();
+            if left == 0 {
+                win.snap_timer.borrow_mut().take();
+                return glib::ControlFlow::Break;
+            }
+            remaining.set(left - 1);
+            match try_snap_x11_window(&win.window) {
+                X11SnapResult::Defer => glib::ControlFlow::Continue,
+                X11SnapResult::Done => {
+                    win.snap_timer.borrow_mut().take();
+                    glib::ControlFlow::Break
+                }
+            }
+        });
+        *win.snap_timer.borrow_mut() = Some(source);
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = win;
+    }
+}
+
 fn watch_hover(win: &Rc<Win>, leave_delay: Option<f64>) {
     let timer: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
     let motion = gtk::EventControllerMotion::new();
@@ -2246,6 +2609,7 @@ fn install_borderless_interactions(win: &Rc<Win>) {
                     y,
                     gesture.current_event_time(),
                 );
+                schedule_x11_edge_snap_after_drag(&win);
             }
         });
         win.window.add_controller(drag_click);
@@ -2376,6 +2740,9 @@ fn destroy_parked_win(win: &Rc<Win>) {
         source.remove();
     }
     if let Some(source) = win.persist_timer.borrow_mut().take() {
+        source.remove();
+    }
+    if let Some(source) = win.snap_timer.borrow_mut().take() {
         source.remove();
     }
     if let Some(scope) = &win.page_scope {
@@ -2635,6 +3002,8 @@ pub(crate) fn open_keyed(kind_id: &str, key: &str) -> Result<String, Failure> {
         target_height: StdCell::new((height > 0).then_some(height)),
         always_on_top: StdCell::new(None),
         hide_on_deactivate: StdCell::new(false),
+        snap_to_edges: StdCell::new(false),
+        snap_timer: RefCell::new(None),
         hidden_by_deactivate: StdCell::new(false),
         persist_timer: RefCell::new(None),
         size_apply_queued: StdCell::new(false),
@@ -2895,6 +3264,17 @@ pub(crate) fn open_keyed(kind_id: &str, key: &str) -> Result<String, Failure> {
                 tracked.hide_on_deactivate.set(on);
                 if !on && !tracked.closed.get() && tracked.hidden_by_deactivate.replace(false) {
                     tracked.window.set_visible(true);
+                }
+            });
+        }
+        if let Some(snap_to_edges) = def.snap_to_edges {
+            let at = ctx.clone();
+            let tracked = Rc::clone(&win);
+            effect(move || {
+                let on = snap_to_edges(&at);
+                tracked.snap_to_edges.set(on);
+                if !on && let Some(src) = tracked.snap_timer.borrow_mut().take() {
+                    src.remove();
                 }
             });
         }
@@ -3407,6 +3787,9 @@ fn park_reusable(win: &Rc<Win>) {
     if let Some(source) = win.persist_timer.borrow_mut().take() {
         source.remove();
     }
+    if let Some(source) = win.snap_timer.borrow_mut().take() {
+        source.remove();
+    }
     if win.def().persist_frame {
         let width = win
             .target_width
@@ -3484,6 +3867,9 @@ fn closed(win: &Rc<Win>) {
         source.remove();
     }
     if let Some(source) = win.persist_timer.borrow_mut().take() {
+        source.remove();
+    }
+    if let Some(source) = win.snap_timer.borrow_mut().take() {
         source.remove();
     }
     if win.def().persist_frame {
@@ -4543,6 +4929,7 @@ pub(crate) mod tests {
             keep_screen_on: None,
             has_drag_area: false,
             hide_on_deactivate: None,
+            snap_to_edges: None,
             multi: false,
             reusable: false,
         };
@@ -4683,6 +5070,7 @@ pub(crate) mod tests {
             keep_screen_on: None,
             has_drag_area,
             hide_on_deactivate: None,
+            snap_to_edges: None,
             multi: false,
             reusable: false,
         };
@@ -4693,6 +5081,20 @@ pub(crate) mod tests {
         assert!(!should_install_borderless_background_drag(&make(
             true, true
         )));
+        let work = (0, 28, 1920, 1040);
+        let full = (0, 0, 1920, 1080);
+        assert_eq!(
+            compute_snapped_origin(10, 38, 400, 120, work, full, 14),
+            Some((0, 28))
+        );
+        assert_eq!(
+            compute_snapped_origin(1512, 912, 400, 120, work, full, 14),
+            Some((1520, 920))
+        );
+        assert_eq!(
+            compute_snapped_origin(400, 400, 400, 120, work, full, 14),
+            None
+        );
         assert!(!should_install_borderless_background_drag(&make(
             false, false
         )));

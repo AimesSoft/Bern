@@ -8271,3 +8271,145 @@ pub trait CanvasCommands {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn window_snap_to_edges_parses_static_literal_and_dynamic_binding() {
+    let dir = std::env::temp_dir().join(format!("bern-snap-to-edges-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for (pkg, src) in [
+        (
+            "snap-protocol",
+            r#"
+#[bern::protocol(namespace = "snap", version = 1)]
+pub mod snap {
+    use bern::prelude::*;
+
+    #[state]
+    pub struct State {
+        pub snap_enabled: bool,
+    }
+
+    #[commands]
+    pub trait Commands {
+        fn noop(&mut self) -> Result<(), CommandError>;
+    }
+}
+"#,
+        ),
+        (
+            "snap-ui",
+            r#"
+use bern::prelude::*;
+use snap_protocol::snap;
+
+#[component]
+pub fn app(app: snap::Client, windows: AppWindows) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Main" }, initial: open) {
+                Text(content: tr! { "en" => "Main" })
+            }
+            Window(
+                id: static_tool,
+                title: tr! { "en" => "Static Tool" },
+                initial: closed,
+                chrome: borderless,
+                snap_to_edges: true
+            ) {
+                Text(content: tr! { "en" => "Static" })
+            }
+            Window(
+                id: dynamic_tool,
+                title: tr! { "en" => "Dynamic Tool" },
+                initial: closed,
+                chrome: borderless,
+                snap_to_edges: app.snap_enabled
+            ) {
+                Text(content: tr! { "en" => "Dynamic" })
+            }
+        }
+    }
+}
+"#,
+        ),
+        ("snap-core", ""),
+    ] {
+        std::fs::create_dir_all(dir.join(pkg).join("src")).unwrap();
+        std::fs::write(
+            dir.join(pkg).join("Cargo.toml"),
+            format!("[package]\nname = \"{pkg}\"\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join(pkg).join("src/lib.rs"), src).unwrap();
+    }
+    std::fs::write(
+        dir.join("Bern.toml"),
+        r#"
+[app]
+id = "snapdemo"
+bundle_id = "dev.bern.snapdemo"
+version = "0.1.0"
+name = { "en" = "Snap Demo" }
+
+[languages]
+supported = ["en"]
+default = "en"
+
+[protocol]
+package = "snap-protocol"
+source = "snap-protocol/src/lib.rs"
+
+[engine]
+package = "snap-core"
+type = "snap_core::Engine"
+
+[ui]
+package = "snap-ui"
+sources = ["snap-ui/src/lib.rs"]
+root = "app"
+"#,
+    )
+    .unwrap();
+
+    let cfg = config::load(&dir.join("Bern.toml")).unwrap();
+    let compiled = compile(&cfg).unwrap_or_else(|errs| panic!("compile failed: {errs:#?}"));
+
+    let main_win = compiled
+        .app
+        .windows
+        .windows
+        .iter()
+        .find(|w| w.id == "main")
+        .unwrap();
+    assert!(main_win.snap_to_edges.is_none());
+
+    let static_win = compiled
+        .app
+        .windows
+        .windows
+        .iter()
+        .find(|w| w.id == "static_tool")
+        .unwrap();
+    assert!(matches!(
+        static_win.snap_to_edges.as_ref().map(|e| &e.kind),
+        Some(bern_ir::ExprKind::Literal {
+            value: bern_protocol::Value::Bool(true)
+        })
+    ));
+
+    let dynamic_win = compiled
+        .app
+        .windows
+        .windows
+        .iter()
+        .find(|w| w.id == "dynamic_tool")
+        .unwrap();
+    assert!(matches!(
+        dynamic_win.snap_to_edges.as_ref().map(|e| &e.kind),
+        Some(bern_ir::ExprKind::Binding {
+            binding: bern_ir::Binding::Engine { field: 0, .. }
+        })
+    ));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

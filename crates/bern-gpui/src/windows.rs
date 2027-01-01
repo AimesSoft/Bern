@@ -1393,6 +1393,11 @@ impl Render for WindowView {
             self.win.applied_hides_on_deactivate.set(Some(false));
             crate::native::set_hides_on_deactivate(window, false);
         }
+        if let Some(snap_to_edges) = self.def.snap_to_edges {
+            self.win.snap_to_edges.set(snap_to_edges(&ctx));
+        } else {
+            self.win.snap_to_edges.set(false);
+        }
         // The application's icon follows the window set's choice, and the
         // menu bar's items read and write the primary window's state.
         let def = crate::host::host().def;
@@ -2753,8 +2758,83 @@ fn open_with_anchor(
             .detach();
             // Keep reported facts in sync when the user resizes or moves.
             let bnd_win = Rc::clone(&win);
+            let snap_handle = window.window_handle();
             cx.observe_window_bounds(window, move |_, window, cx| {
                 sync_keep_screen_on(&bnd_win, window);
+                let (cur_origin, pure_move) = if def.borderless && def.snap_to_edges.is_some() {
+                    let cur_origin = crate::native::current_window_origin(window);
+                    let bounds_size = window.bounds().size;
+                    let cur_size = (
+                        f32::from(bounds_size.width).round() as i32,
+                        f32::from(bounds_size.height).round() as i32,
+                    );
+                    let prev_bounds = bnd_win.last_window_bounds.get();
+                    if let Some(origin) = cur_origin {
+                        bnd_win.last_window_bounds.set(Some((origin, cur_size)));
+                    }
+                    let pure_move = matches!(
+                        (prev_bounds, cur_origin),
+                        (Some((prev_origin, prev_size)), Some(origin))
+                            if origin != prev_origin && cur_size == prev_size
+                    );
+                    (cur_origin, pure_move)
+                } else {
+                    (None, false)
+                };
+                if def.borderless
+                    && pure_move
+                    && bnd_win.snap_to_edges.get()
+                    && !window.is_fullscreen()
+                    && !window.is_maximized()
+                {
+                    let now = std::time::Instant::now();
+                    let echoed = bnd_win
+                        .snap_suppress_until
+                        .get()
+                        .is_some_and(|until| now <= until)
+                        && bnd_win.snap_last_target.get().is_some()
+                        && cur_origin == bnd_win.snap_last_target.get();
+                    if !echoed {
+                        let snap_gen = bnd_win.snap_generation.get().wrapping_add(1);
+                        bnd_win.snap_generation.set(snap_gen);
+                        let snap_win = Rc::clone(&bnd_win);
+                        cx.spawn(async move |_, cx| {
+                            cx.background_executor()
+                                .timer(std::time::Duration::from_millis(75))
+                                .await;
+                            for _ in 0..600 {
+                                let outcome = cx.update_window(snap_handle, |_, window, _| {
+                                    if snap_win.snap_generation.get() != snap_gen
+                                        || snap_win.cleaned_up.get()
+                                        || !snap_win.snap_to_edges.get()
+                                        || window.is_fullscreen()
+                                        || window.is_maximized()
+                                    {
+                                        return crate::native::EdgeSnapOutcome::Skip;
+                                    }
+                                    let res = crate::native::snap_window_to_edges(window);
+                                    if let crate::native::EdgeSnapOutcome::Snapped(nx, ny) = res {
+                                        snap_win.snap_last_target.set(Some((nx, ny)));
+                                        snap_win.snap_suppress_until.set(Some(
+                                            std::time::Instant::now()
+                                                + std::time::Duration::from_millis(250),
+                                        ));
+                                    }
+                                    res
+                                });
+                                match outcome {
+                                    Ok(crate::native::EdgeSnapOutcome::Defer) => {
+                                        cx.background_executor()
+                                            .timer(std::time::Duration::from_millis(50))
+                                            .await;
+                                    }
+                                    _ => break,
+                                }
+                            }
+                        })
+                        .detach();
+                    }
+                }
                 let prev_vis = bnd_win.last_facts.get().map(|f| f.visibility);
                 report_facts(&bnd_win, def, window, 1, false);
                 let now_vis = bnd_win.last_facts.get().map(|f| f.visibility);
