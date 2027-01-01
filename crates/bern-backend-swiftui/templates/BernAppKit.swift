@@ -936,6 +936,151 @@ final class BernWindowPlatform {
     var attachedPanels: [BernAttachedPanelController] = []
     /// Non-nil when this window is hosted by a standalone `BernFloatingPanelController`.
     weak var floatingPanel: BernFloatingPanelController? = nil
+    /// Whether `snap_to_edges` is currently active for this window.
+    var snapToEdgesEnabled = false
+    /// True while a `BernWindowDragAreaView` manual drag loop owns window movement.
+    var isManualDragging = false
+    /// Re-entrancy guard while applying an edge-snapped window origin.
+    private var isSnappingToEdges = false
+    /// Settle timer ensuring native background/performDrag moves snap cleanly on release.
+    private var snapSettleTimer: Timer? = nil
+    /// Remaining poll attempts before timing out a stuck settle timer (~30s at 60ms).
+    private var snapSettleAttempts = 0
+    /// One-shot mouse-up monitor catching the release of a native background drag.
+    private var snapMouseUpMonitor: Any? = nil
+
+    static func context(for window: NSWindow) -> BernWindowContext? {
+        BernHost.shared.windows.values.first(where: { $0.platform.nsWindow === window })
+    }
+
+    static func screen(for frame: NSRect, fallback: NSWindow?) -> NSScreen? {
+        let center = NSPoint(x: frame.midX, y: frame.midY)
+        if let containing = NSScreen.screens.first(where: { $0.frame.contains(center) }) {
+            return containing
+        }
+        var bestScreen: NSScreen? = nil
+        var bestArea: CGFloat = 0
+        for candidate in NSScreen.screens {
+            let intersection = candidate.frame.intersection(frame)
+            if !intersection.isNull {
+                let area = intersection.width * intersection.height
+                if area > bestArea {
+                    bestArea = area
+                    bestScreen = candidate
+                }
+            }
+        }
+        return bestScreen ?? fallback?.screen ?? NSScreen.main
+    }
+
+    static func snappedOrigin(
+        for frame: NSRect,
+        window: NSWindow? = nil,
+        threshold: CGFloat = 14
+    ) -> NSPoint? {
+        guard !NSEvent.modifierFlags.contains(.option) else { return nil }
+        guard let screen = screen(for: frame, fallback: window) else { return nil }
+        let visible = screen.visibleFrame
+        let full = screen.frame
+
+        func snapAxis(_ value: CGFloat, targets: [CGFloat]) -> CGFloat {
+            var best = value
+            var bestDist = threshold + 1
+            for target in targets {
+                let d = abs(value - target)
+                if d < bestDist {
+                    bestDist = d
+                    best = target
+                }
+            }
+            return best
+        }
+
+        let snappedX = snapAxis(frame.origin.x, targets: [
+            visible.minX, full.minX, visible.maxX - frame.width, full.maxX - frame.width
+        ])
+        let snappedY = snapAxis(frame.origin.y, targets: [
+            visible.minY, full.minY, visible.maxY - frame.height, full.maxY - frame.height
+        ])
+        if abs(snappedX - frame.origin.x) > 0.5 || abs(snappedY - frame.origin.y) > 0.5 {
+            return NSPoint(x: snappedX, y: snappedY)
+        }
+        return nil
+    }
+
+    func canSnapWindow(_ window: NSWindow) -> Bool {
+        snapToEdgesEnabled
+            && !window.styleMask.contains(.titled)
+            && !window.styleMask.contains(.fullScreen)
+            && !window.inLiveResize
+    }
+
+    func cancelPendingEdgeSnap() {
+        snapSettleTimer?.invalidate()
+        snapSettleTimer = nil
+        snapSettleAttempts = 0
+        if let monitor = snapMouseUpMonitor {
+            NSEvent.removeMonitor(monitor)
+            snapMouseUpMonitor = nil
+        }
+    }
+
+    func applyEdgeSnapNow(_ window: NSWindow, kindID: String? = nil) {
+        guard !isSnappingToEdges, canSnapWindow(window) else { return }
+        guard let target = Self.snappedOrigin(for: window.frame, window: window) else { return }
+        isSnappingToEdges = true
+        defer { isSnappingToEdges = false }
+        window.setFrameOrigin(target)
+        syncAttachedPanels()
+        if let kindID {
+            savePersistedFrameNow(window, kindID: kindID)
+        }
+    }
+
+    private func scheduleSnapSettleCheck(for window: NSWindow, kindID: String) {
+        snapSettleTimer?.invalidate()
+        snapSettleTimer = Timer.scheduledTimer(withTimeInterval: 0.06, repeats: false) {
+            [weak self, weak window] _ in
+            MainActor.assumeIsolated {
+                guard let self, let window, window.isVisible, self.canSnapWindow(window) else {
+                    self?.cancelPendingEdgeSnap()
+                    return
+                }
+                if (NSEvent.pressedMouseButtons & 1) == 0 {
+                    self.cancelPendingEdgeSnap()
+                    self.applyEdgeSnapNow(window, kindID: kindID)
+                } else if self.snapSettleAttempts > 0 {
+                    self.snapSettleAttempts -= 1
+                    self.scheduleSnapSettleCheck(for: window, kindID: kindID)
+                } else {
+                    self.cancelPendingEdgeSnap()
+                }
+            }
+        }
+    }
+
+    func noteWindowMovedForSnap(_ window: NSWindow, kindID: String) {
+        guard !isSnappingToEdges, !isManualDragging, canSnapWindow(window) else { return }
+        if (NSEvent.pressedMouseButtons & 1) != 0, snapMouseUpMonitor == nil {
+            snapMouseUpMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseUp) {
+                [weak self, weak window] event in
+                DispatchQueue.main.async {
+                    guard let self, let window else { return }
+                    self.cancelPendingEdgeSnap()
+                    self.applyEdgeSnapNow(window, kindID: kindID)
+                }
+                return event
+            }
+        }
+        snapSettleAttempts = 500
+        scheduleSnapSettleCheck(for: window, kindID: kindID)
+    }
+
+    static func finishEdgeSnap(for window: NSWindow) {
+        guard let ctx = context(for: window) else { return }
+        ctx.platform.cancelPendingEdgeSnap()
+        ctx.platform.applyEdgeSnapNow(window, kindID: ctx.persistFrameID)
+    }
 
     func syncAttachedPanels() {
         guard let window = nsWindow else { return }
@@ -1252,6 +1397,9 @@ extension BernWindowContext {
                     guard let self else { return }
                     switch name {
                     case NSWindow.didMoveNotification:
+                        if let window {
+                            self.platform.noteWindowMovedForSnap(window, kindID: self.persistFrameID)
+                        }
                         self.platform.syncAttachedPanels()
                         if let window { self.platform.schedulePersistFrame(window, kindID: self.persistFrameID) }
                         self.reportFacts()
@@ -1263,6 +1411,7 @@ extension BernWindowContext {
                         if let window { self.platform.savePersistedFrameNow(window, kindID: self.persistFrameID) }
                         self.reportFacts()
                     case NSWindow.willCloseNotification:
+                        self.platform.cancelPendingEdgeSnap()
                         if let window { self.platform.savePersistedFrameNow(window, kindID: self.persistFrameID) }
                         self.platform.hideAttachedPanelsForHostClose()
                         self.setHovered(false)
@@ -1287,6 +1436,9 @@ extension BernWindowContext {
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     guard let self else { return }
+                    if !(window?.isVisible ?? false) {
+                        self.platform.cancelPendingEdgeSnap()
+                    }
                     if let window, window.isVisible, !self.isAttached,
                        BernHost.shared.windows[self.instanceSlot] !== self
                     {
@@ -3037,6 +3189,7 @@ struct BernWindowBehavior: ViewModifier {
     var dynamicHeight: Double? = nil
     var alwaysOnTop: Bool? = nil
     var hideOnDeactivate: Bool? = nil
+    var snapToEdges: Bool? = nil
     var isUtility: Bool = false
     var hasDragArea: Bool = false
     var skipTaskbar: Bool = false
@@ -3128,6 +3281,7 @@ struct BernWindowBehavior: ViewModifier {
             }
             .onDisappear {
                 context.platform.onWindowFound = nil
+                context.platform.cancelPendingEdgeSnap()
                 monitor.stop()
                 screenWakeLock.stop()
                 syncPointerVisibility(false)
@@ -3151,6 +3305,7 @@ struct BernWindowBehavior: ViewModifier {
             .onChange(of: context.fullscreen) { _, _ in apply(attempts: 5, animateHeight: false) }
             .onChange(of: alwaysOnTop) { _, _ in apply(attempts: 5, animateHeight: false) }
             .onChange(of: hideOnDeactivate) { _, _ in apply(attempts: 5, animateHeight: false) }
+            .onChange(of: snapToEdges) { _, _ in apply(attempts: 5, animateHeight: false) }
             .onChange(of: resizable) { _, _ in apply(attempts: 5, animateHeight: false) }
             .onChange(of: dynamicHeight) { _, _ in apply(attempts: 5, animateHeight: true) }
     }
@@ -3273,6 +3428,12 @@ struct BernWindowBehavior: ViewModifier {
 
         if let hide = hideOnDeactivate {
             window.hidesOnDeactivate = hide
+        }
+
+        let wantSnap = snapToEdges ?? false
+        context.platform.snapToEdgesEnabled = wantSnap
+        if !wantSnap {
+            context.platform.cancelPendingEdgeSnap()
         }
 
         if skipTaskbar {
@@ -3908,12 +4069,14 @@ struct BernFloatingPanelSpec {
     var hoverLeaveDelay: Double? = nil
     var initialAlwaysOnTop: Bool? = nil
     var initialHideOnDeactivate: Bool? = nil
+    var initialSnapToEdges: Bool? = nil
 }
 
 /// Reactive runtime configuration forwarded from SwiftUI into a live floating panel.
 struct BernFloatingPanelDynamicConfig: Equatable {
     var alwaysOnTop: Bool? = nil
     var hideOnDeactivate: Bool? = nil
+    var snapToEdges: Bool? = nil
     var backdrop: String? = nil
     var appearance: String? = nil
     var dynamicHeight: Double? = nil
@@ -4417,6 +4580,7 @@ final class BernFloatingPanelController {
             return
         }
         if let panel {
+            context.platform.cancelPendingEdgeSnap()
             context.platform.savePersistedFrameNow(panel, kindID: context.persistFrameID)
             context.platform.hideAttachedPanelsForHostClose()
             context.setHovered(false)
@@ -4428,6 +4592,8 @@ final class BernFloatingPanelController {
 
     func cleanupAfterClose() {
         context.isReleased = true
+        context.platform.cancelPendingEdgeSnap()
+        context.platform.isManualDragging = false
         removeGlobalDismissMonitor()
         popoverAnchorButton?.highlight(false)
         popoverAnchorButton = nil
@@ -4573,6 +4739,11 @@ final class BernFloatingPanelController {
     private func applyConfiguration(on panel: BernFloatingPanel, animateHeight: Bool) {
         let effectiveAlwaysOnTop = dynamicConfig.alwaysOnTop ?? spec.initialAlwaysOnTop
         let effectiveHide = dynamicConfig.hideOnDeactivate ?? spec.initialHideOnDeactivate
+        let effectiveSnap = dynamicConfig.snapToEdges ?? spec.initialSnapToEdges ?? false
+        context.platform.snapToEdgesEnabled = effectiveSnap
+        if !effectiveSnap {
+            context.platform.cancelPendingEdgeSnap()
+        }
         let wantFloating = spec.isUtility || (effectiveAlwaysOnTop == true)
         if panel.isFloatingPanel != wantFloating {
             panel.isFloatingPanel = wantFloating
@@ -4674,6 +4845,7 @@ struct BernFloatingPanelBehavior: ViewModifier {
     var borderless: Bool = false
     var alwaysOnTop: Bool? = nil
     var hideOnDeactivate: Bool? = nil
+    var snapToEdges: Bool? = nil
     var backdrop: String? = nil
     var appearance: String? = nil
     var dynamicHeight: Double? = nil
@@ -4686,6 +4858,7 @@ struct BernFloatingPanelBehavior: ViewModifier {
         BernFloatingPanelDynamicConfig(
             alwaysOnTop: alwaysOnTop,
             hideOnDeactivate: hideOnDeactivate,
+            snapToEdges: snapToEdges,
             backdrop: backdrop,
             appearance: appearance,
             dynamicHeight: dynamicHeight,
@@ -5177,6 +5350,115 @@ final class BernEventMonitor {
 }
 
 /// `submit: clear`: the field gives the keyboard back to its window.
+/// Marks a region that drags its enclosing window without intercepting clicks
+/// on interactive SwiftUI controls placed above it.
+struct BernWindowDragArea: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .contentShape(Rectangle())
+            .background(BernWindowDragAreaView())
+    }
+}
+
+struct BernWindowDragAreaView: NSViewRepresentable {
+    func makeNSView(context: Context) -> DragView { DragView() }
+    func updateNSView(_ view: DragView, context: Context) {}
+
+    @MainActor
+    final class DragView: NSView {
+        override var mouseDownCanMoveWindow: Bool { true }
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+        private var manualDragging = false
+        private var didDrag = false
+        private var dragStartMouse = NSPoint.zero
+        private var dragStartOrigin = NSPoint.zero
+        private weak var draggingWindow: NSWindow? = nil
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window == nil, manualDragging {
+                if let prev = draggingWindow,
+                   let ctx = BernWindowPlatform.context(for: prev)
+                {
+                    ctx.platform.isManualDragging = false
+                }
+                manualDragging = false
+                didDrag = false
+                draggingWindow = nil
+            }
+        }
+
+        override func mouseDown(with event: NSEvent) {
+            guard let window else {
+                super.mouseDown(with: event)
+                return
+            }
+            if event.clickCount == 2 {
+                BernWindowPlatform.performTitlebarDoubleClick(on: window)
+                return
+            }
+            if let ctx = BernWindowPlatform.context(for: window),
+               ctx.platform.canSnapWindow(window)
+            {
+                ctx.platform.cancelPendingEdgeSnap()
+                ctx.platform.isManualDragging = true
+                manualDragging = true
+                didDrag = false
+                draggingWindow = window
+                dragStartMouse = NSEvent.mouseLocation
+                dragStartOrigin = window.frame.origin
+                return
+            }
+            window.performDrag(with: event)
+            BernWindowPlatform.finishEdgeSnap(for: window)
+        }
+
+        override func mouseDragged(with event: NSEvent) {
+            guard manualDragging, let window else {
+                super.mouseDragged(with: event)
+                return
+            }
+            let now = NSEvent.mouseLocation
+            let dx = now.x - dragStartMouse.x
+            let dy = now.y - dragStartMouse.y
+            if !didDrag && abs(dx) <= 0.5 && abs(dy) <= 0.5 {
+                return
+            }
+            didDrag = true
+            let rawOrigin = NSPoint(
+                x: dragStartOrigin.x + dx,
+                y: dragStartOrigin.y + dy
+            )
+            let proposedFrame = NSRect(origin: rawOrigin, size: window.frame.size)
+            let nextOrigin = BernWindowPlatform.snappedOrigin(for: proposedFrame, window: window) ?? rawOrigin
+            if abs(window.frame.origin.x - nextOrigin.x) > 0.5 || abs(window.frame.origin.y - nextOrigin.y) > 0.5 {
+                window.setFrameOrigin(nextOrigin)
+            }
+        }
+
+        override func mouseUp(with event: NSEvent) {
+            guard manualDragging else {
+                super.mouseUp(with: event)
+                return
+            }
+            let moved = didDrag
+            let targetWindow = window ?? draggingWindow
+            manualDragging = false
+            didDrag = false
+            draggingWindow = nil
+            if let targetWindow {
+                if let ctx = BernWindowPlatform.context(for: targetWindow) {
+                    ctx.platform.isManualDragging = false
+                }
+                if moved {
+                    BernWindowPlatform.finishEdgeSnap(for: targetWindow)
+                }
+            }
+        }
+    }
+}
+
 @MainActor
 func bernEndEditing() {
     NSApp.keyWindow?.makeFirstResponder(nil)
@@ -5256,39 +5538,6 @@ struct BernFocusRegionPress: NSViewRepresentable {
             monitor = nil
             swallowedRelease = nil
             swallowedDrag = nil
-        }
-    }
-}
-
-/// Marks a region that drags its enclosing window without intercepting clicks
-/// on interactive SwiftUI controls placed above it.
-struct BernWindowDragArea: ViewModifier {
-    func body(content: Content) -> some View {
-        content
-            .contentShape(Rectangle())
-            .background(BernWindowDragAreaView())
-    }
-}
-
-struct BernWindowDragAreaView: NSViewRepresentable {
-    func makeNSView(context: Context) -> DragView { DragView() }
-    func updateNSView(_ view: DragView, context: Context) {}
-
-    @MainActor
-    final class DragView: NSView {
-        override var mouseDownCanMoveWindow: Bool { true }
-        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-
-        override func mouseDown(with event: NSEvent) {
-            guard let window else {
-                super.mouseDown(with: event)
-                return
-            }
-            if event.clickCount == 2 {
-                BernWindowPlatform.performTitlebarDoubleClick(on: window)
-                return
-            }
-            window.performDrag(with: event)
         }
     }
 }

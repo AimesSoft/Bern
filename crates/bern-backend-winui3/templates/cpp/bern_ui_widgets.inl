@@ -2008,7 +2008,11 @@ struct ButtonWindowDragState {
         int nx = winOrigin.x + (now.x - origin.x);
         int ny = winOrigin.y + (now.y - origin.y);
         RECT cur{};
-        if (!GetWindowRect(win->hwnd, &cur) || cur.left != nx || cur.top != ny) {
+        bool hasCur = GetWindowRect(win->hwnd, &cur) != FALSE;
+        if (hasCur) {
+            WindowManager::SnapFloatingWindowPos(*win, nx, ny, cur.right - cur.left, cur.bottom - cur.top);
+        }
+        if (!hasCur || cur.left != nx || cur.top != ny) {
             SetWindowPos(win->hwnd, nullptr, nx, ny, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
         }
         return justStarted ? ButtonDragMove::Started : ButtonDragMove::Moved;

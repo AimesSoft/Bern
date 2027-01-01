@@ -8181,6 +8181,7 @@ private struct BernButtonWindowDrag: ViewModifier {
                            pressure: pressure
                        ) {
                         target.performDrag(with: dragEvent)
+                        BernWindowPlatform.finishEdgeSnap(for: target)
                     }
                     dragInFlight = false
                 }

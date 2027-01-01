@@ -1775,3 +1775,105 @@ pub fn app(app: hoverstack::Client, windows: AppWindows) -> impl View {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn qt_snap_to_edges_generates_and_uses_debounced_x11_snap() {
+    let dir = std::env::temp_dir().join(format!("bern-qt-snap-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for (pkg, src) in [
+        (
+            "snap-protocol",
+            r#"
+#[bern::protocol(namespace = "snap", version = 1)]
+pub mod snap {
+    use bern::prelude::*;
+
+    #[state]
+    pub struct State {
+        pub snap_enabled: bool,
+    }
+
+    #[commands]
+    pub trait Commands {
+        fn noop(&mut self) -> Result<(), CommandError>;
+    }
+}
+"#,
+        ),
+        (
+            "snap-ui",
+            r#"
+use bern::prelude::*;
+use snap_protocol::snap;
+
+#[component]
+pub fn app(app: snap::Client, windows: AppWindows) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Main" }, initial: open) {
+                Text(content: tr! { "en" => "Main" })
+            }
+            Window(
+                id: tool,
+                title: tr! { "en" => "Tool" },
+                initial: closed,
+                chrome: borderless,
+                snap_to_edges: app.snap_enabled
+            ) {
+                Text(content: tr! { "en" => "Tool" })
+            }
+        }
+    }
+}
+"#,
+        ),
+        ("snap-core", ""),
+    ] {
+        std::fs::create_dir_all(dir.join(pkg).join("src")).unwrap();
+        std::fs::write(
+            dir.join(pkg).join("Cargo.toml"),
+            format!("[package]\nname = \"{pkg}\"\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join(pkg).join("src/lib.rs"), src).unwrap();
+    }
+    std::fs::write(
+        dir.join("Bern.toml"),
+        "[app]\nid = \"snapqt\"\nbundle_id = \"dev.bern.snapqt\"\nversion = \"0.1.0\"\nname = { \"en\" = \"Snap Qt\" }\n[languages]\nsupported = [\"en\"]\ndefault = \"en\"\n[protocol]\npackage = \"snap-protocol\"\nsource = \"snap-protocol/src/lib.rs\"\n[engine]\npackage = \"snap-core\"\ntype = \"snap_core::Engine\"\n[ui]\npackage = \"snap-ui\"\nsources = [\"snap-ui/src/lib.rs\"]\nroot = \"app\"\n[targets.linux]\nplatform = \"linux\"\nui = \"qt\"\n",
+    )
+    .unwrap();
+    let config = bern_compiler::config::load(&dir.join("Bern.toml")).unwrap();
+    let compiled = bern_compiler::compile(&config).unwrap();
+    let app = compiled.app.on_platform("linux");
+    let problems = QtLinux.check(&app, &qt_target(vec![]));
+    assert!(problems.is_empty(), "{problems:?}");
+    let ui_inl = Generator::new(&app).interface();
+    assert!(
+        ui_inl.contains("w.snapToEdges = [](Ctx const& c) { return R::Truthy(c.Engine(0)); };"),
+        "Qt 6 window interface lacks snapToEdges binding:\n{ui_inl}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let header = include_str!("../templates/cpp/bern_qt.h");
+    let windows_cpp = include_str!("../templates/cpp/bern_qt_windows.cpp");
+    assert!(header.contains("QPointer<QTimer> snapSettleTimer;"));
+    assert!(header.contains("qint64 snapSuppressUntilMs = 0;"));
+    assert!(header.contains("int snapDeferCount = 0;"));
+    assert!(header.contains("bool restoringFrame = false;"));
+    for expected in [
+        "static bool IsWaylandPlatform()",
+        "static void ApplyPendingEdgeSnap(",
+        "static void ScheduleEdgeSnap(",
+        "win.restoringFrame = true;",
+        "win->snapDeferCount < 500",
+        "win->snapSuppressUntilMs = QDateTime::currentMSecsSinceEpoch() + 250;",
+        "if (pos == win->snapLastTarget) return;",
+        "(QGuiApplication::keyboardModifiers() & Qt::AltModifier) != 0",
+        "ScheduleEdgeSnap(w);",
+    ] {
+        assert!(
+            windows_cpp.contains(expected),
+            "bern_qt_windows.cpp missing `{expected}`"
+        );
+    }
+}

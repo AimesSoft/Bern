@@ -132,6 +132,16 @@ pub struct Win {
     pub(crate) applied_hides_on_deactivate: Cell<Option<bool>>,
     /// Whether this window is currently hidden because the application deactivated.
     pub(crate) hidden_by_deactivate: Cell<bool>,
+    /// `snap_to_edges` holds.
+    pub(crate) snap_to_edges: Cell<bool>,
+    /// Generation counter for debounced edge-snap settling tasks.
+    pub(crate) snap_generation: Cell<u64>,
+    /// Last snapped origin applied by this window (suppresses async echo loops).
+    pub(crate) snap_last_target: Cell<Option<(i32, i32)>>,
+    /// Expiration timestamp of the async echo suppression window.
+    pub(crate) snap_suppress_until: Cell<Option<std::time::Instant>>,
+    /// Last observed `(origin, size)` pair so edge snapping only runs on pure moves.
+    pub(crate) last_window_bounds: Cell<Option<((i32, i32), (i32, i32))>>,
     /// Pending close confirmation dialog, if the window asked before closing.
     pub(crate) pending_close: RefCell<Option<crate::windows::PendingClose>>,
     pub(crate) close_decision_key: Cell<Option<&'static str>>,
@@ -210,6 +220,11 @@ impl Win {
             hide_on_deactivate: Cell::new(false),
             applied_hides_on_deactivate: Cell::new(None),
             hidden_by_deactivate: Cell::new(false),
+            snap_to_edges: Cell::new(false),
+            snap_generation: Cell::new(0),
+            snap_last_target: Cell::new(None),
+            snap_suppress_until: Cell::new(None),
+            last_window_bounds: Cell::new(None),
             pending_close: RefCell::new(None),
             close_decision_key: Cell::new(None),
             close_focus: RefCell::new(None),

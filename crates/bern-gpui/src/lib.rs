@@ -305,6 +305,8 @@ pub struct WindowDef {
     pub has_drag_area: bool,
     /// While true, hides this window when it loses focus.
     pub hide_on_deactivate: Option<fn(&Ctx) -> bool>,
+    /// While true, borderless windows magnetically snap to screen and work-area edges when dragged.
+    pub snap_to_edges: Option<fn(&Ctx) -> bool>,
     /// Show this window without stealing foreground focus.
     pub no_activate: bool,
     /// Whether this window supports multiple runtime instances keyed by string.

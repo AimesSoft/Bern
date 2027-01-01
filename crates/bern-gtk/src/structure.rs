@@ -181,6 +181,7 @@ pub fn WindowDragArea(p: &Parent, ctx: &Ctx, children: Build) {
                 wy,
                 gesture.current_event_time(),
             );
+            windows::schedule_x11_edge_snap_after_drag(&win);
         }
     });
     area.add_controller(drag_click);

@@ -91,6 +91,7 @@ impl Application {
                 &mut w.keep_screen_on,
                 &mut w.always_on_top,
                 &mut w.hide_on_deactivate,
+                &mut w.snap_to_edges,
                 &mut w.backdrop,
                 &mut w.appearance,
                 &mut w.dynamic_height,

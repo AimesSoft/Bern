@@ -678,6 +678,7 @@ pub const COMPONENTS: &[ComponentSpec] = &[
                 ),
                 opt("always_on_top", PropKind::Bool),
                 opt("hide_on_deactivate", PropKind::Bool),
+                opt("snap_to_edges", PropKind::Bool),
                 opt("skip_taskbar", PropKind::Flag),
                 opt("multi", PropKind::Flag),
                 opt("backdrop", PropKind::TextValue),
@@ -3600,5 +3601,27 @@ mod icon_decoration_tests {
             is_root: false,
         };
         assert!(check_shape(&search).is_empty());
+    }
+
+    #[test]
+    fn window_accepts_optional_snap_to_edges_bool() {
+        let spec = component("Window").expect("Window spec exists");
+        let prop = spec
+            .prop("snap_to_edges")
+            .expect("Window snap_to_edges prop exists");
+        assert!(!prop.required);
+        assert_eq!(prop.kind, PropKind::Bool);
+
+        let win = ElementShape {
+            name: "Window",
+            props: vec!["id", "title", "chrome", "snap_to_edges"],
+            keywords: vec![("chrome", "borderless")],
+            has_template: false,
+            children: Some(vec![ChildShape::Element("Column")]),
+            has_action: false,
+            parent: Some("WindowSet"),
+            is_root: false,
+        };
+        assert!(check_shape(&win).is_empty());
     }
 }

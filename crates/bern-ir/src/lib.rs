@@ -189,6 +189,7 @@ impl Application {
             &window.keep_screen_on,
             &window.always_on_top,
             &window.hide_on_deactivate,
+            &window.snap_to_edges,
             &window.backdrop,
             &window.appearance,
             &window.dynamic_height,
@@ -804,6 +805,9 @@ pub struct WindowDef {
     /// While true, hides this window when the application or window loses focus.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hide_on_deactivate: Option<Expr>,
+    /// While true, borderless floating windows magnetically snap to screen and taskbar edges when dragged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snap_to_edges: Option<Expr>,
     /// Hide this window from the taskbar and window switchers.
     #[serde(default, skip_serializing_if = "is_false")]
     pub skip_taskbar: bool,

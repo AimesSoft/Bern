@@ -303,6 +303,96 @@ pub(crate) fn restore_window(window: &mut gpui::Window) -> Result<(), crate::Fai
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EdgeSnapOutcome {
+    Snapped(i32, i32),
+    Defer,
+    Skip,
+}
+
+/// Compute a magnetically snapped `(x, y)` origin for a window rectangle
+/// `(x, y, w, h)` against `work = (left, top, right, bottom)` and
+/// `full = (left, top, right, bottom)` within `threshold` units.
+/// Returns `Some((nx, ny))` only when at least one axis changed.
+pub(crate) fn compute_snapped_origin(
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    work: (i32, i32, i32, i32),
+    full: (i32, i32, i32, i32),
+    threshold: i32,
+) -> Option<(i32, i32)> {
+    if w <= 0 || h <= 0 || threshold <= 0 {
+        return None;
+    }
+    let snap_axis = |value: i32, targets: [i32; 4]| -> i32 {
+        let mut best = value;
+        let mut best_dist = threshold + 1;
+        for target in targets {
+            let dist = (value - target).abs();
+            if dist < best_dist {
+                best_dist = dist;
+                best = target;
+            }
+        }
+        best
+    };
+    let nx = snap_axis(x, [work.0, full.0, work.2 - w, full.2 - w]);
+    let ny = snap_axis(y, [work.1, full.1, work.3 - h, full.3 - h]);
+    (nx != x || ny != y).then_some((nx, ny))
+}
+
+#[allow(unused_variables)]
+pub(crate) fn current_window_origin(window: &gpui::Window) -> Option<(i32, i32)> {
+    #[cfg(target_os = "macos")]
+    {
+        mac::current_window_origin(window)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        windows_os::current_window_origin(window)
+    }
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    {
+        linux::current_window_origin(window)
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "windows",
+        target_os = "linux",
+        target_os = "freebsd"
+    )))]
+    {
+        None
+    }
+}
+
+#[allow(unused_variables)]
+pub(crate) fn snap_window_to_edges(window: &gpui::Window) -> EdgeSnapOutcome {
+    #[cfg(target_os = "macos")]
+    {
+        mac::snap_window_to_edges(window)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        windows_os::snap_window_to_edges(window)
+    }
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    {
+        linux::snap_window_to_edges(window)
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "windows",
+        target_os = "linux",
+        target_os = "freebsd"
+    )))]
+    {
+        EdgeSnapOutcome::Skip
+    }
+}
+
 #[allow(unused_variables)]
 pub(crate) fn move_window(window: &mut gpui::Window, x: f64, y: f64) -> Result<(), crate::Failure> {
     if !x.is_finite() || !y.is_finite() {
@@ -562,8 +652,9 @@ mod mac {
     use objc2::{AnyThread, MainThreadMarker};
     use objc2_app_kit::{
         NSAboutPanelOptionApplicationName, NSAboutPanelOptionApplicationVersion, NSApplication,
-        NSBitmapImageFileType, NSBitmapImageRep, NSCursor, NSEvent, NSEventType, NSImage, NSScreen,
-        NSView, NSWindow, NSWindowButton, NSWindowStyleMask, NSWorkspace,
+        NSBitmapImageFileType, NSBitmapImageRep, NSCursor, NSEvent, NSEventModifierFlags,
+        NSEventType, NSImage, NSScreen, NSView, NSWindow, NSWindowButton, NSWindowStyleMask,
+        NSWorkspace,
     };
     use objc2_foundation::{NSDictionary, NSPoint, NSRect, NSSize, NSString};
 
@@ -950,6 +1041,72 @@ mod mac {
         }
     }
 
+    pub(super) fn current_window_origin(window: &gpui::Window) -> Option<(i32, i32)> {
+        let ns = ns_window(window)?;
+        let frame = ns.frame();
+        Some((frame.origin.x.round() as i32, frame.origin.y.round() as i32))
+    }
+
+    pub(super) fn snap_window_to_edges(window: &gpui::Window) -> super::EdgeSnapOutcome {
+        let Some(main) = MainThreadMarker::new() else {
+            return super::EdgeSnapOutcome::Skip;
+        };
+        let Some(ns) = ns_window(window) else {
+            return super::EdgeSnapOutcome::Skip;
+        };
+        if ns.styleMask().contains(NSWindowStyleMask::FullScreen) {
+            return super::EdgeSnapOutcome::Skip;
+        }
+        if NSEvent::pressedMouseButtons() & 1 != 0 {
+            return super::EdgeSnapOutcome::Defer;
+        }
+        if NSEvent::modifierFlags_class().contains(NSEventModifierFlags::Option) {
+            return super::EdgeSnapOutcome::Skip;
+        }
+        let frame = ns.frame();
+        let w = frame.size.width.round() as i32;
+        let h = frame.size.height.round() as i32;
+        let x = frame.origin.x.round() as i32;
+        let y = frame.origin.y.round() as i32;
+        let cx = frame.origin.x + frame.size.width * 0.5;
+        let cy = frame.origin.y + frame.size.height * 0.5;
+        let screens = NSScreen::screens(main);
+        let screen = screens
+            .iter()
+            .find(|candidate| {
+                let r = candidate.frame();
+                cx >= r.origin.x
+                    && cx <= r.origin.x + r.size.width
+                    && cy >= r.origin.y
+                    && cy <= r.origin.y + r.size.height
+            })
+            .or_else(|| ns.screen())
+            .or_else(|| NSScreen::mainScreen(main));
+        let Some(screen) = screen else {
+            return super::EdgeSnapOutcome::Skip;
+        };
+        let vis = screen.visibleFrame();
+        let full = screen.frame();
+        let work_rect = (
+            vis.origin.x.round() as i32,
+            vis.origin.y.round() as i32,
+            (vis.origin.x + vis.size.width).round() as i32,
+            (vis.origin.y + vis.size.height).round() as i32,
+        );
+        let full_rect = (
+            full.origin.x.round() as i32,
+            full.origin.y.round() as i32,
+            (full.origin.x + full.size.width).round() as i32,
+            (full.origin.y + full.size.height).round() as i32,
+        );
+        if let Some((nx, ny)) = super::compute_snapped_origin(x, y, w, h, work_rect, full_rect, 14)
+        {
+            ns.setFrameOrigin(NSPoint::new(f64::from(nx), f64::from(ny)));
+            return super::EdgeSnapOutcome::Snapped(nx, ny);
+        }
+        super::EdgeSnapOutcome::Skip
+    }
+
     pub(super) fn allows_titlebar_double_click(window: &gpui::Window) -> bool {
         let Some(ns_window) = ns_window(window) else {
             return true;
@@ -1182,6 +1339,107 @@ mod windows_os {
             let _ = ShowWindow(hwnd, SW_RESTORE);
         }
         true
+    }
+
+    pub(super) fn current_window_origin(window: &gpui::Window) -> Option<(i32, i32)> {
+        let hwnd = hwnd(window)?;
+        let mut rect = RECT::default();
+        // SAFETY: valid live HWND and RECT pointer.
+        unsafe { GetWindowRect(hwnd, &mut rect) }.ok()?;
+        Some((rect.left, rect.top))
+    }
+
+    pub(super) fn snap_window_to_edges(window: &gpui::Window) -> super::EdgeSnapOutcome {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn GetAsyncKeyState(vkey: i32) -> i16;
+        }
+        const VK_LBUTTON: i32 = 0x01;
+        const VK_MENU: i32 = 0x12;
+
+        let Some(hwnd) = hwnd(window) else {
+            return super::EdgeSnapOutcome::Skip;
+        };
+        // SAFETY: querying current async key state from user32.
+        unsafe {
+            if (GetAsyncKeyState(VK_LBUTTON) as u16 & 0x8000) != 0 {
+                return super::EdgeSnapOutcome::Defer;
+            }
+            if (GetAsyncKeyState(VK_MENU) as u16 & 0x8000) != 0 {
+                return super::EdgeSnapOutcome::Skip;
+            }
+        }
+        let mut rect = RECT::default();
+        // SAFETY: valid live HWND and RECT pointer.
+        if unsafe { GetWindowRect(hwnd, &mut rect) }.is_err() {
+            return super::EdgeSnapOutcome::Skip;
+        }
+        let w = rect.right - rect.left;
+        let h = rect.bottom - rect.top;
+        if w <= 0 || h <= 0 {
+            return super::EdgeSnapOutcome::Skip;
+        }
+        use win32::Win32::Graphics::Gdi::{
+            GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect,
+        };
+        use win32::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+        // SAFETY: valid RECT pointer.
+        let mon = unsafe { MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST) };
+        if mon.is_invalid() {
+            return super::EdgeSnapOutcome::Skip;
+        }
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: valid HMONITOR and MONITORINFO pointer.
+        if !unsafe { GetMonitorInfoW(mon, &mut mi) }.as_bool() {
+            return super::EdgeSnapOutcome::Skip;
+        }
+        let mut dpi_x = 0u32;
+        let mut dpi_y = 0u32;
+        let scale = if unsafe { GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) }
+            .is_ok()
+            && dpi_x > 0
+        {
+            f64::from(dpi_x) / 96.0
+        } else {
+            scale_for(hwnd)
+        };
+        let threshold = ((14.0 * scale).round() as i32).max(8);
+        let work = (
+            mi.rcWork.left,
+            mi.rcWork.top,
+            mi.rcWork.right,
+            mi.rcWork.bottom,
+        );
+        let full = (
+            mi.rcMonitor.left,
+            mi.rcMonitor.top,
+            mi.rcMonitor.right,
+            mi.rcMonitor.bottom,
+        );
+        if let Some((nx, ny)) =
+            super::compute_snapped_origin(rect.left, rect.top, w, h, work, full, threshold)
+        {
+            // SAFETY: valid live HWND.
+            if unsafe {
+                SetWindowPos(
+                    hwnd,
+                    None,
+                    nx,
+                    ny,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                )
+            }
+            .is_ok()
+            {
+                return super::EdgeSnapOutcome::Snapped(nx, ny);
+            }
+        }
+        super::EdgeSnapOutcome::Skip
     }
 
     pub(super) fn move_window(window: &gpui::Window, x: f64, y: f64) -> Result<(), crate::Failure> {
@@ -1589,6 +1847,459 @@ mod linux {
             })
     }
 
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct XcbCookie {
+        sequence: u32,
+    }
+
+    #[repr(C)]
+    struct XcbScreen {
+        root: u32,
+        default_colormap: u32,
+        white_pixel: u32,
+        black_pixel: u32,
+        current_input_masks: u32,
+        width_in_pixels: u16,
+        height_in_pixels: u16,
+        width_in_millimeters: u16,
+        height_in_millimeters: u16,
+        min_installed_maps: u16,
+        max_installed_maps: u16,
+        root_visual: u32,
+        backing_stores: u8,
+        save_unders: u8,
+        root_depth: u8,
+        allowed_depths_len: u8,
+    }
+
+    #[repr(C)]
+    struct XcbScreenIterator {
+        data: *const XcbScreen,
+        rem: libc::c_int,
+        index: libc::c_int,
+    }
+
+    #[repr(C)]
+    struct XcbGetGeometryReply {
+        response_type: u8,
+        depth: u8,
+        sequence: u16,
+        length: u32,
+        root: u32,
+        x: i16,
+        y: i16,
+        width: u16,
+        height: u16,
+        border_width: u16,
+        pad0: [u8; 2],
+    }
+
+    #[repr(C)]
+    struct XcbTranslateCoordinatesReply {
+        response_type: u8,
+        same_screen: u8,
+        sequence: u16,
+        length: u32,
+        child: u32,
+        dst_x: i16,
+        dst_y: i16,
+    }
+
+    #[repr(C)]
+    struct XcbQueryPointerReply {
+        response_type: u8,
+        same_screen: u8,
+        sequence: u16,
+        length: u32,
+        root: u32,
+        child: u32,
+        root_x: i16,
+        root_y: i16,
+        win_x: i16,
+        win_y: i16,
+        mask: u16,
+        pad0: [u8; 2],
+    }
+
+    #[repr(C)]
+    struct XcbInternAtomReply {
+        response_type: u8,
+        pad0: u8,
+        sequence: u16,
+        length: u32,
+        atom: u32,
+    }
+
+    #[repr(C)]
+    struct XcbGetPropertyReply {
+        response_type: u8,
+        format: u8,
+        sequence: u16,
+        length: u32,
+        type_: u32,
+        bytes_after: u32,
+        value_len: u32,
+        pad0: [u8; 12],
+    }
+
+    #[repr(C)]
+    struct XcbRandrMonitorInfo {
+        name: u32,
+        primary: u8,
+        automatic: u8,
+        n_output: u16,
+        x: i16,
+        y: i16,
+        width: u16,
+        height: u16,
+        width_in_millimeters: u32,
+        height_in_millimeters: u32,
+    }
+
+    #[repr(C)]
+    struct XcbRandrMonitorInfoIterator {
+        data: *const XcbRandrMonitorInfo,
+        rem: libc::c_int,
+        index: libc::c_int,
+    }
+
+    struct XcbReply<T>(*mut T);
+
+    impl<T> XcbReply<T> {
+        fn new(ptr: *mut T) -> Option<Self> {
+            (!ptr.is_null()).then_some(Self(ptr))
+        }
+
+        fn as_ref(&self) -> &T {
+            // SAFETY: non-null reply returned by libxcb, freed in Drop.
+            unsafe { &*self.0 }
+        }
+
+        fn as_ptr(&self) -> *const T {
+            self.0
+        }
+    }
+
+    impl<T> Drop for XcbReply<T> {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: libxcb allocates reply buffers with C malloc.
+                unsafe { libc::free(self.0.cast()) };
+            }
+        }
+    }
+
+    struct XcbFns {
+        get_setup: unsafe extern "C" fn(*mut c_void) -> *const c_void,
+        setup_roots_iterator: unsafe extern "C" fn(*const c_void) -> XcbScreenIterator,
+        screen_next: unsafe extern "C" fn(*mut XcbScreenIterator),
+        get_geometry: unsafe extern "C" fn(*mut c_void, u32) -> XcbCookie,
+        get_geometry_reply: unsafe extern "C" fn(
+            *mut c_void,
+            XcbCookie,
+            *mut *mut c_void,
+        ) -> *mut XcbGetGeometryReply,
+        translate_coordinates: unsafe extern "C" fn(*mut c_void, u32, u32, i16, i16) -> XcbCookie,
+        translate_coordinates_reply: unsafe extern "C" fn(
+            *mut c_void,
+            XcbCookie,
+            *mut *mut c_void,
+        )
+            -> *mut XcbTranslateCoordinatesReply,
+        query_pointer: unsafe extern "C" fn(*mut c_void, u32) -> XcbCookie,
+        query_pointer_reply: unsafe extern "C" fn(
+            *mut c_void,
+            XcbCookie,
+            *mut *mut c_void,
+        ) -> *mut XcbQueryPointerReply,
+        intern_atom: unsafe extern "C" fn(*mut c_void, u8, u16, *const libc::c_char) -> XcbCookie,
+        intern_atom_reply: unsafe extern "C" fn(
+            *mut c_void,
+            XcbCookie,
+            *mut *mut c_void,
+        ) -> *mut XcbInternAtomReply,
+        get_property: unsafe extern "C" fn(*mut c_void, u8, u32, u32, u32, u32, u32) -> XcbCookie,
+        get_property_reply: unsafe extern "C" fn(
+            *mut c_void,
+            XcbCookie,
+            *mut *mut c_void,
+        ) -> *mut XcbGetPropertyReply,
+        get_property_value: unsafe extern "C" fn(*const XcbGetPropertyReply) -> *const c_void,
+        get_property_value_length: unsafe extern "C" fn(*const XcbGetPropertyReply) -> libc::c_int,
+        configure_window: unsafe extern "C" fn(*mut c_void, u32, u16, *const c_void) -> XcbCookie,
+        flush: unsafe extern "C" fn(*mut c_void) -> libc::c_int,
+    }
+
+    struct XcbRandrFns {
+        get_monitors: unsafe extern "C" fn(*mut c_void, u32, u8) -> XcbCookie,
+        get_monitors_reply:
+            unsafe extern "C" fn(*mut c_void, XcbCookie, *mut *mut c_void) -> *mut c_void,
+        get_monitors_monitors_iterator:
+            unsafe extern "C" fn(*const c_void) -> XcbRandrMonitorInfoIterator,
+        monitor_info_next: unsafe extern "C" fn(*mut XcbRandrMonitorInfoIterator),
+    }
+
+    fn xcb_fns() -> Option<&'static XcbFns> {
+        static FNS: std::sync::OnceLock<Option<XcbFns>> = std::sync::OnceLock::new();
+        FNS.get_or_init(|| unsafe {
+            let lib = libc::dlopen(c"libxcb.so.1".as_ptr(), libc::RTLD_LAZY);
+            if lib.is_null() {
+                return None;
+            }
+            let sym = |name: &std::ffi::CStr| {
+                let ptr = libc::dlsym(lib, name.as_ptr());
+                (!ptr.is_null()).then_some(ptr)
+            };
+            Some(XcbFns {
+                get_setup: std::mem::transmute(sym(c"xcb_get_setup")?),
+                setup_roots_iterator: std::mem::transmute(sym(c"xcb_setup_roots_iterator")?),
+                screen_next: std::mem::transmute(sym(c"xcb_screen_next")?),
+                get_geometry: std::mem::transmute(sym(c"xcb_get_geometry")?),
+                get_geometry_reply: std::mem::transmute(sym(c"xcb_get_geometry_reply")?),
+                translate_coordinates: std::mem::transmute(sym(c"xcb_translate_coordinates")?),
+                translate_coordinates_reply: std::mem::transmute(sym(
+                    c"xcb_translate_coordinates_reply",
+                )?),
+                query_pointer: std::mem::transmute(sym(c"xcb_query_pointer")?),
+                query_pointer_reply: std::mem::transmute(sym(c"xcb_query_pointer_reply")?),
+                intern_atom: std::mem::transmute(sym(c"xcb_intern_atom")?),
+                intern_atom_reply: std::mem::transmute(sym(c"xcb_intern_atom_reply")?),
+                get_property: std::mem::transmute(sym(c"xcb_get_property")?),
+                get_property_reply: std::mem::transmute(sym(c"xcb_get_property_reply")?),
+                get_property_value: std::mem::transmute(sym(c"xcb_get_property_value")?),
+                get_property_value_length: std::mem::transmute(sym(
+                    c"xcb_get_property_value_length",
+                )?),
+                configure_window: std::mem::transmute(sym(c"xcb_configure_window")?),
+                flush: std::mem::transmute(sym(c"xcb_flush")?),
+            })
+        })
+        .as_ref()
+    }
+
+    fn xcb_randr_fns() -> Option<&'static XcbRandrFns> {
+        static FNS: std::sync::OnceLock<Option<XcbRandrFns>> = std::sync::OnceLock::new();
+        FNS.get_or_init(|| unsafe {
+            let lib = libc::dlopen(c"libxcb-randr.so.0".as_ptr(), libc::RTLD_LAZY);
+            if lib.is_null() {
+                return None;
+            }
+            let sym = |name: &std::ffi::CStr| {
+                let ptr = libc::dlsym(lib, name.as_ptr());
+                (!ptr.is_null()).then_some(ptr)
+            };
+            Some(XcbRandrFns {
+                get_monitors: std::mem::transmute(sym(c"xcb_randr_get_monitors")?),
+                get_monitors_reply: std::mem::transmute(sym(c"xcb_randr_get_monitors_reply")?),
+                get_monitors_monitors_iterator: std::mem::transmute(sym(
+                    c"xcb_randr_get_monitors_monitors_iterator",
+                )?),
+                monitor_info_next: std::mem::transmute(sym(c"xcb_randr_monitor_info_next")?),
+            })
+        })
+        .as_ref()
+    }
+
+    fn xcb_handles(window: &gpui::Window) -> Option<(*mut c_void, u32, i32)> {
+        let win_h = HasWindowHandle::window_handle(window).ok()?;
+        let disp_h = HasDisplayHandle::display_handle(window).ok()?;
+        let (RawWindowHandle::Xcb(w), RawDisplayHandle::Xcb(d)) = (win_h.as_raw(), disp_h.as_raw())
+        else {
+            return None;
+        };
+        let conn = d.connection?;
+        Some((conn.as_ptr(), w.window.get(), d.screen))
+    }
+
+    unsafe fn xcb_screen_info(
+        xcb: &XcbFns,
+        conn: *mut c_void,
+        screen_num: i32,
+    ) -> Option<(u32, i32, i32)> {
+        let setup = (xcb.get_setup)(conn);
+        if setup.is_null() {
+            return None;
+        }
+        let mut iter = (xcb.setup_roots_iterator)(setup);
+        let mut remaining = screen_num.max(0);
+        while iter.rem > 0 && remaining > 0 {
+            (xcb.screen_next)(&mut iter);
+            remaining -= 1;
+        }
+        if iter.rem <= 0 || iter.data.is_null() {
+            return None;
+        }
+        let screen = &*iter.data;
+        Some((
+            screen.root,
+            i32::from(screen.width_in_pixels),
+            i32::from(screen.height_in_pixels),
+        ))
+    }
+
+    pub(super) fn current_window_origin(window: &gpui::Window) -> Option<(i32, i32)> {
+        let (conn, xwin, screen_num) = xcb_handles(window)?;
+        let xcb = xcb_fns()?;
+        unsafe {
+            let (root, _, _) = xcb_screen_info(xcb, conn, screen_num)?;
+            let cookie = (xcb.translate_coordinates)(conn, xwin, root, 0, 0);
+            let reply = XcbReply::new((xcb.translate_coordinates_reply)(
+                conn,
+                cookie,
+                std::ptr::null_mut(),
+            ))?;
+            Some((
+                i32::from(reply.as_ref().dst_x),
+                i32::from(reply.as_ref().dst_y),
+            ))
+        }
+    }
+
+    pub(super) fn snap_window_to_edges(window: &gpui::Window) -> super::EdgeSnapOutcome {
+        let Some((conn, xwin, screen_num)) = xcb_handles(window) else {
+            return super::EdgeSnapOutcome::Skip;
+        };
+        let Some(xcb) = xcb_fns() else {
+            return super::EdgeSnapOutcome::Skip;
+        };
+        const XCB_BUTTON_MASK_1: u16 = 1 << 8;
+        const XCB_MOD_MASK_1: u16 = 1 << 3;
+        const XCB_ATOM_CARDINAL: u32 = 6;
+        const XCB_CONFIG_WINDOW_XY: u16 = 0x0001 | 0x0002;
+
+        unsafe {
+            let Some((root, screen_w, screen_h)) = xcb_screen_info(xcb, conn, screen_num) else {
+                return super::EdgeSnapOutcome::Skip;
+            };
+            let ptr_cookie = (xcb.query_pointer)(conn, root);
+            if let Some(ptr_reply) = XcbReply::new((xcb.query_pointer_reply)(
+                conn,
+                ptr_cookie,
+                std::ptr::null_mut(),
+            )) {
+                let mask = ptr_reply.as_ref().mask;
+                if (mask & XCB_BUTTON_MASK_1) != 0 {
+                    return super::EdgeSnapOutcome::Defer;
+                }
+                if (mask & XCB_MOD_MASK_1) != 0 {
+                    return super::EdgeSnapOutcome::Skip;
+                }
+            }
+            let geom_cookie = (xcb.get_geometry)(conn, xwin);
+            let Some(geom_reply) = XcbReply::new((xcb.get_geometry_reply)(
+                conn,
+                geom_cookie,
+                std::ptr::null_mut(),
+            )) else {
+                return super::EdgeSnapOutcome::Skip;
+            };
+            let win_w = i32::from(geom_reply.as_ref().width);
+            let win_h = i32::from(geom_reply.as_ref().height);
+            if win_w <= 0 || win_h <= 0 {
+                return super::EdgeSnapOutcome::Skip;
+            }
+            let trans_cookie = (xcb.translate_coordinates)(conn, xwin, root, 0, 0);
+            let Some(trans_reply) = XcbReply::new((xcb.translate_coordinates_reply)(
+                conn,
+                trans_cookie,
+                std::ptr::null_mut(),
+            )) else {
+                return super::EdgeSnapOutcome::Skip;
+            };
+            let rx = i32::from(trans_reply.as_ref().dst_x);
+            let ry = i32::from(trans_reply.as_ref().dst_y);
+            if screen_w <= 0 || screen_h <= 0 {
+                return super::EdgeSnapOutcome::Skip;
+            }
+
+            let mut full = (0, 0, screen_w, screen_h);
+            let cx = rx + win_w / 2;
+            let cy = ry + win_h / 2;
+            if let Some(randr) = xcb_randr_fns() {
+                let mon_cookie = (randr.get_monitors)(conn, root, 1);
+                if let Some(mon_reply) = XcbReply::new((randr.get_monitors_reply)(
+                    conn,
+                    mon_cookie,
+                    std::ptr::null_mut(),
+                )) {
+                    let mut iter = (randr.get_monitors_monitors_iterator)(mon_reply.as_ptr());
+                    while iter.rem > 0 && !iter.data.is_null() {
+                        let m = &*iter.data;
+                        let mx0 = i32::from(m.x);
+                        let my0 = i32::from(m.y);
+                        let mx1 = mx0 + i32::from(m.width);
+                        let my1 = my0 + i32::from(m.height);
+                        if mx1 > mx0 && my1 > my0 && cx >= mx0 && cx < mx1 && cy >= my0 && cy < my1
+                        {
+                            full = (mx0, my0, mx1, my1);
+                            break;
+                        }
+                        (randr.monitor_info_next)(&mut iter);
+                    }
+                }
+            }
+
+            let mut work = full;
+            let atom_name = b"_NET_WORKAREA";
+            let atom_cookie =
+                (xcb.intern_atom)(conn, 1, atom_name.len() as u16, atom_name.as_ptr().cast());
+            if let Some(atom_reply) = XcbReply::new((xcb.intern_atom_reply)(
+                conn,
+                atom_cookie,
+                std::ptr::null_mut(),
+            )) {
+                let atom = atom_reply.as_ref().atom;
+                if atom != 0 {
+                    let prop_cookie =
+                        (xcb.get_property)(conn, 0, root, atom, XCB_ATOM_CARDINAL, 0, 4);
+                    if let Some(prop_reply) = XcbReply::new((xcb.get_property_reply)(
+                        conn,
+                        prop_cookie,
+                        std::ptr::null_mut(),
+                    )) {
+                        let prop = prop_reply.as_ref();
+                        let byte_len = (xcb.get_property_value_length)(prop_reply.as_ptr());
+                        if prop.format == 32 && prop.value_len >= 4 && byte_len >= 16 {
+                            let val_ptr = (xcb.get_property_value)(prop_reply.as_ptr());
+                            if !val_ptr.is_null() {
+                                let vals = std::slice::from_raw_parts(val_ptr.cast::<u32>(), 4);
+                                let wx0 = vals[0] as i32;
+                                let wy0 = vals[1] as i32;
+                                let wx1 = wx0 + vals[2] as i32;
+                                let wy1 = wy0 + vals[3] as i32;
+                                let ix0 = full.0.max(wx0);
+                                let iy0 = full.1.max(wy0);
+                                let ix1 = full.2.min(wx1);
+                                let iy1 = full.3.min(wy1);
+                                if ix1 > ix0 && iy1 > iy0 {
+                                    work = (ix0, iy0, ix1, iy1);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            let scale = f64::from(window.scale_factor().max(1.0));
+            let threshold = ((14.0 * scale).round() as i32).max(8);
+            if let Some((nx, ny)) =
+                super::compute_snapped_origin(rx, ry, win_w, win_h, work, full, threshold)
+            {
+                let values: [u32; 2] = [nx as u32, ny as u32];
+                let _ = (xcb.configure_window)(
+                    conn,
+                    xwin,
+                    XCB_CONFIG_WINDOW_XY,
+                    values.as_ptr().cast(),
+                );
+                (xcb.flush)(conn);
+                return super::EdgeSnapOutcome::Snapped(nx, ny);
+            }
+            super::EdgeSnapOutcome::Skip
+        }
+    }
+
     pub(super) fn move_window(window: &gpui::Window, x: f64, y: f64) -> Result<(), crate::Failure> {
         let Ok(win_h) = HasWindowHandle::window_handle(window) else {
             return Err(crate::Failure::new(
@@ -1915,6 +2626,25 @@ mod touch_tests {
         assert!(!direct("E:ID_INPUT_TOUCHSCREEN=1\nE:ID_INPUT_TOUCHPAD=1\n"));
         assert!(!direct("E:ID_INPUT_TOUCHSCREEN=0\n"));
     }
+
+    #[test]
+    fn compute_snapped_origin_snaps_to_work_area_and_screen_edges() {
+        let work = (0, 28, 1920, 1040);
+        let full = (0, 0, 1920, 1080);
+        assert_eq!(
+            super::compute_snapped_origin(10, 38, 400, 120, work, full, 14),
+            Some((0, 28))
+        );
+        assert_eq!(
+            super::compute_snapped_origin(1512, 912, 400, 120, work, full, 14),
+            Some((1520, 920))
+        );
+        assert_eq!(
+            super::compute_snapped_origin(400, 400, 400, 120, work, full, 14),
+            None
+        );
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn macos_can_enumerate_direct_touch_without_opening_a_window() {

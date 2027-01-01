@@ -5983,6 +5983,7 @@ fn borderless_floating_window_attached_strip_hover_and_text_effect_generate_corr
         pass_through: false,
         no_activate: false,
         hide_on_deactivate: None,
+        snap_to_edges: None,
         multi: false,
         shown: None,
         immersive: None,
@@ -6029,6 +6030,7 @@ fn borderless_floating_window_attached_strip_hover_and_text_effect_generate_corr
         pass_through: true,
         no_activate: true,
         hide_on_deactivate: None,
+        snap_to_edges: None,
         multi: false,
         shown: Some(Expr {
             kind: ExprKind::Binding {
@@ -11592,5 +11594,183 @@ fn winui3_win10_attached_windows_pointer_drag_and_popover_theme_regressions() {
     assert!(
         menu.contains("win->appearanceMode"),
         "ThemeMenu must follow win->appearanceMode on !BERN_WINUI when ctx.appearance is empty"
+    );
+}
+
+#[test]
+fn winui3_snap_to_edges_and_pinned_foreground_reassertion_hardening() {
+    let dir = std::env::temp_dir().join(format!("bern-winui3-snap-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for (pkg, src) in [
+        (
+            "snap-protocol",
+            r#"
+#[bern::protocol(namespace = "snap", version = 1)]
+pub mod snap {
+    use bern::prelude::*;
+
+    #[state]
+    pub struct State {
+        pub snap_enabled: bool,
+        pub pinned: bool,
+    }
+
+    #[commands]
+    pub trait Commands {
+        fn noop(&mut self) -> Result<(), CommandError>;
+    }
+}
+"#,
+        ),
+        (
+            "snap-ui",
+            r#"
+use bern::prelude::*;
+use snap_protocol::snap;
+
+#[component]
+pub fn app(app: snap::Client, windows: AppWindows) -> impl View {
+    ui! {
+        WindowSet(handle: AppWindows, primary: main) {
+            Window(id: main, title: tr! { "en" => "Main" }, initial: open) {
+                Text(content: tr! { "en" => "Main" })
+            }
+            Window(
+                id: tool,
+                title: tr! { "en" => "Tool" },
+                initial: closed,
+                chrome: borderless,
+                always_on_top: app.pinned,
+                snap_to_edges: app.snap_enabled
+            ) {
+                Text(content: tr! { "en" => "Tool" })
+            }
+        }
+    }
+}
+"#,
+        ),
+        ("snap-core", ""),
+    ] {
+        std::fs::create_dir_all(dir.join(pkg).join("src")).unwrap();
+        std::fs::write(
+            dir.join(pkg).join("Cargo.toml"),
+            format!("[package]\nname = \"{pkg}\"\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join(pkg).join("src/lib.rs"), src).unwrap();
+    }
+    std::fs::write(
+        dir.join("Bern.toml"),
+        "[app]\nid = \"snapwin\"\nbundle_id = \"dev.bern.snapwin\"\nversion = \"0.1.0\"\nname = { \"en\" = \"Snap Win\" }\n[languages]\nsupported = [\"en\"]\ndefault = \"en\"\n[protocol]\npackage = \"snap-protocol\"\nsource = \"snap-protocol/src/lib.rs\"\n[engine]\npackage = \"snap-core\"\ntype = \"snap_core::Engine\"\n[ui]\npackage = \"snap-ui\"\nsources = [\"snap-ui/src/lib.rs\"]\nroot = \"app\"\n[targets.windows]\nplatform = \"windows\"\nui = \"winui3\"\n",
+    )
+    .unwrap();
+    let config = bern_compiler::config::load(&dir.join("Bern.toml")).unwrap();
+    let compiled = bern_compiler::compile(&config).unwrap();
+    let app = compiled.app.on_platform("windows");
+    let root = workspace();
+    let target = config.targets[0].clone();
+    let context = BuildContext {
+        project_dir: config.dir.clone(),
+        workspace_dir: root.clone(),
+        output_dir: dir.join("out"),
+        target,
+        protocol_package: config.protocol_package.name.clone(),
+        protocol_path: config.protocol_package.dir.clone(),
+        protocol_module: compiled.protocol_module.clone(),
+        engine_package: config.engine_package.name.clone(),
+        engine_path: config.engine_package.dir.clone(),
+        engine_type: config.engine_type.clone(),
+        modules: Vec::new(),
+        framework: Framework::Path(root.join("crates")),
+        release: false,
+    };
+    let files = WinUi3Windows.generate(&app, &context).unwrap();
+    let generated: String = files
+        .iter()
+        .filter(|f| f.path.starts_with("app/"))
+        .filter_map(|f| std::str::from_utf8(&f.contents).ok())
+        .collect();
+    assert!(
+        generated.contains("w.snapToEdges = [](Ctx const& c) { return R::Truthy(c.Engine(0)); };"),
+        "WinUI 3 window interface lacks snapToEdges binding:\n{generated}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let core = include_str!("../templates/cpp/bern_ui_core.inl");
+    let widgets = include_str!("../templates/cpp/bern_ui_widgets.inl");
+    let windows = include_str!("../templates/cpp/bern_ui_windows.inl");
+
+    assert!(
+        core.contains(
+            "inline void SnapFloatingWindowPos(Win const& win, int& x, int& y, int w, int h);"
+        ),
+        "bern_ui_core.inl must forward-declare SnapFloatingWindowPos"
+    );
+
+    let btn_drag_start = widgets
+        .find("struct ButtonWindowDragState {")
+        .expect("ButtonWindowDragState");
+    let btn_drag_end = widgets[btn_drag_start..]
+        .find("inline bool IsPrimaryPointerPress(")
+        .map(|o| btn_drag_start + o)
+        .expect("end of ButtonWindowDragState");
+    let btn_drag = &widgets[btn_drag_start..btn_drag_end];
+    assert!(
+        btn_drag.contains("WindowManager::SnapFloatingWindowPos(*win, nx, ny, cur.right - cur.left, cur.bottom - cur.top);"),
+        "ButtonWindowDragState::Move must snap floating windows before SetWindowPos"
+    );
+
+    let snap_start = windows
+        .find("inline double MonitorScaleForSnap(")
+        .expect("MonitorScaleForSnap");
+    let snap_end = windows[snap_start..]
+        .find("inline std::wstring FrameRegPath(")
+        .map(|o| snap_start + o)
+        .expect("end of snap & pinned hook block");
+    let block = &windows[snap_start..snap_end];
+    for expected in [
+        "GetDpiForMonitor",
+        "MonitorScaleForSnap(mon, win.Scale())",
+        "if (win.fullscreen.Peek() || (win.hwnd && IsZoomed(win.hwnd))) return;",
+        "IsShellTaskbarOrDesktop",
+        "IsSystemShellFlyout",
+        "XamlExplorerHostIslandWindow",
+        "NotifyIconOverflowWindow",
+        "HasFullscreenExternalWindowOnMonitor",
+        "DWMWA_CLOAKED",
+        "LowestActiveOverlayHwnd",
+        "auto snapshot = all;",
+        "KeepBelowOverlay(*w);",
+        "RepositionAttached(*w, true);",
+        "if (!IsShellTaskbarOrDesktop(fg)) return;",
+        "!w->hiddenReusable",
+    ] {
+        assert!(
+            block.contains(expected),
+            "WinUI 3 snap/pinned reassertion block missing `{expected}`"
+        );
+    }
+    let repos_start = windows
+        .find("inline void RepositionAttached(Win& host, bool forceZOrder) {")
+        .expect("RepositionAttached definition");
+    let repos_end = windows[repos_start..]
+        .find("struct Pending {")
+        .map(|o| repos_start + o)
+        .expect("RepositionAttached insertAfter block");
+    let repos_head = &windows[repos_start..repos_end];
+    assert!(
+        repos_head.contains("LowestActiveOverlayHwnd(host.hwnd)")
+            && repos_head.contains("OverlayHwnd(host.Def().overlay)")
+            && repos_head.contains("insertAfter = overlayAfter ? overlayAfter : HWND_TOPMOST;"),
+        "RepositionAttached must keep attached children below active overlays:\n{repos_head}"
+    );
+    assert!(
+        windows.contains("hiddenReusable.push_back(win);\n    SyncPinnedForegroundHook();"),
+        "HideReusable must refresh SyncPinnedForegroundHook to prevent hook leaks"
+    );
+    assert!(
+        windows.contains("Show(*win);\n            SyncPinnedForegroundHook();"),
+        "Reusable window Show path must refresh SyncPinnedForegroundHook"
     );
 }

@@ -706,8 +706,11 @@ inline void SyncKeepScreenOn(Win& win, std::optional<bool> visibleOverride = std
 
 void Ended(std::shared_ptr<Win> const& win);
 inline void PlaceHeader(Win& win);
+inline HWND OverlayHwnd(std::string const& overlay);
 inline void KeepBelowOverlay(Win const& win);
 inline void RepositionAttached(Win& host, bool forceZOrder);
+inline void SyncPinnedForegroundHook();
+inline void SnapFloatingWindowPos(Win const& win, int& x, int& y, int w, int h);
 inline void OpenAttachedWindows(std::shared_ptr<Win> const& host);
 inline void CloseAttachedWindows(Win& host);
 inline bool IsWindowActiveNow(Win const& win);
@@ -861,6 +864,202 @@ inline void ApplyAlwaysOnTop(Win& win, bool on) {
         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     if (on) KeepBelowOverlay(win);
     RepositionAttached(win, true);
+    SyncPinnedForegroundHook();
+}
+
+inline double MonitorScaleForSnap(HMONITOR mon, double fallbackScale) {
+    using GetDpiForMonitorFn = HRESULT(WINAPI*)(HMONITOR, int, UINT*, UINT*);
+    static GetDpiForMonitorFn const fn = []() -> GetDpiForMonitorFn {
+        if (auto mod = LoadLibraryExW(L"shcore.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32)) {
+            return reinterpret_cast<GetDpiForMonitorFn>(GetProcAddress(mod, "GetDpiForMonitor"));
+        }
+        return nullptr;
+    }();
+    if (mon && fn) {
+        UINT dx = 0, dy = 0;
+        if (SUCCEEDED(fn(mon, 0 /* MDT_EFFECTIVE_DPI */, &dx, &dy)) && dx > 0) {
+            return static_cast<double>(dx) / 96.0;
+        }
+    }
+    return fallbackScale > 0.0 ? fallbackScale : 1.0;
+}
+
+inline void SnapFloatingWindowPos(Win const& win, int& x, int& y, int w, int h) {
+    if (!win.snapToEdgesActive || !IsBorderless(win) || win.attachedHost || win.owner || w <= 0 || h <= 0) return;
+    if (win.fullscreen.Peek() || (win.hwnd && IsZoomed(win.hwnd))) return;
+    if ((GetAsyncKeyState(VK_MENU) & 0x8000) != 0) return;
+    RECT probe{x, y, x + w, y + h};
+    HMONITOR mon = MonitorFromRect(&probe, MONITOR_DEFAULTTONEAREST);
+    if (!mon) return;
+    MONITORINFO mi{sizeof(mi)};
+    if (!GetMonitorInfoW(mon, &mi)) return;
+    double scale = MonitorScaleForSnap(mon, win.Scale());
+    int thresh = (std::max)(8, static_cast<int>(std::lround(14.0 * scale)));
+
+    auto snapAxis = [thresh](int value, int const* targets, size_t count) {
+        int best = value;
+        int bestDist = thresh + 1;
+        for (size_t i = 0; i < count; ++i) {
+            int dist = std::abs(value - targets[i]);
+            if (dist < bestDist) {
+                bestDist = dist;
+                best = targets[i];
+            }
+        }
+        return best;
+    };
+
+    int const xs[4] = {
+        mi.rcWork.left,
+        mi.rcMonitor.left,
+        mi.rcWork.right - w,
+        mi.rcMonitor.right - w,
+    };
+    int const ys[4] = {
+        mi.rcWork.top,
+        mi.rcMonitor.top,
+        mi.rcWork.bottom - h,
+        mi.rcMonitor.bottom - h,
+    };
+    x = snapAxis(x, xs, 4);
+    y = snapAxis(y, ys, 4);
+}
+
+inline HWINEVENTHOOK pinnedForegroundHook = nullptr;
+
+inline bool IsShellTaskbarOrDesktop(HWND hwnd) {
+    if (!hwnd || !IsWindow(hwnd)) return false;
+    wchar_t cls[128]{};
+    if (GetClassNameW(hwnd, cls, 128) <= 0) return false;
+    return wcscmp(cls, L"Shell_TrayWnd") == 0
+        || wcscmp(cls, L"Shell_SecondaryTrayWnd") == 0
+        || wcscmp(cls, L"Progman") == 0
+        || wcscmp(cls, L"WorkerW") == 0;
+}
+
+inline bool IsSystemShellFlyout(HWND hwnd) {
+    if (!hwnd || !IsWindow(hwnd)) return false;
+    wchar_t cls[128]{};
+    if (GetClassNameW(hwnd, cls, 128) <= 0) return false;
+    return wcscmp(cls, L"Windows.UI.Core.CoreWindow") == 0
+        || wcscmp(cls, L"XamlExplorerHostIslandWindow") == 0
+        || wcscmp(cls, L"NotifyIconOverflowWindow") == 0
+        || wcscmp(cls, L"TopLevelWindowForOverflowXamlIsland") == 0
+        || wcscmp(cls, L"Shell_InputSwitchTopLevelWindow") == 0
+        || wcscmp(cls, L"TaskListThumbnailWnd") == 0
+        || wcscmp(cls, L"ForegroundStaging") == 0;
+}
+
+inline bool HasFullscreenExternalWindowOnMonitor(HMONITOR targetMon) {
+    if (!targetMon) return false;
+    MONITORINFO mi{sizeof(mi)};
+    if (!GetMonitorInfoW(targetMon, &mi)) return false;
+    struct Probe {
+        HMONITOR mon;
+        RECT bounds;
+        DWORD selfPid;
+        bool found = false;
+    } probe{targetMon, mi.rcMonitor, GetCurrentProcessId(), false};
+    EnumWindows([](HWND hwnd, LPARAM lp) -> BOOL {
+        auto* p = reinterpret_cast<Probe*>(lp);
+        if (!IsWindowVisible(hwnd) || IsIconic(hwnd)) return TRUE;
+        DWORD pid = 0;
+        GetWindowThreadProcessId(hwnd, &pid);
+        if (pid == 0 || pid == p->selfPid) return TRUE;
+        if (IsShellTaskbarOrDesktop(hwnd)) return TRUE;
+        LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        if ((ex & WS_EX_TOOLWINDOW) != 0) return TRUE;
+        DWORD cloaked = 0;
+        if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked != 0) {
+            return TRUE;
+        }
+        if (MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) != p->mon) return TRUE;
+        RECT wr{};
+        if (!GetWindowRect(hwnd, &wr)) return TRUE;
+        if (wr.left <= p->bounds.left && wr.top <= p->bounds.top
+            && wr.right >= p->bounds.right && wr.bottom >= p->bounds.bottom) {
+            p->found = true;
+            return FALSE;
+        }
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&probe));
+    return probe.found;
+}
+
+inline HWND LowestActiveOverlayHwnd(HWND exclude) {
+    std::vector<HWND> overlays;
+    if (app) {
+        for (auto const& def : app->windows) {
+            if (def.overlay.empty()) continue;
+            HWND oh = OverlayHwnd(def.overlay);
+            if (!oh || oh == exclude) continue;
+            if (std::find(overlays.begin(), overlays.end(), oh) == overlays.end()) {
+                overlays.push_back(oh);
+            }
+        }
+    }
+    if (overlays.empty()) return nullptr;
+    if (overlays.size() == 1) return overlays.front();
+    HWND lowest = overlays.front();
+    for (HWND cur = GetTopWindow(nullptr); cur; cur = GetWindow(cur, GW_HWNDNEXT)) {
+        if (std::find(overlays.begin(), overlays.end(), cur) != overlays.end()) {
+            lowest = cur;
+        }
+    }
+    return lowest;
+}
+
+inline void ReassertPinnedFloatingWindows() {
+    if (quitting) return;
+    HWND curFg = GetForegroundWindow();
+    if (curFg && IsSystemShellFlyout(curFg)) return;
+    auto snapshot = all;
+    for (auto const& w : snapshot) {
+        if (!w || w->closed || w->hiddenReusable || !w->hwnd || w->owner || w->attachedHost) continue;
+        if (!w->alwaysOnTopActive || !IsBorderless(*w)) continue;
+        if (!IsWindowVisible(w->hwnd) || IsIconic(w->hwnd)) continue;
+        HMONITOR mon = MonitorFromWindow(w->hwnd, MONITOR_DEFAULTTONEAREST);
+        if (HasFullscreenExternalWindowOnMonitor(mon)) continue;
+        HWND insertAfter = LowestActiveOverlayHwnd(w->hwnd);
+        if (!w->Def().overlay.empty()) {
+            if (HWND anchored = OverlayHwnd(w->Def().overlay); anchored && anchored != w->hwnd) {
+                insertAfter = anchored;
+            }
+        }
+        SetWindowPos(w->hwnd, insertAfter ? insertAfter : HWND_TOPMOST, 0, 0, 0, 0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+        KeepBelowOverlay(*w);
+        RepositionAttached(*w, true);
+    }
+}
+
+inline void CALLBACK PinnedForegroundHookProc(
+    HWINEVENTHOOK, DWORD, HWND fg, LONG, LONG, DWORD, DWORD) {
+    if (quitting || !fg || !IsWindow(fg)) return;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(fg, &pid);
+    if (pid == GetCurrentProcessId()) return;
+    if (!IsShellTaskbarOrDesktop(fg)) return;
+    ReassertPinnedFloatingWindows();
+    Host::After(std::chrono::milliseconds(30), [] { ReassertPinnedFloatingWindows(); });
+}
+
+inline void SyncPinnedForegroundHook() {
+    bool needHook = !quitting && std::any_of(all.begin(), all.end(), [](std::shared_ptr<Win> const& w) {
+        return w && !w->closed && !w->hiddenReusable && !w->owner && !w->attachedHost
+            && w->alwaysOnTopActive && IsBorderless(*w);
+    });
+    if (needHook) {
+        if (!pinnedForegroundHook) {
+            pinnedForegroundHook = SetWinEventHook(
+                EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr,
+                PinnedForegroundHookProc, 0, 0,
+                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+        }
+    } else if (pinnedForegroundHook) {
+        UnhookWinEvent(pinnedForegroundHook);
+        pinnedForegroundHook = nullptr;
+    }
 }
 
 inline std::wstring FrameRegPath(std::string const& windowId, std::string const& key = {}) {
@@ -1520,6 +1719,20 @@ inline LRESULT CALLBACK Subclass(HWND hwnd, UINT message, WPARAM wparam, LPARAM 
         ReplyMessage(0);
     }
     if (message == WM_NCDESTROY) originals.erase(hwnd);
+    if (message == WM_MOVING && lparam) {
+        if (auto win = OfHwnd(hwnd)) {
+            auto* r = reinterpret_cast<RECT*>(lparam);
+            int w = r->right - r->left;
+            int h = r->bottom - r->top;
+            int x = r->left;
+            int y = r->top;
+            SnapFloatingWindowPos(*win, x, y, w, h);
+            r->left = x;
+            r->top = y;
+            r->right = x + w;
+            r->bottom = y + h;
+        }
+    }
     if (message == WM_WINDOWPOSCHANGING && lparam) {
         if (auto win = OfHwnd(hwnd)) {
             auto* pos = reinterpret_cast<WINDOWPOS*>(lparam);
@@ -1789,6 +2002,20 @@ inline LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARA
     auto win = OfHwnd(hwnd);
     if (win) {
         switch (message) {
+        case WM_MOVING:
+            if (lparam) {
+                auto* r = reinterpret_cast<RECT*>(lparam);
+                int w = r->right - r->left;
+                int h = r->bottom - r->top;
+                int x = r->left;
+                int y = r->top;
+                SnapFloatingWindowPos(*win, x, y, w, h);
+                r->left = x;
+                r->top = y;
+                r->right = x + w;
+                r->bottom = y + h;
+            }
+            break;
         case WM_WINDOWPOSCHANGING:
             if (lparam) ClampBelowOverlay(*win, reinterpret_cast<WINDOWPOS*>(lparam));
             break;
@@ -3976,6 +4203,17 @@ inline void FollowTheme(std::shared_ptr<Win> const& win, Ctx const& ctx) {
             });
         });
     }
+    if (def.snapToEdges) {
+        auto getSnap = def.snapToEdges;
+        std::weak_ptr<Win> weak = win;
+        Reactive::Run([weak, getSnap, ctx] {
+            bool on = getSnap(ctx);
+            Reactive::Untrack([&] {
+                if (auto w = weak.lock(); w && !w->closed) w->snapToEdgesActive = on;
+                return 0;
+            });
+        });
+    }
     if (def.dynamicHeight) {
         auto getHeight = def.dynamicHeight;
         std::weak_ptr<Win> weak = win;
@@ -4918,7 +5156,11 @@ inline void WireBackgroundDrag(std::shared_ptr<Win> const& win) {
         int nx = w->bgDragWinOrigin.x + (now.x - w->bgDragOrigin.x);
         int ny = w->bgDragWinOrigin.y + (now.y - w->bgDragOrigin.y);
         RECT cur{};
-        if (!GetWindowRect(w->hwnd, &cur) || cur.left != nx || cur.top != ny) {
+        bool hasCur = GetWindowRect(w->hwnd, &cur) != FALSE;
+        if (hasCur) {
+            SnapFloatingWindowPos(*w, nx, ny, cur.right - cur.left, cur.bottom - cur.top);
+        }
+        if (!hasCur || cur.left != nx || cur.top != ny) {
             SetWindowPos(w->hwnd, nullptr, nx, ny, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
         }
     })), true);
@@ -5037,7 +5279,11 @@ inline void WireDragArea(Win* rawWin, xaml::UIElement const& surface) {
         int nx = rawWin->bgDragWinOrigin.x + (now.x - rawWin->bgDragOrigin.x);
         int ny = rawWin->bgDragWinOrigin.y + (now.y - rawWin->bgDragOrigin.y);
         RECT cur{};
-        if (!GetWindowRect(rawWin->hwnd, &cur) || cur.left != nx || cur.top != ny) {
+        bool hasCur = GetWindowRect(rawWin->hwnd, &cur) != FALSE;
+        if (hasCur) {
+            SnapFloatingWindowPos(*rawWin, nx, ny, cur.right - cur.left, cur.bottom - cur.top);
+        }
+        if (!hasCur || cur.left != nx || cur.top != ny) {
             SetWindowPos(rawWin->hwnd, nullptr, nx, ny, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
         }
     })), true);
@@ -5689,7 +5935,16 @@ inline void RepositionAttached(Win& host, bool forceZOrder) {
     double scale = host.Scale();
     if (scale <= 0.0) scale = 1.0;
     int hostW = hr.right - hr.left;
-    HWND insertAfter = host.alwaysOnTopActive ? HWND_TOPMOST : HWND_NOTOPMOST;
+    HWND insertAfter = HWND_NOTOPMOST;
+    if (host.alwaysOnTopActive) {
+        HWND overlayAfter = LowestActiveOverlayHwnd(host.hwnd);
+        if (!host.Def().overlay.empty()) {
+            if (HWND anchored = OverlayHwnd(host.Def().overlay); anchored && anchored != host.hwnd) {
+                overlayAfter = anchored;
+            }
+        }
+        insertAfter = overlayAfter ? overlayAfter : HWND_TOPMOST;
+    }
 
     struct Pending {
         Win* child;
@@ -6400,6 +6655,7 @@ inline std::string Open(std::string const& kindId, std::string const& key = {}, 
 #endif
             ShowCaptionTheme(*win);
             Show(*win);
+            SyncPinnedForegroundHook();
 #if BERN_WINUI
             if (reattachAfterShow) ApplyBackdrop(*win);
 #endif
@@ -6888,6 +7144,7 @@ void DestroyHiddenReusable();
 inline void Quit() {
     if (quitting) return;
     quitting = true;
+    SyncPinnedForegroundHook();
     DestroyHiddenReusable();
     DeferredDispose::FlushAll();
     B::ClearTintBrushCache();
@@ -7076,6 +7333,7 @@ inline void HideReusable(std::shared_ptr<Win> const& win) {
 #endif
     }
     hiddenReusable.push_back(win);
+    SyncPinnedForegroundHook();
     if (win->hwnd && IsWindow(win->hwnd)) {
         ShowWindow(win->hwnd, SW_HIDE);
     }
@@ -7201,6 +7459,7 @@ inline void Ended(std::shared_ptr<Win> const& win) {
     win->command = false;
     for (auto& wait : waits) wait.complete(Failure{"stale_window", "`" + win->id + "` closed while the command ran"});
     if (!wasHidden && Host::handle) bern_window_closed(Host::handle, static_cast<uint32_t>(win->kind), win->generation);
+    SyncPinnedForegroundHook();
 #if !BERN_WINUI
     if (win->source) {
         win->source.Content(nullptr);
