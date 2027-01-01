@@ -2096,6 +2096,19 @@ struct Win {
     std::vector<std::shared_ptr<Win>> attachedChildren;
     bool attachedShown = false;
     uint64_t attachedAnimGen = 0;
+    struct AttachedPlacementCache {
+        int x = 0;
+        int y = 0;
+        int w = 0;
+        int h = 0;
+        HWND insertAfter = nullptr;
+        bool valid = false;
+    };
+    AttachedPlacementCache attachedPlacement;
+#if !BERN_WINUI
+    controls::Border attachedBackdrop{nullptr};
+    double attachedAnimOffsetDip = 0.0;
+#endif
     /// The `idle_area`s of the window, each with its seconds.
     std::vector<std::pair<winrt::weak_ref<xaml::UIElement>, double>> idleAreas;
     /// The lights of the elements with `glow`, and whether the window's
@@ -2676,7 +2689,8 @@ namespace WindowManager {
 inline void WireDragArea(Win* win, xaml::UIElement const& surface);
 inline void BeginPointerWindowDrag(Win& w);
 inline void EndPointerWindowDrag(Win& w, xaml::UIElement const& surface);
-inline void RepositionAttached(Win& host);
+inline bool IsPointerDragStillPressed(xaml::Input::PointerRoutedEventArgs const& args);
+inline void RepositionAttached(Win& host, bool forceZOrder = false);
 #if BERN_WINUI
 inline bool IsPointInCaptionButtons(Win const& win, winrt::Windows::Foundation::Point const& pt);
 inline void QueueTitleBarPassthrough(Win* win);

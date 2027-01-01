@@ -995,7 +995,7 @@ fn a_menu_takes_the_appearance_of_its_region() {
     assert!(theme.contains("flyout.ShouldConstrainToRootBounds(true);"));
     assert!(!widgets.contains("PresenterTheme(L\"MenuFlyoutPresenter\", ctx.appearance)"));
     let structure = include_str!("../templates/cpp/bern_ui_structure.inl");
-    assert!(structure.contains("ThemeMenu(flyout, ctx.appearance);"));
+    assert!(structure.contains("ThemeMenu(flyout, ctx.appearance, false, ctx.win);"));
 }
 
 /// Regression checks for PR #173 fixes: bound `Tooltip(keys:)`, `HoldKeys`
@@ -6683,8 +6683,8 @@ fn win10_islands_caption_buttons_mount_order_modals_and_popovers() {
     }
 
     // 4. Popover tracks themeTick and binds live surface.raised / control.border
-    // on !BERN_WINUI, and PresenterTheme falls back on !kWinUI without changing
-    // Win11 WinUI 3 defaults or ThemedAcrylicBackdrop.
+    // on !BERN_WINUI, and PresenterTheme isolates !BERN_WINUI role brushes
+    // without changing Win11 WinUI 3 defaults or ThemedAcrylicBackdrop.
     let popover_start = features
         .find("struct Popover {")
         .expect("Popover definition");
@@ -6701,6 +6701,8 @@ fn win10_islands_caption_buttons_mount_order_modals_and_popovers() {
         r#"RoleBrush("surface.raised", dark)"#,
         r#"RoleBrush("control.border", dark)"#,
         "controls::Control::BorderBrushProperty()",
+        "struct LivePresenterState {",
+        "media::AcrylicBrush brush;",
     ] {
         assert!(
             popover.contains(expected),
@@ -6717,10 +6719,15 @@ fn win10_islands_caption_buttons_mount_order_modals_and_popovers() {
         .expect("end of PresenterTheme");
     let presenter = &widgets[presenter_start..presenter_end];
     for expected in [
-        "else if (!kWinUI && background)",
+        "int64_t tick = themeTick.Peek();",
+        "cache->clear();",
+        "#if BERN_WINUI",
+        "#else",
+        "if (background)",
         r#"RoleBrush("surface.raised", dark)"#,
-        "else if (!kWinUI && border)",
+        "if (border)",
         r#"RoleBrush("control.border", dark)"#,
+        r#"RoleBrush("text.primary", dark)"#,
     ] {
         assert!(
             presenter.contains(expected),
@@ -11388,4 +11395,202 @@ pub fn app(app: hoverstack::Client, windows: AppWindows) -> impl View {
     );
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&out_dir);
+}
+
+#[test]
+fn winui3_win10_attached_windows_pointer_drag_and_popover_theme_regressions() {
+    let core = include_str!("../templates/cpp/bern_ui_core.inl");
+    let widgets = include_str!("../templates/cpp/bern_ui_widgets.inl");
+    let features = include_str!("../templates/cpp/bern_ui_features.inl");
+    let windows = include_str!("../templates/cpp/bern_ui_windows.inl");
+
+    // 1. No static global WinRT maps or dead ApplyRoundedRegion helper remain;
+    // attached window state lives directly on `Win` and is released before
+    // DesktopWindowXamlSource::Close / DestroyWindow.
+    for forbidden in [
+        "AttachedBackdropBorderMap",
+        "AttachedAnimOffsetMap",
+        "AttachedPlacementMap",
+        "ApplyRoundedRegion",
+    ] {
+        assert!(
+            !windows.contains(forbidden),
+            "bern_ui_windows.inl must not contain `{forbidden}`"
+        );
+    }
+    for expected in [
+        "struct AttachedPlacementCache {",
+        "AttachedPlacementCache attachedPlacement;",
+        "controls::Border attachedBackdrop{nullptr};",
+        "double attachedAnimOffsetDip = 0.0;",
+        "inline bool IsPointerDragStillPressed(xaml::Input::PointerRoutedEventArgs const& args);",
+        "inline void RepositionAttached(Win& host, bool forceZOrder = false);",
+    ] {
+        assert!(
+            core.contains(expected),
+            "bern_ui_core.inl missing `{expected}`"
+        );
+    }
+
+    let close_start = windows
+        .find("inline void CloseAttachedWindows(Win& host) {")
+        .expect("CloseAttachedWindows definition");
+    let close_end = windows[close_start..]
+        .find("inline void OpenAttachedWindows(")
+        .map(|o| close_start + o)
+        .expect("end of CloseAttachedWindows");
+    let close_fn = &windows[close_start..close_end];
+    let clear_backdrop_pos = close_fn
+        .find("child->attachedBackdrop = nullptr;")
+        .expect("attachedBackdrop reset in CloseAttachedWindows");
+    let close_source_pos = close_fn
+        .find("child->source.Close();")
+        .expect("source.Close in CloseAttachedWindows");
+    assert!(
+        clear_backdrop_pos < close_source_pos,
+        "attachedBackdrop must be cleared before source.Close() in CloseAttachedWindows"
+    );
+
+    // 2. RepositionAttached supports forceZOrder for Z-order/visibility paths
+    // and Win10 attached solid backdrop uses `surface.panel` matching Win11.
+    let repos_start = windows
+        .find("inline void RepositionAttached(Win& host, bool forceZOrder) {")
+        .expect("RepositionAttached definition");
+    let repos_end = windows[repos_start..]
+        .find("inline void CloseAttachedWindows(")
+        .map(|o| repos_start + o)
+        .expect("end of RepositionAttached");
+    let repos = &windows[repos_start..repos_end];
+    assert!(
+        repos.contains(
+            "bool zChanged = forceZOrder || !cached.valid || cached.insertAfter != insertAfter;"
+        ),
+        "RepositionAttached must honor forceZOrder:\n{repos}"
+    );
+    assert!(
+        windows.contains("RepositionAttached(win, true);"),
+        "ApplyAlwaysOnTop / Show must force Z-order refresh in RepositionAttached"
+    );
+    let backdrop_start = windows
+        .find("inline void ApplyBackdrop(Win& win) {")
+        .expect("ApplyBackdrop definition");
+    let backdrop_end = windows[backdrop_start..]
+        .find("inline void ApplyAlwaysOnTop(")
+        .map(|o| backdrop_start + o)
+        .expect("end of ApplyBackdrop");
+    let backdrop = &windows[backdrop_start..backdrop_end];
+    let win10_attached_start = backdrop
+        .find("if (win.attachedHost) {")
+        .expect("Win10 attachedHost branch in ApplyBackdrop");
+    let win10_attached = &backdrop[win10_attached_start..];
+    assert!(
+        win10_attached.contains(r#"B::Paint("surface.panel")"#),
+        "Win10 attached solid backdrop must use surface.panel matching Win11"
+    );
+
+    // 3. Attached window slide animation keeps GPU TranslateTransform on Win11
+    // (`#if BERN_WINUI`) and isolates HWND Y-offset stepping to `#else`.
+    let anim_start = windows
+        .find("auto animateShown = [weakChild](bool show) {")
+        .expect("animateShown definition");
+    let anim_end = windows[anim_start..]
+        .find("if (cdef.shown) {")
+        .map(|o| anim_start + o)
+        .expect("end of animateShown");
+    let anim = &windows[anim_start..anim_end];
+    let winui_branch = anim
+        .find("#if BERN_WINUI")
+        .expect("#if BERN_WINUI in animateShown");
+    let islands_branch = anim.find("#else").expect("#else in animateShown");
+    assert!(
+        anim[winui_branch..islands_branch].contains("media::TranslateTransform tr;"),
+        "Win11 animateShown must keep TranslateTransform animation"
+    );
+    assert!(
+        !anim[winui_branch..islands_branch].contains("attachedAnimOffsetDip"),
+        "Win11 animateShown must not use HWND attachedAnimOffsetDip"
+    );
+    assert!(
+        anim[islands_branch..].contains("c->attachedAnimOffsetDip"),
+        "Win10 animateShown must step attachedAnimOffsetDip"
+    );
+
+    // 4. ButtonWindowDragState::Move shares WindowManager::IsPointerDragStillPressed
+    // and omits redundant RepositionAttached.
+    let btn_drag_start = widgets
+        .find("struct ButtonWindowDragState {")
+        .expect("ButtonWindowDragState definition");
+    let btn_drag_end = widgets[btn_drag_start..]
+        .find("inline bool IsPrimaryPointerPress(")
+        .map(|o| btn_drag_start + o)
+        .expect("end of ButtonWindowDragState");
+    let btn_drag = &widgets[btn_drag_start..btn_drag_end];
+    assert!(
+        btn_drag.contains("WindowManager::IsPointerDragStillPressed(args)"),
+        "ButtonWindowDragState::Move must reuse WindowManager::IsPointerDragStillPressed"
+    );
+    assert!(
+        !btn_drag.contains("RepositionAttached"),
+        "ButtonWindowDragState::Move must not call redundant RepositionAttached"
+    );
+    assert!(
+        windows.contains("GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON"),
+        "IsPointerDragStillPressed must respect SM_SWAPBUTTON"
+    );
+
+    // 5. Win10 InAppAcrylic, MakePopover LivePresenterState brush reuse,
+    // and ThemeMenu window appearanceMode fallback keep Win11 defaults untouched.
+    let acrylic_start = features
+        .find("inline media::Brush InAppAcrylic(bool dark) {")
+        .expect("InAppAcrylic definition");
+    let acrylic_end = features[acrylic_start..]
+        .find("inline double PopoverMaxWidth(")
+        .map(|o| acrylic_start + o)
+        .expect("end of InAppAcrylic");
+    let acrylic = &features[acrylic_start..acrylic_end];
+    for expected in [
+        "#if !BERN_WINUI",
+        "media::AcrylicBrush brush;",
+        "brush.FallbackColor(color);",
+        r#"RoleBrush("surface.raised", dark)"#,
+        "L\"AcrylicInAppFillColorDefaultBrush\"",
+    ] {
+        assert!(
+            acrylic.contains(expected),
+            "InAppAcrylic missing `{expected}`:\n{acrylic}"
+        );
+    }
+
+    let popover_start = features
+        .find("inline std::shared_ptr<Popover> MakePopover(")
+        .expect("MakePopover definition");
+    let popover_end = features[popover_start..]
+        .find("struct PopoverButtonProps")
+        .map(|o| popover_start + o)
+        .expect("end of MakePopover");
+    let popover = &features[popover_start..popover_end];
+    for expected in [
+        "struct LivePresenterState {",
+        "bool brushesValid = false;",
+        "liveState->brushesValid = true;",
+        "liveState->bg = nullptr;",
+    ] {
+        assert!(
+            popover.contains(expected),
+            "MakePopover missing LivePresenterState brush caching `{expected}`"
+        );
+    }
+
+    let menu_start = widgets
+        .find("inline void ThemeMenu(")
+        .expect("ThemeMenu definition");
+    let menu_end = widgets[menu_start..]
+        .find("inline void Search(")
+        .map(|o| menu_start + o)
+        .expect("end of ThemeMenu");
+    let menu = &widgets[menu_start..menu_end];
+    assert!(
+        menu.contains("win->appearanceMode"),
+        "ThemeMenu must follow win->appearanceMode on !BERN_WINUI when ctx.appearance is empty"
+    );
 }

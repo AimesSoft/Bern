@@ -3192,6 +3192,8 @@ inline void Menu(Parent const& p, Ctx const& ctx, char const* id, Str const& lab
     auto state = std::make_shared<LazyMenuState>();
     state->hideDisabled = look.hideDisabled;
     state->appearance = ctx.appearance;
+    state->win = ctx.win;
+    if (ctx.win) state->winAlive = ctx.win->life;
     Reactive::Run([state, ctx, buildItems = std::move(buildItems)] {
         auto items = buildItems ? buildItems(ctx) : std::vector<std::optional<MenuItemDef>>{};
         Reactive::Untrack([&] {
@@ -3605,8 +3607,22 @@ inline std::shared_ptr<Popover> MakePopover(Ctx const& ctx, Build content, bool 
         bool dark = false;
         int64_t tick = -1;
         bool valid = false;
+        media::Brush bg{nullptr};
+        media::Brush border{nullptr};
+        media::Brush fg{nullptr};
+        bool brushesValid = false;
+        bool brushesDark = false;
+        int64_t brushesTick = -1;
     };
     auto liveState = std::make_shared<LivePresenterState>();
+    Reactive::OnCleanup([liveState] {
+        liveState->presenter = nullptr;
+        liveState->bg = nullptr;
+        liveState->border = nullptr;
+        liveState->fg = nullptr;
+        liveState->valid = false;
+        liveState->brushesValid = false;
+    });
 #endif
     std::weak_ptr<Popover> weak = popover;
     auto apply = [weak, ctx, inner, style, material, constrainToRoot
@@ -3653,28 +3669,35 @@ inline std::shared_ptr<Popover> MakePopover(Ctx const& ctx, Build content, bool 
             || liveState->presenter.get() != livePresenter
             || liveState->dark != dark
             || liveState->tick != tick);
-        media::Brush activeBg{nullptr};
-        media::Brush activeBorder{nullptr};
-        media::Brush activeFg{nullptr};
-        if (needStyle || needLiveSync) {
+        if ((needStyle || needLiveSync)
+            && (force || !liveState->brushesValid || liveState->brushesDark != dark || liveState->brushesTick != tick)) {
+            liveState->bg = nullptr;
+            liveState->border = nullptr;
+            liveState->fg = nullptr;
             if (style && style->base.background) {
-                activeBg = media::SolidColorBrush(ColorOf(ctx.win, dark, *style->base.background));
+                liveState->bg = media::SolidColorBrush(ColorOf(ctx.win, dark, *style->base.background));
             } else if (material) {
                 if (hasRuntimePalette) {
-                    activeBg = RoleBrush("surface.raised", dark);
+                    liveState->bg = RoleBrush("surface.raised", dark);
                 } else if (auto acrylic = InAppAcrylic(dark)) {
-                    activeBg = acrylic;
+                    liveState->bg = acrylic;
                 } else {
-                    activeBg = RoleBrush("surface.raised", dark);
+                    liveState->bg = RoleBrush("surface.raised", dark);
                 }
-                activeBorder = RoleBrush("control.border", dark);
+                liveState->border = RoleBrush("control.border", dark);
             }
             if (style && style->base.foreground) {
-                activeFg = media::SolidColorBrush(ColorOf(ctx.win, dark, *style->base.foreground));
+                liveState->fg = media::SolidColorBrush(ColorOf(ctx.win, dark, *style->base.foreground));
             } else {
-                activeFg = RoleBrush("text.primary", dark);
+                liveState->fg = RoleBrush("text.primary", dark);
             }
+            liveState->brushesDark = dark;
+            liveState->brushesTick = tick;
+            liveState->brushesValid = true;
         }
+        media::Brush const& activeBg = liveState->bg;
+        media::Brush const& activeBorder = liveState->border;
+        media::Brush const& activeFg = liveState->fg;
 #endif
         if (needStyle) {
             auto look = xaml::Markup::XamlReader::Load(LR"(<Style xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" TargetType="FlyoutPresenter" />)").as<xaml::Style>();
@@ -3741,20 +3764,38 @@ inline std::shared_ptr<Popover> MakePopover(Ctx const& ctx, Build content, bool 
     };
     if (ctx.win && ctx.win->root) {
         auto root = ctx.win->root;
-        auto token = root.ActualThemeChanged([weak, apply](auto&&, auto&&) {
+        auto token = root.ActualThemeChanged([weak, apply
+#if !BERN_WINUI
+            , liveState
+#endif
+        ](auto&&, auto&&) {
             if (auto popover = weak.lock()) {
                 if (popover->open) apply(true);
-                else popover->cachedStyle = nullptr;
+                else {
+                    popover->cachedStyle = nullptr;
+#if !BERN_WINUI
+                    liveState->brushesValid = false;
+#endif
+                }
             }
         });
         Reactive::OnCleanup([root, token] { root.ActualThemeChanged(token); });
     }
-    Reactive::Run([weak, apply] {
+    Reactive::Run([weak, apply
+#if !BERN_WINUI
+        , liveState
+#endif
+    ] {
         (void)themeTick.Get();
         Reactive::Untrack([&] {
             if (auto popover = weak.lock(); popover && !popover->silenced) {
                 if (popover->open) apply(true);
-                else popover->cachedStyle = nullptr;
+                else {
+                    popover->cachedStyle = nullptr;
+#if !BERN_WINUI
+                    liveState->brushesValid = false;
+#endif
+                }
             }
             return 0;
         });
