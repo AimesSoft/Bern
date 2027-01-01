@@ -3740,9 +3740,11 @@ inline void Table(Parent const& p, Ctx const& ctx, TableProps props, std::vector
         auto state = std::make_shared<LazyMenuState>();
         state->plan = MenuPlan(ctx, menu);
         state->appearance = ctx.appearance;
+        state->win = ctx.win;
+        if (ctx.win) state->winAlive = ctx.win->life;
         state->themed = true;
         controls::MenuFlyout flyout;
-        ThemeMenu(flyout, ctx.appearance);
+        ThemeMenu(flyout, ctx.appearance, false, ctx.win);
         AttachLazyMenu(flyout, state);
         Reactive::OnImmediateCleanup([state, flyout] {
             state->disposed = true;

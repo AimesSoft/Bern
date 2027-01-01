@@ -3192,6 +3192,8 @@ inline void Menu(Parent const& p, Ctx const& ctx, char const* id, Str const& lab
     auto state = std::make_shared<LazyMenuState>();
     state->hideDisabled = look.hideDisabled;
     state->appearance = ctx.appearance;
+    state->win = ctx.win;
+    if (ctx.win) state->winAlive = ctx.win->life;
     Reactive::Run([state, ctx, buildItems = std::move(buildItems)] {
         auto items = buildItems ? buildItems(ctx) : std::vector<std::optional<MenuItemDef>>{};
         Reactive::Untrack([&] {
@@ -3513,12 +3515,31 @@ struct Popover {
 /// The platform's in-app acrylic in the dark or light appearance: the
 /// material of transient surfaces, blurring the window's content behind.
 inline media::Brush InAppAcrylic(bool dark) {
-    wchar_t const* key = kWinUI ? L"AcrylicInAppFillColorDefaultBrush" : L"SystemControlAcrylicElementBrush";
+#if !BERN_WINUI
+    // On Windows 10 XAML Islands, `SystemControlAcrylicElementBrush` from
+    // global `Application.Current.Resources` resolves against the OS theme
+    // instead of the in-app `RequestedTheme` (producing light acrylic behind
+    // white text when OS is Light and app is Dark, or vice versa). Construct
+    // an explicit theme-pinned `AcrylicBrush` with solid fallback.
+    auto color = dark ? winrt::Windows::UI::Color{255, 0x2B, 0x2B, 0x2B}
+                      : winrt::Windows::UI::Color{255, 0xF2, 0xF2, 0xF2};
+    try {
+        media::AcrylicBrush brush;
+        brush.BackgroundSource(media::AcrylicBackgroundSource::Backdrop);
+        brush.TintColor(color);
+        brush.TintOpacity(dark ? 0.78 : 0.80);
+        brush.FallbackColor(color);
+        return brush;
+    } catch (winrt::hresult_error const&) {
+        return RoleBrush("surface.raised", dark);
+    }
+#else
     auto resources = xaml::Application::Current().Resources();
     for (auto theme : dark ? std::initializer_list<wchar_t const*>{L"Dark", L"Default"} : std::initializer_list<wchar_t const*>{L"Light"})
-        if (auto value = ThemeValue(resources, theme, key))
+        if (auto value = ThemeValue(resources, theme, L"AcrylicInAppFillColorDefaultBrush"))
             if (auto brush = value.try_as<media::Brush>()) return brush;
     return nullptr;
+#endif
 }
 
 /// Maximum width in DIPs for a popover's `FlyoutPresenter`. WinUI 3's
@@ -3580,15 +3601,43 @@ inline std::shared_ptr<Popover> MakePopover(Ctx const& ctx, Build content, bool 
         popover->flyout.ShouldConstrainToRootBounds(true);
     }
 #endif
+#if !BERN_WINUI
+    struct LivePresenterState {
+        winrt::weak_ref<controls::FlyoutPresenter> presenter;
+        bool dark = false;
+        int64_t tick = -1;
+        bool valid = false;
+        media::Brush bg{nullptr};
+        media::Brush border{nullptr};
+        media::Brush fg{nullptr};
+        bool brushesValid = false;
+        bool brushesDark = false;
+        int64_t brushesTick = -1;
+    };
+    auto liveState = std::make_shared<LivePresenterState>();
+    Reactive::OnCleanup([liveState] {
+        liveState->presenter = nullptr;
+        liveState->bg = nullptr;
+        liveState->border = nullptr;
+        liveState->fg = nullptr;
+        liveState->valid = false;
+        liveState->brushesValid = false;
+    });
+#endif
     std::weak_ptr<Popover> weak = popover;
     auto apply = [weak, ctx, inner, style, material, constrainToRoot
 #if BERN_WINUI
         , backdrop, useAcrylic
+#else
+        , liveState
 #endif
     ](bool force = false) {
         auto popover = weak.lock();
         if (!popover) return;
-        bool dark = inner.appearance.empty() ? (ctx.win && ctx.win->root && IsDark(ctx.win->root)) : inner.appearance == "dark";
+        bool dark = !inner.appearance.empty() ? (inner.appearance == "dark")
+            : (ctx.win && ctx.win->appearanceMode == "dark") ? true
+            : (ctx.win && ctx.win->appearanceMode == "light") ? false
+            : (ctx.win && ctx.win->root && IsDark(ctx.win->root));
 #if BERN_WINUI
         if (useAcrylic) {
             if (!*backdrop) {
@@ -3604,6 +3653,52 @@ inline std::shared_ptr<Popover> MakePopover(Ctx const& ctx, Build content, bool 
         double maxW = PopoverMaxWidth(ctx.win, constrainToRoot);
         bool needStyle = force || !popover->cachedStyle || !popover->cachedDark || *popover->cachedDark != dark || popover->cachedTick != tick
             || std::abs(popover->cachedMaxWidth - maxW) > 1.0;
+#if !BERN_WINUI
+        controls::FlyoutPresenter livePresenter{nullptr};
+        if (popover->content) {
+            auto node = media::VisualTreeHelper::GetParent(popover->content);
+            while (node) {
+                if (auto presenter = node.try_as<controls::FlyoutPresenter>()) {
+                    livePresenter = presenter;
+                    break;
+                }
+                node = media::VisualTreeHelper::GetParent(node);
+            }
+        }
+        bool needLiveSync = livePresenter && (needStyle || !liveState->valid
+            || liveState->presenter.get() != livePresenter
+            || liveState->dark != dark
+            || liveState->tick != tick);
+        if ((needStyle || needLiveSync)
+            && (force || !liveState->brushesValid || liveState->brushesDark != dark || liveState->brushesTick != tick)) {
+            liveState->bg = nullptr;
+            liveState->border = nullptr;
+            liveState->fg = nullptr;
+            if (style && style->base.background) {
+                liveState->bg = media::SolidColorBrush(ColorOf(ctx.win, dark, *style->base.background));
+            } else if (material) {
+                if (hasRuntimePalette) {
+                    liveState->bg = RoleBrush("surface.raised", dark);
+                } else if (auto acrylic = InAppAcrylic(dark)) {
+                    liveState->bg = acrylic;
+                } else {
+                    liveState->bg = RoleBrush("surface.raised", dark);
+                }
+                liveState->border = RoleBrush("control.border", dark);
+            }
+            if (style && style->base.foreground) {
+                liveState->fg = media::SolidColorBrush(ColorOf(ctx.win, dark, *style->base.foreground));
+            } else {
+                liveState->fg = RoleBrush("text.primary", dark);
+            }
+            liveState->brushesDark = dark;
+            liveState->brushesTick = tick;
+            liveState->brushesValid = true;
+        }
+        media::Brush const& activeBg = liveState->bg;
+        media::Brush const& activeBorder = liveState->border;
+        media::Brush const& activeFg = liveState->fg;
+#endif
         if (needStyle) {
             auto look = xaml::Markup::XamlReader::Load(LR"(<Style xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" TargetType="FlyoutPresenter" />)").as<xaml::Style>();
             // The platform's material (acrylic) in the bubble's own appearance:
@@ -3616,28 +3711,22 @@ inline std::shared_ptr<Popover> MakePopover(Ctx const& ctx, Build content, bool 
             look.Setters().Append(xaml::Setter(xaml::FrameworkElement::MaxWidthProperty(), winrt::box_value(maxW)));
             look.Setters().Append(xaml::Setter(controls::ScrollViewer::HorizontalScrollModeProperty(), winrt::box_value(controls::ScrollMode::Disabled)));
             look.Setters().Append(xaml::Setter(controls::ScrollViewer::HorizontalScrollBarVisibilityProperty(), winrt::box_value(controls::ScrollBarVisibility::Disabled)));
+#if BERN_WINUI
             if (style && style->base.background) {
                 look.Setters().Append(xaml::Setter(controls::Control::BackgroundProperty(), media::SolidColorBrush(ColorOf(ctx.win, dark, *style->base.background))));
             } else if (material) {
-#if BERN_WINUI
                 if (useAcrylic) {
                     look.Setters().Append(xaml::Setter(controls::Control::BackgroundProperty(), media::SolidColorBrush(winrt::Windows::UI::Colors::Transparent())));
                 } else if (auto acrylic = InAppAcrylic(dark)) {
                     look.Setters().Append(xaml::Setter(controls::Control::BackgroundProperty(), acrylic));
                 }
-#else
-                if (hasRuntimePalette) {
-                    look.Setters().Append(xaml::Setter(controls::Control::BackgroundProperty(), RoleBrush("surface.raised", dark)));
-                    look.Setters().Append(xaml::Setter(controls::Control::BorderBrushProperty(), RoleBrush("control.border", dark)));
-                } else if (auto acrylic = InAppAcrylic(dark)) {
-                    look.Setters().Append(xaml::Setter(controls::Control::BackgroundProperty(), acrylic));
-                } else {
-                    look.Setters().Append(xaml::Setter(controls::Control::BackgroundProperty(), RoleBrush("surface.raised", dark)));
-                    look.Setters().Append(xaml::Setter(controls::Control::BorderBrushProperty(), RoleBrush("control.border", dark)));
-                }
-#endif
             }
             if (style && style->base.foreground) look.Setters().Append(xaml::Setter(controls::Control::ForegroundProperty(), media::SolidColorBrush(ColorOf(ctx.win, dark, *style->base.foreground))));
+#else
+            if (activeBg) look.Setters().Append(xaml::Setter(controls::Control::BackgroundProperty(), activeBg));
+            if (activeBorder) look.Setters().Append(xaml::Setter(controls::Control::BorderBrushProperty(), activeBorder));
+            if (activeFg) look.Setters().Append(xaml::Setter(controls::Control::ForegroundProperty(), activeFg));
+#endif
             popover->cachedStyle = look;
             popover->cachedDark = dark;
             popover->cachedTick = tick;
@@ -3646,26 +3735,71 @@ inline std::shared_ptr<Popover> MakePopover(Ctx const& ctx, Build content, bool 
         }
         if (popover->content) {
             popover->content.RequestedTheme(theme);
+#if BERN_WINUI
             if (needStyle && popover->cachedStyle) {
                 // Already-open flyouts must change alongside their window.
                 auto node = media::VisualTreeHelper::GetParent(popover->content);
                 while (node) {
-                    if (auto presenter = node.try_as<controls::FlyoutPresenter>()) { presenter.Style(popover->cachedStyle); break; }
+                    if (auto presenter = node.try_as<controls::FlyoutPresenter>()) {
+                        presenter.Style(popover->cachedStyle);
+                        break;
+                    }
                     node = media::VisualTreeHelper::GetParent(node);
                 }
             }
+#else
+            if (needLiveSync && livePresenter) {
+                if (popover->cachedStyle) livePresenter.Style(popover->cachedStyle);
+                livePresenter.RequestedTheme(theme);
+                if (activeBg) livePresenter.Background(activeBg);
+                if (activeBorder) livePresenter.BorderBrush(activeBorder);
+                if (activeFg) livePresenter.Foreground(activeFg);
+                liveState->presenter = winrt::make_weak(livePresenter);
+                liveState->dark = dark;
+                liveState->tick = tick;
+                liveState->valid = true;
+            }
+#endif
         }
     };
     if (ctx.win && ctx.win->root) {
         auto root = ctx.win->root;
-        auto token = root.ActualThemeChanged([weak, apply](auto&&, auto&&) {
+        auto token = root.ActualThemeChanged([weak, apply
+#if !BERN_WINUI
+            , liveState
+#endif
+        ](auto&&, auto&&) {
             if (auto popover = weak.lock()) {
                 if (popover->open) apply(true);
-                else popover->cachedStyle = nullptr;
+                else {
+                    popover->cachedStyle = nullptr;
+#if !BERN_WINUI
+                    liveState->brushesValid = false;
+#endif
+                }
             }
         });
         Reactive::OnCleanup([root, token] { root.ActualThemeChanged(token); });
     }
+    Reactive::Run([weak, apply
+#if !BERN_WINUI
+        , liveState
+#endif
+    ] {
+        (void)themeTick.Get();
+        Reactive::Untrack([&] {
+            if (auto popover = weak.lock(); popover && !popover->silenced) {
+                if (popover->open) apply(true);
+                else {
+                    popover->cachedStyle = nullptr;
+#if !BERN_WINUI
+                    liveState->brushesValid = false;
+#endif
+                }
+            }
+            return 0;
+        });
+    });
     popover->flyout.Opening([weak, content, inner, apply](auto&&, auto&&) {
         if (auto popover = weak.lock(); popover && !popover->silenced) {
             ++popover->generation;
@@ -3674,8 +3808,11 @@ inline std::shared_ptr<Popover> MakePopover(Ctx const& ctx, Build content, bool 
             apply(false);
         }
     });
-    popover->flyout.Opened([weak](auto&&, auto&&) {
-        if (auto popover = weak.lock(); popover && !popover->silenced) popover->open = true;
+    popover->flyout.Opened([weak, apply](auto&&, auto&&) {
+        if (auto popover = weak.lock(); popover && !popover->silenced) {
+            popover->open = true;
+            apply(false);
+        }
         Snapshot::Schedule();
     });
     popover->flyout.Closing([weak](auto&&, controls::Primitives::FlyoutBaseClosingEventArgs const& args) {
