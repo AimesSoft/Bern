@@ -929,7 +929,13 @@ inline void Canvas(Parent const& p, Ctx const& ctx, CanvasProps props, std::func
     Cell<std::array<double, 3>> size(std::array<double, 3>{0, 0, 1});
     bool initialDark = ctx.appearance == "dark"
         ? true
-        : (ctx.appearance == "light" ? false : (ctx.win && ctx.win->root ? IsDark(ctx.win->root) : false));
+        : (ctx.appearance == "light"
+            ? false
+            : (ctx.win && ctx.win->appearanceMode == "dark"
+                ? true
+                : (ctx.win && ctx.win->appearanceMode == "light"
+                    ? false
+                    : (ctx.win && ctx.win->root ? IsDark(ctx.win->root) : false))));
     Cell<bool> dark(initialDark);
     frame.SizeChanged([size, image, weak = winrt::make_weak(frame)](auto&&, xaml::SizeChangedEventArgs const& args) mutable {
         auto element = weak.get();
@@ -961,8 +967,16 @@ inline void Canvas(Parent const& p, Ctx const& ctx, CanvasProps props, std::func
             }
             return;
         }
-        bool night = dark.Get();
         themeTick.Get();
+        bool night = ctx.appearance == "dark"
+            ? true
+            : (ctx.appearance == "light"
+                ? false
+                : (ctx.win && ctx.win->appearanceMode == "dark"
+                    ? true
+                    : (ctx.win && ctx.win->appearanceMode == "light"
+                        ? false
+                        : dark.Get())));
         if (Draw::IsNativeBorderFastPath(list)) {
             Draw::RenderNativeBorders(nativeLayer, list, ctx.win, night);
             if (nativeLayer.Visibility() != xaml::Visibility::Visible)

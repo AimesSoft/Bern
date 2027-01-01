@@ -1964,11 +1964,7 @@ struct ButtonWindowDragState {
 
     ButtonDragMove Move(Win* win, std::weak_ptr<bool> const& winAlive, std::function<bool()> const& windowDrag, controls::Button const& btn, xaml::Input::PointerRoutedEventArgs const& args) {
         if ((!armed && !active) || pointerId != args.Pointer().PointerId() || args.Pointer().PointerDeviceType() != PointerKind::Mouse) return ButtonDragMove::None;
-        auto point = args.GetCurrentPoint(btn);
-        bool pressed = point.Properties().IsLeftButtonPressed()
-            || args.Pointer().IsInContact()
-            || ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0);
-        if (!pressed) {
+        if (!WindowManager::IsPointerDragStillPressed(args)) {
             bool wasActive = active;
             Finish(win, winAlive, btn);
             return wasActive ? ButtonDragMove::Ended : ButtonDragMove::None;
@@ -2011,8 +2007,10 @@ struct ButtonWindowDragState {
         args.Handled(true);
         int nx = winOrigin.x + (now.x - origin.x);
         int ny = winOrigin.y + (now.y - origin.y);
-        SetWindowPos(win->hwnd, nullptr, nx, ny, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-        if (!win->attachedChildren.empty()) WindowManager::RepositionAttached(*win);
+        RECT cur{};
+        if (!GetWindowRect(win->hwnd, &cur) || cur.left != nx || cur.top != ny) {
+            SetWindowPos(win->hwnd, nullptr, nx, ny, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
         return justStarted ? ButtonDragMove::Started : ButtonDragMove::Moved;
     }
 };
@@ -3870,6 +3868,12 @@ inline winrt::Windows::Foundation::IInspectable ThemeValue(xaml::ResourceDiction
 inline xaml::Style PresenterTheme(wchar_t const* target, std::string const& appearance) {
     if (appearance.empty()) return nullptr;
     static auto* cache = new std::map<std::wstring, xaml::Style>();
+    static int64_t cachedTick = -1;
+    int64_t tick = themeTick.Peek();
+    if (cachedTick != tick) {
+        cache->clear();
+        cachedTick = tick;
+    }
     std::wstring key = std::wstring(target) + L"|" + std::wstring(Wide(appearance));
     if (auto found = cache->find(key); found != cache->end()) return found->second;
     bool dark = appearance == "dark";
@@ -3890,6 +3894,7 @@ inline xaml::Style PresenterTheme(wchar_t const* target, std::string const& appe
         }
         wchar_t const* background = kind == L"MenuFlyoutPresenter" ? L"MenuFlyoutPresenterBackground" : kind == L"FlyoutPresenter" ? L"FlyoutPresenterBackground" : nullptr;
         wchar_t const* border = kind == L"MenuFlyoutPresenter" ? L"MenuFlyoutPresenterBorderBrush" : kind == L"FlyoutPresenter" ? L"FlyoutBorderThemeBrush" : nullptr;
+#if BERN_WINUI
         auto resources = xaml::Application::Current().Resources();
         auto lookup = [&](wchar_t const* name) -> winrt::Windows::Foundation::IInspectable {
             if (!name) return nullptr;
@@ -3899,14 +3904,24 @@ inline xaml::Style PresenterTheme(wchar_t const* target, std::string const& appe
         };
         if (auto value = lookup(background)) {
             style.Setters().Append(xaml::Setter(controls::Control::BackgroundProperty(), value));
-        } else if (!kWinUI && background) {
-            style.Setters().Append(xaml::Setter(controls::Control::BackgroundProperty(), RoleBrush("surface.raised", dark)));
         }
         if (auto value = lookup(border)) {
             style.Setters().Append(xaml::Setter(controls::Control::BorderBrushProperty(), value));
-        } else if (!kWinUI && border) {
+        }
+#else
+        // On Windows 10 XAML Islands, global ThemeDictionaries brushes resolve
+        // against the OS system theme rather than the presenter's RequestedTheme.
+        // Always assign explicit role brushes matching the requested dark/light mode.
+        if (background) {
+            style.Setters().Append(xaml::Setter(controls::Control::BackgroundProperty(), RoleBrush("surface.raised", dark)));
+        }
+        if (border) {
             style.Setters().Append(xaml::Setter(controls::Control::BorderBrushProperty(), RoleBrush("control.border", dark)));
         }
+        if (background || border) {
+            style.Setters().Append(xaml::Setter(controls::Control::ForegroundProperty(), RoleBrush("text.primary", dark)));
+        }
+#endif
     } catch (winrt::hresult_error const& error) {
         Report("styles: " + Utf8(error.message()));
     }
@@ -4129,8 +4144,10 @@ inline void ApplyMenuItemsLanguage(winrt::Windows::Foundation::Collections::IVec
 /// bar), as a context menu there is: that appearance's text and, where the
 /// system has it, its frosted glass. Without an appearance of its own the
 /// menu keeps the window's.
-inline void ThemeMenu(controls::MenuFlyout const& flyout, std::string const& appearance, bool registerLanguageOpening = true) {
+inline void ThemeMenu(controls::MenuFlyout const& flyout, std::string const& appearance, bool registerLanguageOpening = true, Win* win = nullptr) {
     if (!flyout) return;
+#if BERN_WINUI
+    (void)win;
     if (registerLanguageOpening) {
         ApplyMenuItemsLanguage(flyout.Items(), Wide(bern::Text::PeekLanguage()));
         flyout.Opening([weak = winrt::make_weak(flyout)](auto&&, auto&&) {
@@ -4138,7 +4155,6 @@ inline void ThemeMenu(controls::MenuFlyout const& flyout, std::string const& app
         });
     }
     if (appearance.empty()) return;
-#if BERN_WINUI
     bool dark = appearance == "dark";
     auto style = xaml::Markup::XamlReader::Load(LR"(<Style xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" TargetType="MenuFlyoutPresenter" />)").as<xaml::Style>();
     if (auto themed = PresenterTheme(L"MenuFlyoutPresenter", appearance)) style.BasedOn(themed);
@@ -4149,12 +4165,35 @@ inline void ThemeMenu(controls::MenuFlyout const& flyout, std::string const& app
     }
     flyout.MenuFlyoutPresenterStyle(style);
 #else
-    // A popup window of its own would draw the window's material behind the
-    // region's text: the menu stays inside the window.
-    if (auto style = PresenterTheme(L"MenuFlyoutPresenter", appearance)) {
-        flyout.MenuFlyoutPresenterStyle(style);
-        flyout.ShouldConstrainToRootBounds(true);
+    auto applyWin10MenuTheme = [appearance, win, alive = win ? std::weak_ptr<bool>(win->life) : std::weak_ptr<bool>()](controls::MenuFlyout const& flyout) {
+        if (!flyout) return;
+        std::string resolved = appearance;
+        if (resolved.empty() && win && !alive.expired() && !win->closed) {
+            if (win->appearanceMode == "dark" || win->appearanceMode == "light") resolved = win->appearanceMode;
+            else if (win->root) resolved = IsDark(win->root) ? "dark" : "light";
+        }
+        if (resolved.empty()) {
+            if (auto target = flyout.Target()) resolved = IsDark(target) ? "dark" : "light";
+        }
+        if (resolved.empty()) return;
+        if (auto style = PresenterTheme(L"MenuFlyoutPresenter", resolved)) {
+            flyout.MenuFlyoutPresenterStyle(style);
+            // A popup window of its own would draw the window's material behind
+            // a fixed-appearance region's text: keep regional overrides inside
+            // the window, while window-level menus stay unconstrained.
+            if (!appearance.empty()) flyout.ShouldConstrainToRootBounds(true);
+        }
+    };
+    if (registerLanguageOpening) {
+        ApplyMenuItemsLanguage(flyout.Items(), Wide(bern::Text::PeekLanguage()));
+        flyout.Opening([weak = winrt::make_weak(flyout), applyWin10MenuTheme](auto&&, auto&&) {
+            if (auto menu = weak.get()) {
+                ApplyMenuItemsLanguage(menu.Items(), Wide(bern::Text::PeekLanguage()));
+                applyWin10MenuTheme(menu);
+            }
+        });
     }
+    applyWin10MenuTheme(flyout);
 #endif
 }
 
@@ -5241,7 +5280,7 @@ inline void Picker(Parent const& p, Ctx const& ctx, PickerProps props) {
             item.Click([choose, index](auto&&, auto&&) { choose(index); });
             flyout.Items().Append(item);
         }
-        ThemeMenu(flyout, ctx.appearance);
+        ThemeMenu(flyout, ctx.appearance, true, ctx.win);
         button.Flyout(flyout);
         Reactive::Run([chosen, flyout, options, model, indexOf, ctx] {
             auto index = indexOf(model.read());
@@ -5428,7 +5467,7 @@ inline void DynamicPicker(Parent const& p, Ctx const& ctx, DynamicPickerProps pr
         controls::TextBlock chosen;
         button.Content(chosen);
         controls::MenuFlyout flyout;
-        ThemeMenu(flyout, ctx.appearance);
+        ThemeMenu(flyout, ctx.appearance, true, ctx.win);
         button.Flyout(flyout);
         Reactive::Run([chosen, flyout, readItems, snapshot, model, indexOf, chooseValue, prompt, text] {
             *snapshot = readItems();
@@ -10570,6 +10609,8 @@ struct LazyMenuState {
     std::vector<std::optional<MenuEntry>> plan;
     bool hideDisabled = false;
     std::string appearance;
+    Win* win = nullptr;
+    std::weak_ptr<bool> winAlive;
     std::unique_ptr<Scope> menuScope;
     uint64_t generation = 0;
     bool open = false;
@@ -10580,10 +10621,16 @@ struct LazyMenuState {
         if (disposed || !flyout) return;
         ++generation;
         open = true;
+#if BERN_WINUI
         if (!themed) {
             ThemeMenu(flyout, appearance, false);
             themed = true;
         }
+#else
+        Win* liveWin = (win && !winAlive.expired() && !win->closed) ? win : nullptr;
+        ThemeMenu(flyout, appearance, false, liveWin);
+        themed = true;
+#endif
         Clear(flyout);
         menuScope = std::make_unique<Scope>();
         menuScope->Run([&] { MenuItems(flyout, plan, hideDisabled); });
@@ -10627,6 +10674,8 @@ inline void ContextMenuOn(Ctx const& ctx, xaml::UIElement const& element, std::v
     auto state = std::make_shared<LazyMenuState>();
     state->plan = MenuPlan(ctx, items);
     state->appearance = ctx.appearance;
+    state->win = ctx.win;
+    if (ctx.win) state->winAlive = ctx.win->life;
     auto flyout = std::make_shared<controls::MenuFlyout>(nullptr);
     Reactive::OnImmediateCleanup([state, flyout] {
         state->disposed = true;
@@ -10642,7 +10691,8 @@ inline void ContextMenuOn(Ctx const& ctx, xaml::UIElement const& element, std::v
         if (state->disposed) return;
         if (!*flyout) {
             *flyout = controls::MenuFlyout();
-            ThemeMenu(*flyout, state->appearance, false);
+            Win* liveWin = (state->win && !state->winAlive.expired() && !state->win->closed) ? state->win : nullptr;
+            ThemeMenu(*flyout, state->appearance, false, liveWin);
             state->themed = true;
             AttachLazyMenu(*flyout, state);
         }
@@ -10773,7 +10823,11 @@ inline void MenuWithState(Parent const& p, Ctx const& ctx, char const* id, Str c
     BindName(button, text);
     controls::MenuFlyout flyout;
     PlaceFlyout(flyout, look.placement);
-    ThemeMenu(flyout, ctx.appearance, false);
+    if (!state->win && ctx.win) {
+        state->win = ctx.win;
+        state->winAlive = ctx.win->life;
+    }
+    ThemeMenu(flyout, ctx.appearance, false, ctx.win);
     state->themed = true;
     button.Flyout(flyout);
     auto open = std::make_shared<bool>(false);

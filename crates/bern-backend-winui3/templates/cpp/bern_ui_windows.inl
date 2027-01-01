@@ -522,6 +522,8 @@ inline bool IsBorderless(Win const& win) {
 inline bool IsWindowDark(Win const& win) {
     if (win.appearanceMode == "dark") return true;
     if (win.appearanceMode == "light") return false;
+    if (win.root && win.root.IsLoaded()) return B::IsDark(win.root);
+    if (win.attachedHost && win.attachedHost->root) return IsWindowDark(*win.attachedHost);
     return win.root && B::IsDark(win.root);
 }
 
@@ -643,15 +645,6 @@ inline void ReleaseIslandAnchor() {
     anchorHwnd = nullptr;
 }
 
-inline void ApplyRoundedRegion(HWND hwnd, int widthPx, int heightPx, double scale, double radiusDip) {
-    if (!hwnd || widthPx <= 0 || heightPx <= 0) return;
-    int diam = (std::max)(2, static_cast<int>(std::lround(radiusDip * 2.0 * scale)));
-    HRGN rgn = CreateRoundRectRgn(0, 0, widthPx + 1, heightPx + 1, diam, diam);
-    if (rgn && !SetWindowRgn(hwnd, rgn, TRUE)) {
-        DeleteObject(rgn);
-    }
-}
-
 inline SetWindowCompositionAttributeFn Resolve() {
     static SetWindowCompositionAttributeFn fn = []() -> SetWindowCompositionAttributeFn {
         HMODULE user32 = GetModuleHandleW(L"user32.dll");
@@ -714,7 +707,7 @@ inline void SyncKeepScreenOn(Win& win, std::optional<bool> visibleOverride = std
 void Ended(std::shared_ptr<Win> const& win);
 inline void PlaceHeader(Win& win);
 inline void KeepBelowOverlay(Win const& win);
-inline void RepositionAttached(Win& host);
+inline void RepositionAttached(Win& host, bool forceZOrder);
 inline void OpenAttachedWindows(std::shared_ptr<Win> const& host);
 inline void CloseAttachedWindows(Win& host);
 inline bool IsWindowActiveNow(Win const& win);
@@ -784,6 +777,36 @@ inline void ApplyBackdrop(Win& win) {
     }
 #else
     if (!win.hwnd) return;
+    if (win.attachedHost) {
+        // Attached floating windows keep a fully transparent HWND on Windows 10
+        // (where DWM cannot clip WCA Acrylic to rounded corners or fade/slide it
+        // with XAML Opacity) and paint their theme-aware rounded surface inside
+        // XAML via `win.attachedBackdrop` so dark/light mode, rounded corners,
+        // and synchronized fade/slide animations all work together.
+        win.acrylicActive = false;
+        Win10Backdrop::EnableXamlTransparency();
+        MARGINS margins{-1, -1, -1, -1};
+        DwmExtendFrameIntoClientArea(win.hwnd, &margins);
+        Win10Backdrop::SetAccent(win.hwnd, Win10Backdrop::ACCENT_DISABLED, 0);
+        if (win.root) {
+            win.root.Style(nullptr);
+            win.root.Background(media::SolidColorBrush(winrt::Windows::UI::Colors::Transparent()));
+        }
+        if (win.attachedBackdrop) {
+            if (win.backdropMode == "acrylic" || win.backdropMode == "material") {
+                winrt::Windows::UI::Color tint = dark
+                    ? winrt::Windows::UI::Color{0xD6, 0x1E, 0x1E, 0x22}
+                    : winrt::Windows::UI::Color{0xE6, 0xF5, 0xF5, 0xF7};
+                win.attachedBackdrop.Background(media::SolidColorBrush(tint));
+            } else if (win.backdropMode == "solid") {
+                auto color = B::ColorOf(&win, dark, B::Paint("surface.panel"), 1.0);
+                win.attachedBackdrop.Background(media::SolidColorBrush(color));
+            } else {
+                win.attachedBackdrop.Background(nullptr);
+            }
+        }
+        return;
+    }
     if (win.backdropMode == "acrylic" || win.backdropMode == "material") {
         win.acrylicActive = true;
         Win10Backdrop::EnableXamlTransparency();
@@ -803,11 +826,7 @@ inline void ApplyBackdrop(Win& win) {
         DwmExtendFrameIntoClientArea(win.hwnd, &margins);
         if (win.root) {
             win.root.Style(nullptr);
-            if (win.attachedHost) {
-                win.root.Background(media::SolidColorBrush(winrt::Windows::UI::Colors::Transparent()));
-            } else {
-                win.root.Background(media::SolidColorBrush(B::ColorOf(&win, dark, B::Paint("surface.canvas"), 1.0)));
-            }
+            win.root.Background(media::SolidColorBrush(B::ColorOf(&win, dark, B::Paint("surface.canvas"), 1.0)));
         }
     } else {
         if (win.acrylicActive) {
@@ -816,12 +835,7 @@ inline void ApplyBackdrop(Win& win) {
             MARGINS margins{0, 0, 0, 0};
             DwmExtendFrameIntoClientArea(win.hwnd, &margins);
         }
-        if (win.attachedHost) {
-            if (win.root) {
-                win.root.Style(nullptr);
-                win.root.Background(media::SolidColorBrush(winrt::Windows::UI::Colors::Transparent()));
-            }
-        } else if (win.Def().backdrop && win.root) {
+        if (win.Def().backdrop && win.root) {
             win.root.Background(nullptr);
             if (auto style = Styles::Themed(L"Grid", {{L"Background", Keys::PageBackground}})) win.root.Style(style);
         }
@@ -846,7 +860,7 @@ inline void ApplyAlwaysOnTop(Win& win, bool on) {
     SetWindowPos(win.hwnd, on ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     if (on) KeepBelowOverlay(win);
-    RepositionAttached(win);
+    RepositionAttached(win, true);
 }
 
 inline std::wstring FrameRegPath(std::string const& windowId, std::string const& key = {}) {
@@ -1053,6 +1067,24 @@ inline LRESULT BorderlessHitTest(Win const& win, LPARAM lparam, LRESULT fallback
 
 /// The window messages both front ends handle the same way. True when the
 /// message is handled and `result` holds its result.
+#if !BERN_WINUI
+inline void SyncWin10DragBackdrop(Win& win, bool dragging) {
+    auto applyOne = [dragging](Win& target) {
+        if (target.closed || !target.acrylicActive || !target.hwnd) return;
+        bool dark = IsWindowDark(target);
+        Win10Backdrop::SetAccent(target.hwnd,
+            dragging ? Win10Backdrop::ACCENT_ENABLE_BLURBEHIND : Win10Backdrop::ACCENT_ENABLE_ACRYLICBLURBEHIND,
+            dark ? Win10Backdrop::kDarkTint : Win10Backdrop::kLightTint);
+    };
+    applyOne(win);
+    for (auto const& child : win.attachedChildren) {
+        if (!child || child->closed) continue;
+        child->movingOrSizing = dragging;
+        applyOne(*child);
+    }
+}
+#endif
+
 inline bool Handle(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam, LRESULT& result) {
     auto win = OfHwnd(hwnd);
     if (!win) return false;
@@ -1214,7 +1246,7 @@ inline bool Handle(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam, LRESUL
                 candidate->hiddenByDeactivate = false;
                 ShowWindow(candidate->hwnd, SW_SHOWNOACTIVATE);
                 KeepBelowOverlay(*candidate);
-                RepositionAttached(*candidate);
+                RepositionAttached(*candidate, true);
             }
         }
         return false;
@@ -1225,12 +1257,8 @@ inline bool Handle(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam, LRESUL
 #if BERN_WINUI
             SyncIdleCursor(*win);
 #else
-            // Degrade Win10 Acrylic to BlurBehind while dragging to prevent DWM stutter.
-            if (win->acrylicActive && win->hwnd) {
-                bool dark = IsWindowDark(*win);
-                Win10Backdrop::SetAccent(win->hwnd, Win10Backdrop::ACCENT_ENABLE_BLURBEHIND,
-                    dark ? Win10Backdrop::kDarkTint : Win10Backdrop::kLightTint);
-            }
+            // Degrade Win10 Acrylic to BlurBehind while dragging/resizing to prevent DWM stutter.
+            SyncWin10DragBackdrop(*win, true);
 #endif
             win->dragMonitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
             win->dragDpi = GetDpiForWindow(hwnd);
@@ -1244,11 +1272,7 @@ inline bool Handle(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam, LRESUL
 #if BERN_WINUI
             SyncIdleCursor(*win);
 #else
-            if (win->acrylicActive && win->hwnd) {
-                bool dark = IsWindowDark(*win);
-                Win10Backdrop::SetAccent(win->hwnd, Win10Backdrop::ACCENT_ENABLE_ACRYLICBLURBEHIND,
-                    dark ? Win10Backdrop::kDarkTint : Win10Backdrop::kLightTint);
-            }
+            SyncWin10DragBackdrop(*win, false);
 #endif
         }
         SavePersistedFrame(*win);
@@ -1261,7 +1285,6 @@ inline bool Handle(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam, LRESUL
         if (win->cursorShield && IsWindowVisible(win->cursorShield)) SyncIdleCursor(*win);
         if (IsBorderless(*win)) SyncBorderlessResizeRegions(*win);
 #endif
-        if (!win->attachedChildren.empty()) RepositionAttached(*win);
         win->presenterDirty = true;
         SyncKeepScreenOn(*win);
         if (!win->movingOrSizing || !win->waits.empty()) win->ScheduleReport();
@@ -1274,7 +1297,7 @@ inline bool Handle(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam, LRESUL
                 if (!visible) ShowWindow(child->hwnd, SW_HIDE);
                 else if (child->attachedShown) ShowWindow(child->hwnd, SW_SHOWNOACTIVATE);
             }
-            if (visible) RepositionAttached(*win);
+            if (visible) RepositionAttached(*win, true);
         }
         win->presenterDirty = true;
         SyncKeepScreenOn(*win, wparam != FALSE);
@@ -1290,6 +1313,9 @@ inline bool Handle(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam, LRESUL
         bern::CompositorClock::InvalidateRefreshPeriod();
         return false;
     case WM_MOVE:
+        SyncKeepScreenOn(*win);
+        if (!win->movingOrSizing || !win->waits.empty()) win->ScheduleReport();
+        return false;
     case WM_WINDOWPOSCHANGED:
         if (!win->attachedChildren.empty()) RepositionAttached(*win);
         SyncKeepScreenOn(*win);
@@ -1765,6 +1791,9 @@ inline LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARA
         switch (message) {
         case WM_WINDOWPOSCHANGING:
             if (lparam) ClampBelowOverlay(*win, reinterpret_cast<WINDOWPOS*>(lparam));
+            break;
+        case WM_ERASEBKGND:
+            if (win->attachedHost || IsBorderless(*win) || win->acrylicActive) return 1;
             break;
         case WM_SIZE:
             if (win->island) SetWindowPos(win->island, nullptr, 0, 0, LOWORD(lparam), HIWORD(lparam), SWP_SHOWWINDOW | SWP_NOZORDER | SWP_NOACTIVATE);
@@ -3941,7 +3970,7 @@ inline void FollowTheme(std::shared_ptr<Win> const& win, Ctx const& ctx) {
                     w->hiddenByDeactivate = false;
                     ShowWindow(w->hwnd, SW_SHOWNOACTIVATE);
                     KeepBelowOverlay(*w);
-                    RepositionAttached(*w);
+                    RepositionAttached(*w, true);
                 }
                 return 0;
             });
@@ -4761,17 +4790,21 @@ inline bool IsInteractiveOrigin(IInspectable const& origin, xaml::UIElement cons
     return false;
 }
 
+inline bool IsPointerDragStillPressed(xaml::Input::PointerRoutedEventArgs const& args) {
+    if (args.Pointer().PointerDeviceType() == PointerKind::Mouse) {
+        int vk = GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON;
+        return (GetAsyncKeyState(vk) & 0x8000) != 0;
+    }
+    return args.Pointer().IsInContact();
+}
+
 inline void BeginPointerWindowDrag(Win& w) {
     if (!w.movingOrSizing) {
         w.movingOrSizing = true;
 #if BERN_WINUI
         SyncIdleCursor(w);
 #else
-        if (w.acrylicActive && w.hwnd) {
-            bool dark = IsWindowDark(w);
-            Win10Backdrop::SetAccent(w.hwnd, Win10Backdrop::ACCENT_ENABLE_BLURBEHIND,
-                dark ? Win10Backdrop::kDarkTint : Win10Backdrop::kLightTint);
-        }
+        SyncWin10DragBackdrop(w, true);
 #endif
         w.dragMonitor = MonitorFromWindow(w.hwnd, MONITOR_DEFAULTTONEAREST);
         w.dragDpi = GetDpiForWindow(w.hwnd);
@@ -4793,11 +4826,7 @@ inline void EndPointerWindowDrag(Win& w, xaml::UIElement const& surface) {
         SyncIdleCursor(w);
         FlushWindowPosToWinUI(w.hwnd);
 #else
-        if (w.acrylicActive && w.hwnd) {
-            bool dark = IsWindowDark(w);
-            Win10Backdrop::SetAccent(w.hwnd, Win10Backdrop::ACCENT_ENABLE_ACRYLICBLURBEHIND,
-                dark ? Win10Backdrop::kDarkTint : Win10Backdrop::kLightTint);
-        }
+        SyncWin10DragBackdrop(w, false);
 #endif
     }
     SavePersistedFrame(w);
@@ -4867,10 +4896,7 @@ inline void WireBackgroundDrag(std::shared_ptr<Win> const& win) {
     win->root.AddHandler(xaml::UIElement::PointerMovedEvent(), winrt::box_value(PointerHandler([weak, finishBgDrag](auto&&, xaml::Input::PointerRoutedEventArgs const& args) {
         auto w = weak.lock();
         if (!w || w->closed || !w->hwnd || (!w->bgDragArmed && !w->bgDragActive && w->bgResizeEdge == 0)) return;
-        bool pressed = args.GetCurrentPoint(nullptr).Properties().IsLeftButtonPressed()
-            || args.Pointer().IsInContact()
-            || ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0);
-        if (!pressed) {
+        if (!IsPointerDragStillPressed(args)) {
             finishBgDrag(*w);
             return;
         }
@@ -4891,8 +4917,10 @@ inline void WireBackgroundDrag(std::shared_ptr<Win> const& win) {
         args.Handled(true);
         int nx = w->bgDragWinOrigin.x + (now.x - w->bgDragOrigin.x);
         int ny = w->bgDragWinOrigin.y + (now.y - w->bgDragOrigin.y);
-        SetWindowPos(w->hwnd, nullptr, nx, ny, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-        if (!w->attachedChildren.empty()) RepositionAttached(*w);
+        RECT cur{};
+        if (!GetWindowRect(w->hwnd, &cur) || cur.left != nx || cur.top != ny) {
+            SetWindowPos(w->hwnd, nullptr, nx, ny, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
     })), true);
     win->root.AddHandler(xaml::UIElement::PointerReleasedEvent(), winrt::box_value(PointerHandler([weak, finishBgDrag](auto&&, auto&&) {
         if (auto w = weak.lock()) finishBgDrag(*w);
@@ -4938,10 +4966,7 @@ inline void WireBorderlessEdgeResize(std::shared_ptr<Win> const& win) {
     win->root.AddHandler(xaml::UIElement::PointerMovedEvent(), winrt::box_value(PointerHandler([weak](auto&&, xaml::Input::PointerRoutedEventArgs const& args) {
         auto w = weak.lock();
         if (!w || w->closed || !w->hwnd || w->bgResizeEdge == 0) return;
-        bool pressed = args.GetCurrentPoint(nullptr).Properties().IsLeftButtonPressed()
-            || args.Pointer().IsInContact()
-            || ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0);
-        if (!pressed) {
+        if (!IsPointerDragStillPressed(args)) {
             FinishDragSurface(*w, w->root);
             return;
         }
@@ -4996,10 +5021,7 @@ inline void WireDragArea(Win* rawWin, xaml::UIElement const& surface) {
         if (alive.expired() || rawWin->closed || !rawWin->hwnd || (!rawWin->bgDragArmed && !rawWin->bgDragActive)) return;
         auto surf = weakSurface.get();
         if (!surf) return;
-        bool pressed = args.GetCurrentPoint(nullptr).Properties().IsLeftButtonPressed()
-            || args.Pointer().IsInContact()
-            || ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0);
-        if (!pressed) {
+        if (!IsPointerDragStillPressed(args)) {
             FinishDragSurface(*rawWin, surf);
             return;
         }
@@ -5014,8 +5036,10 @@ inline void WireDragArea(Win* rawWin, xaml::UIElement const& surface) {
         args.Handled(true);
         int nx = rawWin->bgDragWinOrigin.x + (now.x - rawWin->bgDragOrigin.x);
         int ny = rawWin->bgDragWinOrigin.y + (now.y - rawWin->bgDragOrigin.y);
-        SetWindowPos(rawWin->hwnd, nullptr, nx, ny, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-        if (!rawWin->attachedChildren.empty()) RepositionAttached(*rawWin);
+        RECT cur{};
+        if (!GetWindowRect(rawWin->hwnd, &cur) || cur.left != nx || cur.top != ny) {
+            SetWindowPos(rawWin->hwnd, nullptr, nx, ny, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
     })), true);
     surface.AddHandler(xaml::UIElement::PointerReleasedEvent(), winrt::box_value(PointerHandler([rawWin, alive, weakSurface](auto&&, auto&&) {
         if (alive.expired() || rawWin->closed) return;
@@ -5658,13 +5682,28 @@ inline bool PlaceBesideOverlay(Win& win) {
     return true;
 }
 
-inline void RepositionAttached(Win& host) {
+inline void RepositionAttached(Win& host, bool forceZOrder) {
     if (host.closed || !host.hwnd || host.attachedChildren.empty()) return;
     RECT hr{};
     if (!GetWindowRect(host.hwnd, &hr)) return;
     double scale = host.Scale();
     if (scale <= 0.0) scale = 1.0;
     int hostW = hr.right - hr.left;
+    HWND insertAfter = host.alwaysOnTopActive ? HWND_TOPMOST : HWND_NOTOPMOST;
+
+    struct Pending {
+        Win* child;
+        int x;
+        int y;
+        int w;
+        int h;
+        bool sizeChanged;
+        bool zChanged;
+        UINT flags;
+    };
+    std::vector<Pending> batch;
+    batch.reserve(host.attachedChildren.size());
+
     for (auto const& child : host.attachedChildren) {
         if (!child || child->closed || !child->hwnd) continue;
         auto const& cdef = child->Def();
@@ -5682,14 +5721,55 @@ inline void RepositionAttached(Win& host) {
         int stripH = (std::max)(1, static_cast<int>(std::lround(hDip * scale)));
         int x = hr.left + insetPx;
         int y = (cdef.attachEdge == 1 /* Top */) ? (hr.top - gapPx - stripH) : (hr.bottom + gapPx);
-        HWND insertAfter = host.alwaysOnTopActive ? HWND_TOPMOST : HWND_NOTOPMOST;
-        UINT flags = SWP_NOACTIVATE | SWP_NOOWNERZORDER;
-        SetWindowPos(child->hwnd, insertAfter, x, y, stripW, stripH, flags);
 #if !BERN_WINUI
-        if (child->island && IsWindow(child->island)) {
-            SetWindowPos(child->island, nullptr, 0, 0, stripW, stripH, SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        y += static_cast<int>(std::lround(child->attachedAnimOffsetDip * scale));
+#endif
+
+        auto& cached = child->attachedPlacement;
+        bool posChanged = !cached.valid || cached.x != x || cached.y != y;
+        bool sizeChanged = !cached.valid || cached.w != stripW || cached.h != stripH;
+        bool zChanged = forceZOrder || !cached.valid || cached.insertAfter != insertAfter;
+        if (!posChanged && !sizeChanged && !zChanged) continue;
+
+        UINT flags = SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+        if (!posChanged) flags |= SWP_NOMOVE;
+        if (!sizeChanged) flags |= SWP_NOSIZE;
+        if (!zChanged) flags |= SWP_NOZORDER;
+        batch.push_back(Pending{child.get(), x, y, stripW, stripH, sizeChanged, zChanged, flags});
+    }
+
+    if (batch.empty()) return;
+
+    HDWP hdwp = BeginDeferWindowPos(static_cast<int>(batch.size()));
+    bool committed = false;
+    if (hdwp) {
+        for (auto const& item : batch) {
+            hdwp = DeferWindowPos(hdwp, item.child->hwnd, item.zChanged ? insertAfter : nullptr,
+                item.x, item.y, item.w, item.h, item.flags);
+            if (!hdwp) break;
         }
-        Win10Backdrop::ApplyRoundedRegion(child->hwnd, stripW, stripH, scale, 6.0);
+        if (hdwp) committed = EndDeferWindowPos(hdwp) != FALSE;
+    }
+    if (!committed) {
+        for (auto const& item : batch) {
+            SetWindowPos(item.child->hwnd, item.zChanged ? insertAfter : nullptr,
+                item.x, item.y, item.w, item.h, item.flags);
+        }
+    }
+
+    for (auto const& item : batch) {
+        auto& cached = item.child->attachedPlacement;
+        cached.x = item.x;
+        cached.y = item.y;
+        cached.w = item.w;
+        cached.h = item.h;
+        cached.insertAfter = insertAfter;
+        cached.valid = true;
+#if !BERN_WINUI
+        if (item.sizeChanged && item.child->island && IsWindow(item.child->island)) {
+            SetWindowPos(item.child->island, nullptr, 0, 0, item.w, item.h,
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        }
 #endif
     }
 }
@@ -5708,6 +5788,7 @@ inline void CloseAttachedWindows(Win& host) {
         child->scope->Dispose();
         DeferredDispose::FlushAll();
         B::AllProbes().erase(child.get());
+        child->attachedPlacement = {};
 #if BERN_WINUI
         if (child->hwnd) originals.erase(child->hwnd);
         child->setBackdropDark = nullptr;
@@ -5720,6 +5801,8 @@ inline void CloseAttachedWindows(Win& host) {
             child->window = nullptr;
         }
 #else
+        child->attachedBackdrop = nullptr;
+        child->attachedAnimOffsetDip = 0.0;
         if (child->source) {
             child->source.Content(nullptr);
             child->source.Close();
@@ -5754,6 +5837,13 @@ inline void OpenAttachedWindows(std::shared_ptr<Win> const& host) {
         childRoot.Background(media::SolidColorBrush(winrt::Windows::UI::Colors::Transparent()));
         childRoot.Opacity(0.0);
         child->root = childRoot;
+#if !BERN_WINUI
+        controls::Border attachedBackdrop;
+        attachedBackdrop.CornerRadius(xaml::CornerRadius{6, 6, 6, 6});
+        attachedBackdrop.IsHitTestVisible(false);
+        childRoot.Children().Append(attachedBackdrop);
+        child->attachedBackdrop = attachedBackdrop;
+#endif
         controls::Grid childHostGrid;
         childRoot.Children().Append(childHostGrid);
 
@@ -5805,7 +5895,12 @@ inline void OpenAttachedWindows(std::shared_ptr<Win> const& host) {
         winrt::check_hresult(native->AttachToWindow(child->hwnd));
         winrt::check_hresult(native->get_WindowHandle(&child->island));
         source.Content(childRoot);
-        ApplyBorderlessCorners(child->hwnd);
+        Win10Backdrop::EnableXamlTransparency();
+        {
+            MARGINS margins{-1, -1, -1, -1};
+            DwmExtendFrameIntoClientArea(child->hwnd, &margins);
+        }
+        Win10Backdrop::SetAccent(child->hwnd, Win10Backdrop::ACCENT_DISABLED, 0);
 #endif
         if (!cdef.windowAppearance) {
             child->appearanceMode = host->appearanceMode;
@@ -5820,10 +5915,18 @@ inline void OpenAttachedWindows(std::shared_ptr<Win> const& host) {
         UpdateFrameTheme(*child);
         ApplyBackdrop(*child);
         host->attachedChildren.push_back(child);
-        RepositionAttached(*host);
+        RepositionAttached(*host, true);
 
         std::weak_ptr<Win> weakChild = child;
         std::weak_ptr<Win> weakHost = host;
+#if !BERN_WINUI
+        childRoot.ActualThemeChanged([weakChild](auto&&, auto&&) {
+            if (auto c = weakChild.lock(); c && !c->closed) {
+                UpdateFrameTheme(*c);
+                ApplyBackdrop(*c);
+            }
+        });
+#endif
         if (!cdef.height && !cdef.dynamicHeight) {
             childRoot.SizeChanged([weakHost](auto&&, auto&&) {
                 if (auto h = weakHost.lock(); h && !h->closed) RepositionAttached(*h);
@@ -5835,15 +5938,15 @@ inline void OpenAttachedWindows(std::shared_ptr<Win> const& host) {
             if (c->attachedShown == show && (show ? (IsWindowVisible(c->hwnd) != 0) : (IsWindowVisible(c->hwnd) == 0))) return;
             c->attachedShown = show;
             uint64_t gen = ++c->attachedAnimGen;
-            RepositionAttached(*c->attachedHost);
             double hiddenY = c->Def().attachEdge == 1 /* Top */ ? 6.0 : -6.0;
+#if BERN_WINUI
+            RepositionAttached(*c->attachedHost, show);
             media::TranslateTransform tr;
             if (auto existing = c->root.RenderTransform().try_as<media::TranslateTransform>()) tr = existing;
             else c->root.RenderTransform(tr);
             if (show && !IsWindowVisible(c->hwnd)) {
                 c->root.Opacity(0.0);
                 tr.Y(hiddenY);
-#if BERN_WINUI
                 if (!c->attachedShownOnce && c->window) {
                     c->attachedShownOnce = true;
                     try {
@@ -5852,13 +5955,10 @@ inline void OpenAttachedWindows(std::shared_ptr<Win> const& host) {
                         ShowWindow(c->hwnd, SW_SHOWNOACTIVATE);
                     }
                     ApplyBackdrop(*c);
-                    RepositionAttached(*c->attachedHost);
+                    RepositionAttached(*c->attachedHost, true);
                 } else {
                     ShowWindow(c->hwnd, SW_SHOWNOACTIVATE);
                 }
-#else
-                ShowWindow(c->hwnd, SW_SHOWNOACTIVATE);
-#endif
             }
             double fromOpacity = c->root.Opacity();
             double toOpacity = show ? 1.0 : 0.0;
@@ -5880,6 +5980,44 @@ inline void OpenAttachedWindows(std::shared_ptr<Win> const& host) {
                     }
                 });
             }
+#else
+            if (show && !IsWindowVisible(c->hwnd)) {
+                c->root.Opacity(0.0);
+                c->attachedAnimOffsetDip = hiddenY;
+                RepositionAttached(*c->attachedHost, true);
+                ShowWindow(c->hwnd, SW_SHOWNOACTIVATE);
+            } else {
+                RepositionAttached(*c->attachedHost, show);
+            }
+            double fromOpacity = c->root.Opacity();
+            double toOpacity = show ? 1.0 : 0.0;
+            double fromY = c->attachedAnimOffsetDip;
+            double toY = show ? 0.0 : hiddenY;
+            constexpr int kSteps = 10; // ~160ms smooth fade + slide
+            for (int step = 1; step <= kSteps; ++step) {
+                Host::After(std::chrono::milliseconds(step * 16), [weakChild, gen, step, kSteps, fromOpacity, toOpacity, fromY, toY, show] {
+                    auto c = weakChild.lock();
+                    if (!c || c->closed || !c->hwnd || c->attachedAnimGen != gen) return;
+                    double t = static_cast<double>(step) / static_cast<double>(kSteps);
+                    double ease = 1.0 - (1.0 - t) * (1.0 - t);
+                    if (step == kSteps) {
+                        if (show) {
+                            c->root.Opacity(1.0);
+                            c->attachedAnimOffsetDip = 0.0;
+                            if (c->attachedHost) RepositionAttached(*c->attachedHost);
+                        } else {
+                            ShowWindow(c->hwnd, SW_HIDE);
+                            c->root.Opacity(0.0);
+                            c->attachedAnimOffsetDip = 0.0;
+                        }
+                    } else {
+                        c->root.Opacity(fromOpacity + (toOpacity - fromOpacity) * ease);
+                        c->attachedAnimOffsetDip = fromY + (toY - fromY) * ease;
+                        if (c->attachedHost) RepositionAttached(*c->attachedHost);
+                    }
+                });
+            }
+#endif
         };
         if (cdef.shown) {
             auto getShown = cdef.shown;
@@ -6740,7 +6878,7 @@ inline void Show(Win& win) {
     if (IsBorderless(win)) SyncBorderlessResizeRegions(win);
 #endif
     KeepBelowOverlay(win);
-    RepositionAttached(win);
+    RepositionAttached(win, true);
 }
 
 void Ended(std::shared_ptr<Win> const& win);
@@ -7030,7 +7168,10 @@ inline void Ended(std::shared_ptr<Win> const& win) {
         win->scope->Dispose();
         DeferredDispose::FlushAll();
         B::AllProbes().erase(win.get());
+        win->attachedPlacement = {};
 #if !BERN_WINUI
+        win->attachedBackdrop = nullptr;
+        win->attachedAnimOffsetDip = 0.0;
         if (win->source) {
             win->source.Content(nullptr);
             win->source.Close();
@@ -9296,7 +9437,7 @@ inline void TogglePanel(std::string const& panelId) {
 #else
     if (WindowManager::IsBorderless(*win)) WindowManager::SyncBorderlessResizeRegions(*win);
 #endif
-    WindowManager::RepositionAttached(*win);
+    WindowManager::RepositionAttached(*win, true);
 }
 
 inline LRESULT CALLBACK Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
