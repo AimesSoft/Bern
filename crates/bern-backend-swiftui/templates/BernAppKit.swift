@@ -1252,6 +1252,9 @@ extension BernWindowContext {
                     guard let self else { return }
                     switch name {
                     case NSWindow.didMoveNotification:
+                        if let panel = window as? BernFloatingPanel {
+                            panel.snapToScreenEdgesIfDragging()
+                        }
                         self.platform.syncAttachedPanels()
                         if let window { self.platform.schedulePersistFrame(window, kindID: self.persistFrameID) }
                         self.reportFacts()
@@ -3037,6 +3040,7 @@ struct BernWindowBehavior: ViewModifier {
     var dynamicHeight: Double? = nil
     var alwaysOnTop: Bool? = nil
     var hideOnDeactivate: Bool? = nil
+    var snapToEdges: Bool? = nil
     var isUtility: Bool = false
     var hasDragArea: Bool = false
     var skipTaskbar: Bool = false
@@ -3882,6 +3886,46 @@ struct BernAttachedPanelBridge<Content: View>: NSViewRepresentable {
 final class BernFloatingPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+    var snapToEdgesEnabled = false
+    private var isSnappingToEdges = false
+
+    func snapToScreenEdgesIfDragging() {
+        guard snapToEdgesEnabled, !isSnappingToEdges else { return }
+        guard isFloatingPanel, !styleMask.contains(.titled) else { return }
+        guard (NSEvent.pressedMouseButtons & 1) != 0 else { return }
+        guard !NSEvent.modifierFlags.contains(.option) else { return }
+        guard let screen = self.screen ?? NSScreen.main else { return }
+
+        let threshold: CGFloat = 14
+        let frame = self.frame
+        let visible = screen.visibleFrame
+        let full = screen.frame
+
+        func snap(_ value: CGFloat, targets: [CGFloat]) -> CGFloat {
+            var best = value
+            var bestDist = threshold + 1
+            for target in targets {
+                let d = abs(value - target)
+                if d < bestDist {
+                    bestDist = d
+                    best = target
+                }
+            }
+            return best
+        }
+
+        let snappedX = snap(frame.origin.x, targets: [
+            visible.minX, full.minX, visible.maxX - frame.width, full.maxX - frame.width
+        ])
+        let snappedY = snap(frame.origin.y, targets: [
+            visible.minY, full.minY, visible.maxY - frame.height, full.maxY - frame.height
+        ])
+        if abs(snappedX - frame.origin.x) > 0.5 || abs(snappedY - frame.origin.y) > 0.5 {
+            isSnappingToEdges = true
+            defer { isSnappingToEdges = false }
+            setFrameOrigin(NSPoint(x: snappedX, y: snappedY))
+        }
+    }
 }
 
 /// Static configuration for a `BernFloatingPanelController`.
@@ -3908,12 +3952,14 @@ struct BernFloatingPanelSpec {
     var hoverLeaveDelay: Double? = nil
     var initialAlwaysOnTop: Bool? = nil
     var initialHideOnDeactivate: Bool? = nil
+    var initialSnapToEdges: Bool? = nil
 }
 
 /// Reactive runtime configuration forwarded from SwiftUI into a live floating panel.
 struct BernFloatingPanelDynamicConfig: Equatable {
     var alwaysOnTop: Bool? = nil
     var hideOnDeactivate: Bool? = nil
+    var snapToEdges: Bool? = nil
     var backdrop: String? = nil
     var appearance: String? = nil
     var dynamicHeight: Double? = nil
@@ -4573,6 +4619,8 @@ final class BernFloatingPanelController {
     private func applyConfiguration(on panel: BernFloatingPanel, animateHeight: Bool) {
         let effectiveAlwaysOnTop = dynamicConfig.alwaysOnTop ?? spec.initialAlwaysOnTop
         let effectiveHide = dynamicConfig.hideOnDeactivate ?? spec.initialHideOnDeactivate
+        let effectiveSnap = dynamicConfig.snapToEdges ?? spec.initialSnapToEdges ?? false
+        panel.snapToEdgesEnabled = effectiveSnap
         let wantFloating = spec.isUtility || (effectiveAlwaysOnTop == true)
         if panel.isFloatingPanel != wantFloating {
             panel.isFloatingPanel = wantFloating
@@ -4674,6 +4722,7 @@ struct BernFloatingPanelBehavior: ViewModifier {
     var borderless: Bool = false
     var alwaysOnTop: Bool? = nil
     var hideOnDeactivate: Bool? = nil
+    var snapToEdges: Bool? = nil
     var backdrop: String? = nil
     var appearance: String? = nil
     var dynamicHeight: Double? = nil
@@ -4686,6 +4735,7 @@ struct BernFloatingPanelBehavior: ViewModifier {
         BernFloatingPanelDynamicConfig(
             alwaysOnTop: alwaysOnTop,
             hideOnDeactivate: hideOnDeactivate,
+            snapToEdges: snapToEdges,
             backdrop: backdrop,
             appearance: appearance,
             dynamicHeight: dynamicHeight,

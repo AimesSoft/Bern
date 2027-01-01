@@ -852,6 +852,43 @@ static void RestorePersistedFrame(Win& win) {
     }
 }
 
+static void SnapWindowToScreenEdges(Win& win) {
+    if (!win.snapToEdgesActive || win.snapInProgress || !win.window || win.attachedHost) return;
+    if (!win.Def().borderless) return;
+    if (QGuiApplication::platformName().contains(QStringLiteral("wayland"), Qt::CaseInsensitive)) return;
+    if ((QGuiApplication::mouseButtons() & Qt::LeftButton) == 0) return;
+    if ((QGuiApplication::keyboardModifiers() & Qt::AltModifier) != 0) return;
+    QScreen* screen = win.window->screen();
+    if (!screen) screen = QGuiApplication::primaryScreen();
+    if (!screen) return;
+
+    constexpr int kThresh = 14;
+    QRect g = win.window->geometry();
+    QRect avail = screen->availableGeometry();
+    QRect full = screen->geometry();
+    auto snapAxis = [](int val, int const* targets, size_t n) {
+        int best = val;
+        int bestDist = kThresh + 1;
+        for (size_t i = 0; i < n; ++i) {
+            int d = std::abs(val - targets[i]);
+            if (d < bestDist) {
+                bestDist = d;
+                best = targets[i];
+            }
+        }
+        return best;
+    };
+    int const xs[4] = {avail.left(), full.left(), avail.right() - g.width() + 1, full.right() - g.width() + 1};
+    int const ys[4] = {avail.top(), full.top(), avail.bottom() - g.height() + 1, full.bottom() - g.height() + 1};
+    int nx = snapAxis(g.x(), xs, 4);
+    int ny = snapAxis(g.y(), ys, 4);
+    if (nx != g.x() || ny != g.y()) {
+        win.snapInProgress = true;
+        win.window->setPosition(nx, ny);
+        win.snapInProgress = false;
+    }
+}
+
 static void RepositionAttached(Win& host) {
     if (!host.window) return;
     QRect hg = host.window->geometry();
@@ -1435,12 +1472,14 @@ Window {
     QObject::connect(qwin, &QQuickWindow::heightChanged, qwin, syncRootSize);
     QObject::connect(qwin, &QQuickWindow::xChanged, qwin, [weakWin] {
         if (auto w = weakWin.lock()) {
+            SnapWindowToScreenEdges(*w);
             RepositionAttached(*w);
             w->ScheduleReport();
         }
     });
     QObject::connect(qwin, &QQuickWindow::yChanged, qwin, [weakWin] {
         if (auto w = weakWin.lock()) {
+            SnapWindowToScreenEdges(*w);
             RepositionAttached(*w);
             w->ScheduleReport();
         }
@@ -1729,6 +1768,9 @@ Window {
             }
             if (d.hideOnDeactivate) {
                 w->hideOnDeactivateActive = d.hideOnDeactivate(rootCtx);
+            }
+            if (d.snapToEdges) {
+                w->snapToEdgesActive = d.snapToEdges(rootCtx);
             }
             if (d.immersive) {
                 w->immersive.Set(d.immersive(rootCtx));

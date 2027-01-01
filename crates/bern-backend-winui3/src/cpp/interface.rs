@@ -663,6 +663,12 @@ impl Generator<'_> {
                     self.condition(hide_on_deactivate)
                 ));
             }
+            if let Some(snap_to_edges) = &window.snap_to_edges {
+                out.line(format!(
+                    "w.snapToEdges = [](Ctx const& c) {{ return {}; }};",
+                    self.condition(snap_to_edges)
+                ));
+            }
             if window.multi {
                 out.line("w.multi = true;");
             }

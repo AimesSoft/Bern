@@ -5983,6 +5983,7 @@ fn borderless_floating_window_attached_strip_hover_and_text_effect_generate_corr
         pass_through: false,
         no_activate: false,
         hide_on_deactivate: None,
+        snap_to_edges: None,
         multi: false,
         shown: None,
         immersive: None,
@@ -6029,6 +6030,7 @@ fn borderless_floating_window_attached_strip_hover_and_text_effect_generate_corr
         pass_through: true,
         no_activate: true,
         hide_on_deactivate: None,
+        snap_to_edges: None,
         multi: false,
         shown: Some(Expr {
             kind: ExprKind::Binding {

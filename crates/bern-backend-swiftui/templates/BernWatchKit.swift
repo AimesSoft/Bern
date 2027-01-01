@@ -607,6 +607,7 @@ struct BernWindowBehavior: ViewModifier {
     var dynamicHeight: Double? = nil
     var alwaysOnTop: Bool? = nil
     var hideOnDeactivate: Bool? = nil
+    var snapToEdges: Bool? = nil
     var isUtility: Bool = false
     var hasDragArea: Bool = false
     var skipTaskbar: Bool = false

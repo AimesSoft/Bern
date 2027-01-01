@@ -656,6 +656,16 @@ impl Generator<'_> {
         {
             spec_args.push(format!("initialHideOnDeactivate: {v}"));
         }
+        if let Some(bern_ir::Expr {
+            kind:
+                bern_ir::ExprKind::Literal {
+                    value: bern_protocol::Value::Bool(v),
+                },
+            ..
+        }) = &window.snap_to_edges
+        {
+            spec_args.push(format!("initialSnapToEdges: {v}"));
+        }
         out.open(format!(
             "BernHost.shared.registerPanel(id: {}) {{ key in",
             string(&window.id)

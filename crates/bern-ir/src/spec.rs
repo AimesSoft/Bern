@@ -678,6 +678,7 @@ pub const COMPONENTS: &[ComponentSpec] = &[
                 ),
                 opt("always_on_top", PropKind::Bool),
                 opt("hide_on_deactivate", PropKind::Bool),
+                opt("snap_to_edges", PropKind::Bool),
                 opt("skip_taskbar", PropKind::Flag),
                 opt("multi", PropKind::Flag),
                 opt("backdrop", PropKind::TextValue),

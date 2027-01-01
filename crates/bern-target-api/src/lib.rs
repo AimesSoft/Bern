@@ -1556,6 +1556,7 @@ mod tests {
                 ty: Type::Bool,
             }),
             hide_on_deactivate: None,
+            snap_to_edges: None,
             skip_taskbar: true,
             multi: false,
             backdrop: Some(Expr {
@@ -1850,6 +1851,7 @@ mod tests {
                     chrome: WindowChrome::Standard,
                     always_on_top: None,
                     hide_on_deactivate: None,
+            snap_to_edges: None,
                     skip_taskbar: false,
                     multi: false,
                     backdrop: None,

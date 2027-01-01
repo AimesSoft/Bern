@@ -69,6 +69,8 @@ struct WindowDef {
     Get alwaysOnTop;
     /// `hide_on_deactivate`: hide this window while the application is inactive.
     std::function<bool(Ctx const&)> hideOnDeactivate;
+    /// `snap_to_edges`: magnetically snap floating windows to screen/taskbar edges when dragged.
+    std::function<bool(Ctx const&)> snapToEdges;
     /// `multi: true`: allow multiple simultaneous instances keyed by `window.key`.
     bool multi = false;
     /// `skip_taskbar`: hide from taskbar and window switchers.
@@ -2085,6 +2087,7 @@ struct Win {
 #endif
     bool alwaysOnTopActive = false;
     bool hideOnDeactivateActive = false;
+    bool snapToEdgesActive = false;
     bool hiddenByDeactivate = false;
     bool keepScreenOnRequested = false;
     HANDLE displayPowerRequest = nullptr;

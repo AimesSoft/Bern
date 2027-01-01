@@ -255,6 +255,7 @@ impl Generator<'_> {
                 || window.dynamic_height.is_some()
                 || window.always_on_top.is_some()
                 || window.hide_on_deactivate.is_some()
+                || window.snap_to_edges.is_some()
                 || window.skip_taskbar
                 || window.backdrop.is_some()
                 || window.appearance.is_some()
@@ -274,6 +275,9 @@ impl Generator<'_> {
             }
             if let Some(expr) = &window.hide_on_deactivate {
                 args.push(format!("hideOnDeactivate: {}", self.expr(expr)));
+            }
+            if let Some(expr) = &window.snap_to_edges {
+                args.push(format!("snapToEdges: {}", self.expr(expr)));
             }
             if let Some(expr) = &window.backdrop {
                 args.push(format!("backdrop: {}", self.expr(expr)));
@@ -368,6 +372,9 @@ impl Generator<'_> {
             }
             if let Some(expr) = &window.hide_on_deactivate {
                 args.push(format!("hideOnDeactivate: {}", self.expr(expr)));
+            }
+            if let Some(expr) = &window.snap_to_edges {
+                args.push(format!("snapToEdges: {}", self.expr(expr)));
             }
             if window.role == WindowRole::Utility {
                 args.push("isUtility: true".into());
