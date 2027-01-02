@@ -4922,6 +4922,43 @@ test("menu bar merges roles, opens nested submenus, fires reactive shortcuts, an
   for (const fn of [...(listeners.blur ?? [])]) fn({});
   assert.equal(ctrl.isOpen(), false);
 
+  // Empty top-level CommandMenu (e.g. conditional role menu) and empty nested
+  // submenus omit their triggers until an item becomes available.
+  const showAppItem = B.cell(false);
+  const dynamicNav = new Element("nav");
+  const dynamicPortal = new Element("div");
+  const dynamicScope = new B.Scope();
+  B.within(dynamicScope, () => {
+    B.mountMenuBar(dynamicNav, dynamicPortal, {}, () => [
+      {
+        role: "app",
+        label: null,
+        items: () => (showAppItem.get()
+          ? [{ kind: "item", id: "prefs", label: () => "Settings…", action: () => {} }]
+          : []),
+      },
+      {
+        role: null,
+        label: () => "Controls",
+        items: () => [
+          { kind: "submenu", label: () => "Empty Sub", items: () => [{ kind: "divider" }] },
+          { kind: "item", id: "play", label: () => "Play", action: () => {} },
+        ],
+      },
+    ]);
+  });
+  assert.equal(dynamicNav.children.length, 1, "empty top-level role menu must not mount a trigger");
+  const controlsTrigger = dynamicNav.children[0];
+  controlsTrigger.dispatch("click", { stopPropagation() {} });
+  assert.equal(dynamicPortal.children[0].children.some((n) => n.classes.has("bern-menubar-submenu")), false);
+  for (const fn of [...(listeners.blur ?? [])]) fn({});
+
+  showAppItem.set(true);
+  assert.equal(dynamicNav.children.length, 2, "top-level role menu mounts once an item is present");
+  showAppItem.set(false);
+  assert.equal(dynamicNav.children.length, 1, "top-level role menu unmounts when items become empty");
+  dynamicScope.dispose();
+
   scope.dispose();
 });
 
