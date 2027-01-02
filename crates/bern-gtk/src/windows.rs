@@ -1778,7 +1778,9 @@ fn save_persisted_width_to(
     min_width: Option<f64>,
     max_width: Option<f64>,
 ) {
-    save_persisted_size_to(path, window_id, width, min_width, max_width, None, None, None);
+    save_persisted_size_to(
+        path, window_id, width, min_width, max_width, None, None, None,
+    );
 }
 
 fn load_persisted_width(bundle_id: &str, def: &crate::WindowDef) -> Option<f64> {
@@ -1794,12 +1796,7 @@ fn load_persisted_height(bundle_id: &str, def: &crate::WindowDef) -> Option<f64>
     load_persisted_height_from(&path, def.id, def.min_height, def.max_height)
 }
 
-fn save_persisted_size(
-    bundle_id: &str,
-    def: &crate::WindowDef,
-    width: f64,
-    height: Option<f64>,
-) {
+fn save_persisted_size(bundle_id: &str, def: &crate::WindowDef, width: f64, height: Option<f64>) {
     let path = frame_store_path(bundle_id);
     let effective_h = if allows_persisted_height(def) {
         height
@@ -3591,9 +3588,8 @@ pub(crate) fn open_keyed(kind_id: &str, key: &str) -> Result<String, Failure> {
                         && !win.window.is_maximized()
                         && !win.window.is_fullscreen()
                     {
-                        let persisted_h = (h > 0 && allows_persisted_height(def)).then(|| {
-                            clamp_dimension(f64::from(h), def.min_height, def.max_height)
-                        });
+                        let persisted_h = (h > 0 && allows_persisted_height(def))
+                            .then(|| clamp_dimension(f64::from(h), def.min_height, def.max_height));
                         win.schedule_persist_size(f64::from(clamped_w), persisted_h);
                     }
                 }
@@ -3873,10 +3869,7 @@ fn park_reusable(win: &Rc<Win>) {
     if let Some(source) = win.snap_timer.borrow_mut().take() {
         source.remove();
     }
-    if win.def().persist_frame
-        && !win.window.is_maximized()
-        && !win.window.is_fullscreen()
-    {
+    if win.def().persist_frame && !win.window.is_maximized() && !win.window.is_fullscreen() {
         let width = win
             .target_width
             .get()
@@ -3960,10 +3953,7 @@ fn closed(win: &Rc<Win>) {
     if let Some(source) = win.snap_timer.borrow_mut().take() {
         source.remove();
     }
-    if win.def().persist_frame
-        && !win.window.is_maximized()
-        && !win.window.is_fullscreen()
-    {
+    if win.def().persist_frame && !win.window.is_maximized() && !win.window.is_fullscreen() {
         let width = win
             .target_width
             .get()

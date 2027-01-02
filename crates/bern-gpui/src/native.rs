@@ -2117,25 +2117,27 @@ mod linux {
         conn: *mut c_void,
         screen_num: i32,
     ) -> Option<(u32, i32, i32)> {
-        let setup = (xcb.get_setup)(conn);
-        if setup.is_null() {
-            return None;
+        unsafe {
+            let setup = (xcb.get_setup)(conn);
+            if setup.is_null() {
+                return None;
+            }
+            let mut iter = (xcb.setup_roots_iterator)(setup);
+            let mut remaining = screen_num.max(0);
+            while iter.rem > 0 && remaining > 0 {
+                (xcb.screen_next)(&mut iter);
+                remaining -= 1;
+            }
+            if iter.rem <= 0 || iter.data.is_null() {
+                return None;
+            }
+            let screen = &*iter.data;
+            Some((
+                screen.root,
+                i32::from(screen.width_in_pixels),
+                i32::from(screen.height_in_pixels),
+            ))
         }
-        let mut iter = (xcb.setup_roots_iterator)(setup);
-        let mut remaining = screen_num.max(0);
-        while iter.rem > 0 && remaining > 0 {
-            (xcb.screen_next)(&mut iter);
-            remaining -= 1;
-        }
-        if iter.rem <= 0 || iter.data.is_null() {
-            return None;
-        }
-        let screen = &*iter.data;
-        Some((
-            screen.root,
-            i32::from(screen.width_in_pixels),
-            i32::from(screen.height_in_pixels),
-        ))
     }
 
     pub(super) fn current_window_origin(window: &gpui::Window) -> Option<(i32, i32)> {
