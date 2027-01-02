@@ -1734,6 +1734,7 @@ fn load_persisted_height_from(
     Some(clamp_dimension(height, min_height, max_height))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn save_persisted_size_to(
     path: &std::path::Path,
     window_id: &str,
@@ -1771,6 +1772,7 @@ fn save_persisted_size_to(
     }
 }
 
+#[cfg(test)]
 fn save_persisted_width_to(
     path: &std::path::Path,
     window_id: &str,
