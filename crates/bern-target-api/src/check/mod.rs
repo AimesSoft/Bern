@@ -217,11 +217,48 @@ fn check_window_chrome(descriptor: &TargetDescriptor, app: &Application) -> Vec<
     diagnostics
 }
 
+/// Visit user-authored nodes only, skipping compiler-synthesized
+/// `Element::skeleton` subtrees (which attach default `stagger` and `appear`
+/// transitions even when the application wrote no motion props).
+fn walk_authored<'a>(node: &'a bern_ir::Node, visit: &mut impl FnMut(&'a bern_ir::Node)) {
+    visit(node);
+    match node {
+        bern_ir::Node::Element(element) => {
+            for child in &element.children {
+                walk_authored(child, visit);
+            }
+        }
+        bern_ir::Node::Component(_) => {}
+        bern_ir::Node::If(branch) => {
+            for (_, body) in &branch.branches {
+                for child in body {
+                    walk_authored(child, visit);
+                }
+            }
+            for child in &branch.otherwise {
+                walk_authored(child, visit);
+            }
+        }
+        bern_ir::Node::IfLet(branch) => {
+            for child in branch.then.iter().chain(&branch.otherwise) {
+                walk_authored(child, visit);
+            }
+        }
+        bern_ir::Node::Match(branch) => {
+            for arm in &branch.arms {
+                for child in &arm.body {
+                    walk_authored(child, visit);
+                }
+            }
+        }
+    }
+}
+
 /// Motion props the target shows without motion: one warning for each.
 fn check_motion(descriptor: &TargetDescriptor, app: &Application) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
     let mut still = std::collections::BTreeSet::new();
-    app.walk(&mut |node, _| {
+    let mut visit = |node: &bern_ir::Node| {
         if let bern_ir::Node::Element(element) = node {
             let own_props = bern_ir::spec::component(&element.kind)
                 .map(|spec| spec.props)
@@ -245,7 +282,13 @@ fn check_motion(descriptor: &TargetDescriptor, app: &Application) -> Vec<Diagnos
                 }
             }
         }
-    });
+    };
+    for component in &app.components {
+        walk_authored(&component.body, &mut visit);
+    }
+    for window in &app.windows.windows {
+        walk_authored(&window.content, &mut visit);
+    }
     for prop in still {
         let message = if prop == "stagger" {
             format!(
