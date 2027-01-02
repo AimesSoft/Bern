@@ -6,6 +6,8 @@
 // entries through the same control bindings the user operates. It holds no
 // business logic; every surface keeps the Material look of the system.
 
+@file:androidx.compose.ui.UiComposable
+
 package dev.bern.runtime
 
 import android.content.Context

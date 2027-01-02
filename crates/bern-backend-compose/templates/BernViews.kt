@@ -4,6 +4,8 @@
 // platform look; the generated code passes values and actions, and
 // registers the control for external entries separately.
 
+@file:androidx.compose.ui.UiComposable
+
 package dev.bern.runtime
 
 import androidx.compose.ui.draw.drawWithContent
@@ -3022,14 +3024,15 @@ fun BernSkeleton(
 /// Anti-flicker host switching between projected skeleton placeholders and real
 /// content: waits 120 ms before revealing the skeleton so fast loads never flash,
 /// and fades the real content in over 150 ms once ready.
+@androidx.compose.ui.UiComposable
 @Composable
 fun BernSkeletonHost(
     active: Boolean,
     loadingLabel: String,
     wrapped: Boolean = true,
     modifier: Modifier = Modifier,
-    skeleton: @Composable () -> Unit,
-    content: @Composable () -> Unit,
+    skeleton: @Composable @androidx.compose.ui.UiComposable () -> Unit,
+    content: @Composable @androidx.compose.ui.UiComposable () -> Unit,
 ) {
     val reduced = bernReduceMotion()
     var showSkeleton by remember { mutableStateOf(false) }

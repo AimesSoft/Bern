@@ -1,4 +1,6 @@
 // Wear player controls; media state, decoding and execution are shared.
+@file:androidx.compose.ui.UiComposable
+
 package dev.bern.runtime
 
 import androidx.compose.foundation.layout.*

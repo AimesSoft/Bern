@@ -5,6 +5,8 @@
 // lengths that follow state, panels, notices, files, scrolling that rests
 // on items, gestures bound to values, rails and popover buttons.
 
+@file:androidx.compose.ui.UiComposable
+
 package dev.bern.runtime
 
 import android.content.Context
@@ -1004,6 +1006,7 @@ fun Modifier.bernShadow(look: BernLook, motion: BernMotion, shape: Shape): Modif
 /// A button that shows its content instead of a label: the style draws its
 /// background, shadow and transforms; `label` names it for assistive
 /// technologies.
+@androidx.compose.ui.UiComposable
 @Composable
 fun BernContentButton(
     label: String,
@@ -1017,7 +1020,7 @@ fun BernContentButton(
     repeatDelayMs: Long = 350L,
     repeatIntervalMs: Long = 100L,
     onClick: () -> Unit,
-    content: @Composable () -> Unit,
+    content: @Composable @androidx.compose.ui.UiComposable () -> Unit,
 ) {
     val tapping = modifier
         .bernDoubleTap(enabled, onClick, onDoubleTap)
@@ -1057,8 +1060,7 @@ fun BernContentButton(
     ) {
         CompositionLocalProvider(
             LocalContentColor provides (look.foreground?.let(palette::color) ?: LocalContentColor.current),
-            content = content,
-        )
+        ) { content() }
     }
 }
 
@@ -3477,8 +3479,9 @@ fun BernScrollRow(modifier: Modifier, state: ScrollState, gap: Dp = 8.dp, conten
 // @bern:wear-skip-start
 /// A vertical scroll view: its content in a column that scrolls, the part
 /// in sight told to the grids in it.
+@androidx.compose.ui.UiComposable
 @Composable
-fun BernScrollColumn(modifier: Modifier, state: ScrollState, content: @Composable ColumnScope.() -> Unit) {
+fun BernScrollColumn(modifier: Modifier, state: ScrollState, content: @Composable @androidx.compose.ui.UiComposable ColumnScope.() -> Unit) {
     val viewport = remember { BernViewport() }
     val room = remember { BernScrollRoom() }
     CompositionLocalProvider(LocalBernViewport provides viewport, LocalBernScrollRoom provides room, LocalBernFlex provides null) {
@@ -3487,8 +3490,7 @@ fun BernScrollColumn(modifier: Modifier, state: ScrollState, content: @Composabl
                 .bernScrollRoom(room, state)
                 .bernVerticalScroll(state)
                 .bernScrollRoomContent(room),
-            content = content,
-        )
+        ) { content() }
     }
 }
 

@@ -1,5 +1,7 @@
 // `WebPage`: embedded browser view, included only when the application
 // declares `WebPage`.
+@file:androidx.compose.ui.UiComposable
+
 package dev.bern.runtime
 
 import android.graphics.Bitmap

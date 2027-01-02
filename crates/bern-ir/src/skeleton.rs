@@ -211,8 +211,15 @@ impl<'a> ProjectCtx<'a> {
     }
 }
 
-/// Loaded boolean bounds of a condition that may mix unloaded bindings with
-/// known/runtime guards (such as `item.featured && !window.watch`).
+/// Loaded compile-time target-pruning bounds of a condition that may mix
+/// unloaded bindings with platform/capability guards (such as
+/// `item.featured && !window.watch`).
+///
+/// Only compile-time target-pruning predicates (`window.watch`, `window.tv`,
+/// `window.webview`, `window.menu_bar`, and boolean literals/connectives over
+/// them) are preserved here; arbitrary runtime business or responsive layout
+/// checks stay excluded so repeated skeleton rows never accumulate redundant
+/// runtime `if` shells.
 ///
 /// - `upper`: necessary condition (`expr => upper`); whenever `upper` is false,
 ///   `expr` is guaranteed false.
@@ -221,6 +228,36 @@ impl<'a> ProjectCtx<'a> {
 struct BoolBounds {
     upper: Option<Expr>,
     lower: Option<Expr>,
+}
+
+/// True when `expr` is composed purely of compile-time target-pruning guards
+/// (`window.watch`, `window.tv`, `window.webview`, `window.menu_bar`) and
+/// boolean literals / boolean connectives.
+fn is_target_prune_guard(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Literal {
+            value: Value::Bool(_),
+        } => true,
+        ExprKind::Binding {
+            binding: Binding::Window { field },
+        } => matches!(field.as_str(), "watch" | "tv" | "webview" | "menu_bar"),
+        ExprKind::Not { expr } => is_target_prune_guard(expr),
+        ExprKind::Binary {
+            op: BinaryOp::And | BinaryOp::Or,
+            lhs,
+            rhs,
+        } => is_target_prune_guard(lhs) && is_target_prune_guard(rhs),
+        ExprKind::If {
+            cond,
+            then,
+            otherwise,
+        } => {
+            is_target_prune_guard(cond)
+                && is_target_prune_guard(then)
+                && is_target_prune_guard(otherwise)
+        }
+        _ => false,
+    }
 }
 
 fn is_bool_literal(expr: &Expr, expected: bool) -> bool {
@@ -256,6 +293,168 @@ fn negate_bool(expr: Expr) -> Expr {
     })
 }
 
+fn combine_and_bounds(l: BoolBounds, r: BoolBounds) -> BoolBounds {
+    let upper = combine_bool_bin(BinaryOp::And, l.upper, r.upper);
+    let lower = match (l.lower, r.lower) {
+        (Some(e), _) | (_, Some(e)) if is_bool_literal(&e, false) => Some(Expr {
+            kind: ExprKind::Literal {
+                value: Value::Bool(false),
+            },
+            ty: Type::Bool,
+        }),
+        (Some(a), Some(b)) => Some(fold_expr(Expr {
+            kind: ExprKind::Binary {
+                op: BinaryOp::And,
+                lhs: Box::new(a),
+                rhs: Box::new(b),
+            },
+            ty: Type::Bool,
+        })),
+        _ => None,
+    };
+    BoolBounds { upper, lower }
+}
+
+fn combine_or_bounds(l: BoolBounds, r: BoolBounds) -> BoolBounds {
+    let upper = match (l.upper, r.upper) {
+        (Some(e), _) | (_, Some(e)) if is_bool_literal(&e, true) => Some(Expr {
+            kind: ExprKind::Literal {
+                value: Value::Bool(true),
+            },
+            ty: Type::Bool,
+        }),
+        (Some(a), Some(b)) => Some(fold_expr(Expr {
+            kind: ExprKind::Binary {
+                op: BinaryOp::Or,
+                lhs: Box::new(a),
+                rhs: Box::new(b),
+            },
+            ty: Type::Bool,
+        })),
+        _ => None,
+    };
+    let lower = combine_bool_bin(BinaryOp::Or, l.lower, r.lower);
+    BoolBounds { upper, lower }
+}
+
+fn combine_if_bounds(c: Expr, t: BoolBounds, o: BoolBounds) -> BoolBounds {
+    let upper = match (t.upper, o.upper) {
+        (Some(ut), Some(uo)) => Some(fold_expr(Expr {
+            kind: ExprKind::If {
+                cond: Box::new(c.clone()),
+                then: Box::new(ut),
+                otherwise: Box::new(uo),
+            },
+            ty: Type::Bool,
+        })),
+        (Some(ut), None) => Some(fold_expr(Expr {
+            kind: ExprKind::Binary {
+                op: BinaryOp::Or,
+                lhs: Box::new(negate_bool(c.clone())),
+                rhs: Box::new(ut),
+            },
+            ty: Type::Bool,
+        })),
+        (None, Some(uo)) => Some(fold_expr(Expr {
+            kind: ExprKind::Binary {
+                op: BinaryOp::Or,
+                lhs: Box::new(c.clone()),
+                rhs: Box::new(uo),
+            },
+            ty: Type::Bool,
+        })),
+        (None, None) => None,
+    };
+    let lower = match (t.lower, o.lower) {
+        (Some(lt), Some(lo)) => Some(fold_expr(Expr {
+            kind: ExprKind::If {
+                cond: Box::new(c),
+                then: Box::new(lt),
+                otherwise: Box::new(lo),
+            },
+            ty: Type::Bool,
+        })),
+        (Some(lt), None) => Some(fold_expr(Expr {
+            kind: ExprKind::Binary {
+                op: BinaryOp::And,
+                lhs: Box::new(c),
+                rhs: Box::new(lt),
+            },
+            ty: Type::Bool,
+        })),
+        (None, Some(lo)) => Some(fold_expr(Expr {
+            kind: ExprKind::Binary {
+                op: BinaryOp::And,
+                lhs: Box::new(negate_bool(c)),
+                rhs: Box::new(lo),
+            },
+            ty: Type::Bool,
+        })),
+        (None, None) => None,
+    };
+    BoolBounds { upper, lower }
+}
+
+/// Pure, substitution-free extraction of compile-time target-pruning bounds
+/// from an expression that has ALREADY been substituted and folded into the
+/// caller's scope. Never re-applies `subst` (avoiding infinite recursion on
+/// same-named forwarding parameters and variable capture across swapped
+/// parameter names).
+fn target_prune_bounds(expr: &Expr) -> BoolBounds {
+    if is_target_prune_guard(expr) {
+        return BoolBounds {
+            upper: Some(expr.clone()),
+            lower: Some(expr.clone()),
+        };
+    }
+    match &expr.kind {
+        ExprKind::Not { expr: inner } => {
+            let bounds = target_prune_bounds(inner);
+            BoolBounds {
+                upper: bounds.lower.map(negate_bool),
+                lower: bounds.upper.map(negate_bool),
+            }
+        }
+        ExprKind::Binary {
+            op: BinaryOp::And,
+            lhs,
+            rhs,
+        } => combine_and_bounds(target_prune_bounds(lhs), target_prune_bounds(rhs)),
+        ExprKind::Binary {
+            op: BinaryOp::Or,
+            lhs,
+            rhs,
+        } => combine_or_bounds(target_prune_bounds(lhs), target_prune_bounds(rhs)),
+        ExprKind::If {
+            cond,
+            then,
+            otherwise,
+        } => {
+            if !is_target_prune_guard(cond) {
+                return BoolBounds {
+                    upper: None,
+                    lower: None,
+                };
+            }
+            if is_bool_literal(cond, true) {
+                return target_prune_bounds(then);
+            }
+            if is_bool_literal(cond, false) {
+                return target_prune_bounds(otherwise);
+            }
+            combine_if_bounds(
+                (**cond).clone(),
+                target_prune_bounds(then),
+                target_prune_bounds(otherwise),
+            )
+        }
+        _ => BoolBounds {
+            upper: None,
+            lower: None,
+        },
+    }
+}
+
 fn cond_bounds_inner(
     expr: &Expr,
     subst: &BTreeMap<String, Expr>,
@@ -264,10 +463,7 @@ fn cond_bounds_inner(
 ) -> BoolBounds {
     if let Some(exact) = subst_expr_inner(expr, subst, unloaded, inlined) {
         let folded = fold_expr(exact);
-        return BoolBounds {
-            upper: Some(folded.clone()),
-            lower: Some(folded),
-        };
+        return target_prune_bounds(&folded);
     }
     match &expr.kind {
         ExprKind::Not { expr: inner } => {
@@ -281,62 +477,27 @@ fn cond_bounds_inner(
             op: BinaryOp::And,
             lhs,
             rhs,
-        } => {
-            let l = cond_bounds_inner(lhs, subst, unloaded, inlined);
-            let r = cond_bounds_inner(rhs, subst, unloaded, inlined);
-            let upper = combine_bool_bin(BinaryOp::And, l.upper, r.upper);
-            let lower = match (l.lower, r.lower) {
-                (Some(e), _) | (_, Some(e)) if is_bool_literal(&e, false) => Some(Expr {
-                    kind: ExprKind::Literal {
-                        value: Value::Bool(false),
-                    },
-                    ty: Type::Bool,
-                }),
-                (Some(a), Some(b)) => Some(fold_expr(Expr {
-                    kind: ExprKind::Binary {
-                        op: BinaryOp::And,
-                        lhs: Box::new(a),
-                        rhs: Box::new(b),
-                    },
-                    ty: Type::Bool,
-                })),
-                _ => None,
-            };
-            BoolBounds { upper, lower }
-        }
+        } => combine_and_bounds(
+            cond_bounds_inner(lhs, subst, unloaded, inlined),
+            cond_bounds_inner(rhs, subst, unloaded, inlined),
+        ),
         ExprKind::Binary {
             op: BinaryOp::Or,
             lhs,
             rhs,
-        } => {
-            let l = cond_bounds_inner(lhs, subst, unloaded, inlined);
-            let r = cond_bounds_inner(rhs, subst, unloaded, inlined);
-            let upper = match (l.upper, r.upper) {
-                (Some(e), _) | (_, Some(e)) if is_bool_literal(&e, true) => Some(Expr {
-                    kind: ExprKind::Literal {
-                        value: Value::Bool(true),
-                    },
-                    ty: Type::Bool,
-                }),
-                (Some(a), Some(b)) => Some(fold_expr(Expr {
-                    kind: ExprKind::Binary {
-                        op: BinaryOp::Or,
-                        lhs: Box::new(a),
-                        rhs: Box::new(b),
-                    },
-                    ty: Type::Bool,
-                })),
-                _ => None,
-            };
-            let lower = combine_bool_bin(BinaryOp::Or, l.lower, r.lower);
-            BoolBounds { upper, lower }
-        }
+        } => combine_or_bounds(
+            cond_bounds_inner(lhs, subst, unloaded, inlined),
+            cond_bounds_inner(rhs, subst, unloaded, inlined),
+        ),
         ExprKind::If {
             cond,
             then,
             otherwise,
         } => {
-            let Some(c) = subst_expr_inner(cond, subst, unloaded, inlined).map(fold_expr) else {
+            let Some(c) = subst_expr_inner(cond, subst, unloaded, inlined)
+                .map(fold_expr)
+                .filter(is_target_prune_guard)
+            else {
                 return BoolBounds {
                     upper: None,
                     lower: None,
@@ -348,63 +509,11 @@ fn cond_bounds_inner(
             if is_bool_literal(&c, false) {
                 return cond_bounds_inner(otherwise, subst, unloaded, inlined);
             }
-            let t = cond_bounds_inner(then, subst, unloaded, inlined);
-            let o = cond_bounds_inner(otherwise, subst, unloaded, inlined);
-            let upper = match (t.upper, o.upper) {
-                (Some(ut), Some(uo)) => Some(fold_expr(Expr {
-                    kind: ExprKind::If {
-                        cond: Box::new(c.clone()),
-                        then: Box::new(ut),
-                        otherwise: Box::new(uo),
-                    },
-                    ty: Type::Bool,
-                })),
-                (Some(ut), None) => Some(fold_expr(Expr {
-                    kind: ExprKind::Binary {
-                        op: BinaryOp::Or,
-                        lhs: Box::new(negate_bool(c.clone())),
-                        rhs: Box::new(ut),
-                    },
-                    ty: Type::Bool,
-                })),
-                (None, Some(uo)) => Some(fold_expr(Expr {
-                    kind: ExprKind::Binary {
-                        op: BinaryOp::Or,
-                        lhs: Box::new(c.clone()),
-                        rhs: Box::new(uo),
-                    },
-                    ty: Type::Bool,
-                })),
-                (None, None) => None,
-            };
-            let lower = match (t.lower, o.lower) {
-                (Some(lt), Some(lo)) => Some(fold_expr(Expr {
-                    kind: ExprKind::If {
-                        cond: Box::new(c),
-                        then: Box::new(lt),
-                        otherwise: Box::new(lo),
-                    },
-                    ty: Type::Bool,
-                })),
-                (Some(lt), None) => Some(fold_expr(Expr {
-                    kind: ExprKind::Binary {
-                        op: BinaryOp::And,
-                        lhs: Box::new(c),
-                        rhs: Box::new(lt),
-                    },
-                    ty: Type::Bool,
-                })),
-                (None, Some(lo)) => Some(fold_expr(Expr {
-                    kind: ExprKind::Binary {
-                        op: BinaryOp::And,
-                        lhs: Box::new(negate_bool(c)),
-                        rhs: Box::new(lo),
-                    },
-                    ty: Type::Bool,
-                })),
-                (None, None) => None,
-            };
-            BoolBounds { upper, lower }
+            combine_if_bounds(
+                c,
+                cond_bounds_inner(then, subst, unloaded, inlined),
+                cond_bounds_inner(otherwise, subst, unloaded, inlined),
+            )
         }
         _ => BoolBounds {
             upper: None,
@@ -874,15 +983,30 @@ fn project_if(if_node: &IfNode, ctx: &mut ProjectCtx<'_>) -> Vec<Node> {
         };
         ctx.next_id = otherwise_ctx.next_id.max(ctx.next_id);
         ctx.text_slot = max_text_slot.max(otherwise_ctx.text_slot);
-        // When every runtime branch and the fallback project to the exact same
-        // skeleton geometry (e.g. different context menus per item kind), drop
-        // the branch and emit the shared skeleton once.
-        if !otherwise.is_empty()
-            && runtime_branches
-                .iter()
-                .all(|(_, body)| nodes_equivalent(body, &otherwise))
-        {
-            return otherwise;
+        // Drop trailing branches whose projected skeleton is identical to
+        // `otherwise` (for instance, branches that only differ in context
+        // menus or click actions), and collapse the entire `If` when none
+        // remain.
+        if !otherwise.is_empty() {
+            while runtime_branches
+                .last()
+                .is_some_and(|(_, body)| nodes_equivalent(body, &otherwise))
+            {
+                runtime_branches.pop();
+            }
+            if runtime_branches.is_empty() {
+                return otherwise;
+            }
+        } else {
+            while runtime_branches
+                .last()
+                .is_some_and(|(_, body)| body.is_empty())
+            {
+                runtime_branches.pop();
+            }
+            if runtime_branches.is_empty() {
+                return Vec::new();
+            }
         }
         return vec![Node::If(IfNode {
             branches: runtime_branches,
@@ -919,14 +1043,15 @@ fn project_if(if_node: &IfNode, ctx: &mut ProjectCtx<'_>) -> Vec<Node> {
             Vec::new()
         };
         ctx.text_slot = max_text_slot;
-        if branches.is_empty() {
-            return otherwise;
+        if !otherwise.is_empty() {
+            while branches
+                .last()
+                .is_some_and(|(_, body)| nodes_equivalent(body, &otherwise))
+            {
+                branches.pop();
+            }
         }
-        if !otherwise.is_empty()
-            && branches
-                .iter()
-                .all(|(_, body)| nodes_equivalent(body, &otherwise))
-        {
+        if branches.is_empty() {
             return otherwise;
         }
         return vec![Node::If(IfNode {
@@ -2910,6 +3035,589 @@ mod tests {
         assert!(
             !has_variant(&watch, "desktop_only"),
             "watch app must prune else branch when `unloaded || window.watch` holds"
+        );
+    }
+
+    fn engine_flag(field: usize) -> Expr {
+        Expr {
+            kind: ExprKind::Binding {
+                binding: Binding::Engine {
+                    field,
+                    path: Vec::new(),
+                },
+            },
+            ty: Type::Bool,
+        }
+    }
+
+    #[test]
+    fn query_skeleton_keeps_only_target_prune_guard_from_mixed_conjunction() {
+        let mut query = el(
+            "Query",
+            vec![(
+                "query",
+                Prop::Query {
+                    query: QueryBinding {
+                        query: 0,
+                        args: vec![],
+                        result: Type::Bool,
+                    },
+                },
+            )],
+            vec![Node::Element(el(
+                "Row",
+                vec![("gap", Prop::Number { value: 8.0 })],
+                vec![
+                    Node::Element(el("Text", vec![], vec![])),
+                    // Left-associated: (unloaded && engine.flag) && !window.watch
+                    Node::If(IfNode {
+                        branches: vec![(
+                            bin_expr(
+                                BinaryOp::And,
+                                bin_expr(BinaryOp::And, unloaded_local("entry"), engine_flag(1)),
+                                not_expr(window_flag("watch")),
+                            ),
+                            vec![Node::Element(el(
+                                "Stack",
+                                vec![(
+                                    "variant",
+                                    Prop::Keyword {
+                                        value: "guard_left".into(),
+                                    },
+                                )],
+                                vec![Node::Element(el("Text", vec![], vec![]))],
+                            ))],
+                        )],
+                        otherwise: Vec::new(),
+                    }),
+                    // Right-associated: unloaded && (engine.flag && !window.watch)
+                    Node::If(IfNode {
+                        branches: vec![(
+                            bin_expr(
+                                BinaryOp::And,
+                                unloaded_local("entry"),
+                                bin_expr(
+                                    BinaryOp::And,
+                                    engine_flag(2),
+                                    not_expr(window_flag("watch")),
+                                ),
+                            ),
+                            vec![Node::Element(el(
+                                "Stack",
+                                vec![(
+                                    "variant",
+                                    Prop::Keyword {
+                                        value: "guard_right".into(),
+                                    },
+                                )],
+                                vec![Node::Element(el("Text", vec![], vec![]))],
+                            ))],
+                        )],
+                        otherwise: Vec::new(),
+                    }),
+                    // Pure runtime conjunct without target-pruning guard: unloaded && engine.flag
+                    Node::If(IfNode {
+                        branches: vec![(
+                            bin_expr(BinaryOp::And, unloaded_local("entry"), engine_flag(3)),
+                            vec![Node::Element(el(
+                                "Stack",
+                                vec![(
+                                    "variant",
+                                    Prop::Keyword {
+                                        value: "runtime_only".into(),
+                                    },
+                                )],
+                                vec![Node::Element(el("Text", vec![], vec![]))],
+                            ))],
+                        )],
+                        otherwise: Vec::new(),
+                    }),
+                ],
+            ))],
+        );
+        query.template = Some(Template {
+            var: "entry".into(),
+            ty: Type::Bool,
+        });
+
+        let mut app = test_app(Node::Element(query), vec![]);
+        lower_skeletons(&mut app);
+
+        let Node::Element(q) = &app.windows.windows[0].content else {
+            panic!("expected Query");
+        };
+        let skel = q.skeleton.as_ref().expect("query skeleton");
+        let Node::Element(row) = &skel[0] else {
+            panic!("expected Row in skeleton");
+        };
+        assert_eq!(row.children.len(), 4);
+        assert!(
+            matches!(
+                &row.children[1],
+                Node::If(branch) if branch.branches.len() == 1
+                    && branch.branches[0].0 == not_expr(window_flag("watch"))
+            ),
+            "expected only !window.watch guard without engine flag, got {:?}",
+            row.children[1]
+        );
+        assert!(
+            matches!(
+                &row.children[2],
+                Node::If(branch) if branch.branches.len() == 1
+                    && branch.branches[0].0 == not_expr(window_flag("watch"))
+            ),
+            "expected nested !window.watch guard without engine flag, got {:?}",
+            row.children[2]
+        );
+        assert!(
+            matches!(&row.children[3], Node::Element(e) if e.kind == "Stack"),
+            "runtime-only conjunct must project flatly without an If wrapper, got {:?}",
+            row.children[3]
+        );
+
+        // After `without_watch()`, `!window.watch` folds to true so no `If` remains at all.
+        let phone = app.without_watch();
+        let Node::Element(pq) = &phone.windows.windows[0].content else {
+            panic!("expected Query");
+        };
+        let pskel = pq.skeleton.as_ref().expect("phone query skeleton");
+        let Node::Element(prow) = &pskel[0] else {
+            panic!("expected Row in phone skeleton");
+        };
+        assert!(
+            prow.children.iter().all(|n| !matches!(n, Node::If(_))),
+            "without_watch() skeleton must fold to flat nodes without runtime If shells, got {:?}",
+            prow.children
+        );
+        assert!(has_variant(&phone, "guard_left"));
+        assert!(has_variant(&phone, "guard_right"));
+        assert!(has_variant(&phone, "runtime_only"));
+
+        // After `on_watch()`, both `!window.watch` branches disappear completely.
+        let watch = app.on_watch();
+        assert!(!has_variant(&watch, "guard_left"));
+        assert!(!has_variant(&watch, "guard_right"));
+        assert!(has_variant(&watch, "runtime_only"));
+    }
+
+    #[test]
+    fn query_skeleton_drops_trailing_branches_matching_otherwise() {
+        let shared_row = || {
+            vec![Node::Element(el(
+                "Row",
+                vec![("gap", Prop::Number { value: 12.0 })],
+                vec![Node::Element(el("Text", vec![], vec![]))],
+            ))]
+        };
+        let tv_row = vec![Node::Element(el(
+            "Row",
+            vec![("gap", Prop::Number { value: 12.0 })],
+            vec![
+                Node::Element(el("Text", vec![], vec![])),
+                Node::Element(el("IconButton", vec![], vec![])),
+            ],
+        ))];
+
+        let mut query = el(
+            "Query",
+            vec![(
+                "query",
+                Prop::Query {
+                    query: QueryBinding {
+                        query: 0,
+                        args: vec![],
+                        result: Type::Bool,
+                    },
+                },
+            )],
+            vec![Node::If(IfNode {
+                branches: vec![
+                    (window_flag("tv"), tv_row),
+                    (engine_flag(1), shared_row()),
+                    (not_expr(engine_flag(2)), shared_row()),
+                ],
+                otherwise: shared_row(),
+            })],
+        );
+        query.template = Some(Template {
+            var: "entry".into(),
+            ty: Type::Bool,
+        });
+
+        let mut app = test_app(Node::Element(query), vec![]);
+        lower_skeletons(&mut app);
+
+        let Node::Element(q) = &app.windows.windows[0].content else {
+            panic!("expected Query");
+        };
+        let skel = q.skeleton.as_ref().expect("query skeleton");
+        let Node::If(branch) = &skel[0] else {
+            panic!("expected top-level If in skeleton, got {:?}", skel);
+        };
+        assert_eq!(
+            branch.branches.len(),
+            1,
+            "trailing runtime branches with identical skeleton geometry must collapse into otherwise, got {:?}",
+            branch.branches
+        );
+        assert_eq!(branch.branches[0].0, window_flag("tv"));
+        assert!(!branch.otherwise.is_empty());
+    }
+
+    #[test]
+    fn cond_bounds_does_not_re_substitute_same_named_forwarding_param() {
+        // Outer component forwards `flag: !flag && !window.watch` into `inner(flag, entry)`.
+        // Double-substituting `flag` inside `cond_bounds_inner` would recurse infinitely.
+        let inner = ComponentDef {
+            name: "inner_card".into(),
+            module: Vec::new(),
+            params: vec![
+                ParamDef {
+                    name: "flag".into(),
+                    kind: ParamKind::Value { ty: Type::Bool },
+                    content: false,
+                },
+                ParamDef {
+                    name: "entry".into(),
+                    kind: ParamKind::Value { ty: Type::Bool },
+                    content: false,
+                },
+            ],
+            body: Node::Element(el(
+                "Row",
+                vec![("gap", Prop::Number { value: 6.0 })],
+                vec![
+                    Node::Element(el("Text", vec![], vec![])),
+                    Node::If(IfNode {
+                        branches: vec![(
+                            bin_expr(
+                                BinaryOp::And,
+                                unloaded_local("entry"),
+                                unloaded_local("flag"),
+                            ),
+                            vec![Node::Element(el(
+                                "Stack",
+                                vec![(
+                                    "variant",
+                                    Prop::Keyword {
+                                        value: "forwarded_guard".into(),
+                                    },
+                                )],
+                                vec![Node::Element(el("Text", vec![], vec![]))],
+                            ))],
+                        )],
+                        otherwise: Vec::new(),
+                    }),
+                ],
+            )),
+            source: src(),
+            cached: false,
+        };
+
+        let mut query = el(
+            "Query",
+            vec![(
+                "query",
+                Prop::Query {
+                    query: QueryBinding {
+                        query: 0,
+                        args: vec![],
+                        result: Type::Bool,
+                    },
+                },
+            )],
+            vec![Node::Component(crate::ComponentRef {
+                component: "inner_card".into(),
+                args: vec![
+                    (
+                        "flag".into(),
+                        ComponentArg::Value {
+                            expr: bin_expr(
+                                BinaryOp::And,
+                                not_expr(unloaded_local("flag")),
+                                not_expr(window_flag("watch")),
+                            ),
+                        },
+                    ),
+                    (
+                        "entry".into(),
+                        ComponentArg::Value {
+                            expr: unloaded_local("entry"),
+                        },
+                    ),
+                ],
+                source: src(),
+            })],
+        );
+        query.template = Some(Template {
+            var: "entry".into(),
+            ty: Type::Bool,
+        });
+
+        let outer = ComponentDef {
+            name: "outer_page".into(),
+            module: Vec::new(),
+            params: vec![ParamDef {
+                name: "flag".into(),
+                kind: ParamKind::Value { ty: Type::Bool },
+                content: false,
+            }],
+            body: Node::Element(query),
+            source: src(),
+            cached: false,
+        };
+
+        let mut app = test_app(
+            Node::Component(crate::ComponentRef {
+                component: "outer_page".into(),
+                args: vec![(
+                    "flag".into(),
+                    ComponentArg::Value {
+                        expr: engine_flag(1),
+                    },
+                )],
+                source: src(),
+            }),
+            vec![outer, inner],
+        );
+        lower_skeletons(&mut app);
+
+        let skeleton_has_variant = |app: &Application, comp_name: &str, variant: &str| -> bool {
+            let comp = app
+                .components
+                .iter()
+                .find(|c| c.name == comp_name)
+                .expect("component");
+            let Node::Element(q) = &comp.body else {
+                panic!("expected Query");
+            };
+            let mut found = false;
+            for node in q.skeleton.as_ref().expect("skeleton") {
+                node.walk(&mut |n| {
+                    if let Node::Element(e) = n
+                        && e.keyword("variant") == Some(variant)
+                    {
+                        found = true;
+                    }
+                });
+            }
+            found
+        };
+
+        let outer_raw = app
+            .components
+            .iter()
+            .find(|c| c.name == "outer_page")
+            .expect("outer_page");
+        let Node::Element(rq) = &outer_raw.body else {
+            panic!("expected Query");
+        };
+        let Node::Element(rrow) = &rq.skeleton.as_ref().expect("skeleton")[0] else {
+            panic!("expected Row");
+        };
+        assert!(
+            matches!(
+                rrow.children.get(1),
+                Some(Node::If(branch)) if branch.branches.len() == 1
+                    && branch.branches[0].0 == not_expr(window_flag("watch"))
+            ),
+            "expected only !window.watch guard in skeleton, got {:?}",
+            rrow.children
+        );
+
+        let watch = app.on_watch();
+        assert!(
+            !skeleton_has_variant(&watch, "outer_page", "forwarded_guard"),
+            "watch skeleton must prune !window.watch branch"
+        );
+
+        let phone = app.without_watch();
+        assert!(skeleton_has_variant(
+            &phone,
+            "outer_page",
+            "forwarded_guard"
+        ));
+        let outer_phone = phone
+            .components
+            .iter()
+            .find(|c| c.name == "outer_page")
+            .expect("outer_page");
+        let Node::Element(pq) = &outer_phone.body else {
+            panic!("expected Query");
+        };
+        let Node::Element(prow) = &pq.skeleton.as_ref().expect("skeleton")[0] else {
+            panic!("expected Row");
+        };
+        assert!(
+            prow.children.iter().all(|n| !matches!(n, Node::If(_))),
+            "expected flat skeleton without runtime flag wrapper after without_watch(), got {:?}",
+            prow.children
+        );
+    }
+
+    #[test]
+    fn cond_bounds_does_not_capture_sibling_param_on_cross_substitution() {
+        // Outer component calls `inner(a: b && !window.watch, b: false, entry: entry)`.
+        // Re-substituting `a`'s replacement with `inner`'s `subst` would wrongly capture
+        // `b -> false` and prune `cross_guard` even on non-watch targets!
+        let inner = ComponentDef {
+            name: "cross_inner".into(),
+            module: Vec::new(),
+            params: vec![
+                ParamDef {
+                    name: "a".into(),
+                    kind: ParamKind::Value { ty: Type::Bool },
+                    content: false,
+                },
+                ParamDef {
+                    name: "b".into(),
+                    kind: ParamKind::Value { ty: Type::Bool },
+                    content: false,
+                },
+                ParamDef {
+                    name: "entry".into(),
+                    kind: ParamKind::Value { ty: Type::Bool },
+                    content: false,
+                },
+            ],
+            body: Node::Element(el(
+                "Row",
+                vec![("gap", Prop::Number { value: 6.0 })],
+                vec![
+                    Node::Element(el("Text", vec![], vec![])),
+                    Node::If(IfNode {
+                        branches: vec![(
+                            bin_expr(BinaryOp::And, unloaded_local("entry"), unloaded_local("a")),
+                            vec![Node::Element(el(
+                                "Stack",
+                                vec![(
+                                    "variant",
+                                    Prop::Keyword {
+                                        value: "cross_guard".into(),
+                                    },
+                                )],
+                                vec![Node::Element(el("Text", vec![], vec![]))],
+                            ))],
+                        )],
+                        otherwise: Vec::new(),
+                    }),
+                ],
+            )),
+            source: src(),
+            cached: false,
+        };
+
+        let mut query = el(
+            "Query",
+            vec![(
+                "query",
+                Prop::Query {
+                    query: QueryBinding {
+                        query: 0,
+                        args: vec![],
+                        result: Type::Bool,
+                    },
+                },
+            )],
+            vec![Node::Component(crate::ComponentRef {
+                component: "cross_inner".into(),
+                args: vec![
+                    (
+                        "a".into(),
+                        ComponentArg::Value {
+                            expr: bin_expr(
+                                BinaryOp::And,
+                                unloaded_local("b"),
+                                not_expr(window_flag("watch")),
+                            ),
+                        },
+                    ),
+                    (
+                        "b".into(),
+                        ComponentArg::Value {
+                            expr: Expr {
+                                kind: ExprKind::Literal {
+                                    value: Value::Bool(false),
+                                },
+                                ty: Type::Bool,
+                            },
+                        },
+                    ),
+                    (
+                        "entry".into(),
+                        ComponentArg::Value {
+                            expr: unloaded_local("entry"),
+                        },
+                    ),
+                ],
+                source: src(),
+            })],
+        );
+        query.template = Some(Template {
+            var: "entry".into(),
+            ty: Type::Bool,
+        });
+
+        let outer = ComponentDef {
+            name: "cross_outer".into(),
+            module: Vec::new(),
+            params: vec![ParamDef {
+                name: "b".into(),
+                kind: ParamKind::Value { ty: Type::Bool },
+                content: false,
+            }],
+            body: Node::Element(query),
+            source: src(),
+            cached: false,
+        };
+
+        let mut app = test_app(
+            Node::Component(crate::ComponentRef {
+                component: "cross_outer".into(),
+                args: vec![(
+                    "b".into(),
+                    ComponentArg::Value {
+                        expr: engine_flag(2),
+                    },
+                )],
+                source: src(),
+            }),
+            vec![outer, inner],
+        );
+        lower_skeletons(&mut app);
+
+        let skeleton_has_variant = |app: &Application, comp_name: &str, variant: &str| -> bool {
+            let comp = app
+                .components
+                .iter()
+                .find(|c| c.name == comp_name)
+                .expect("component");
+            let Node::Element(q) = &comp.body else {
+                panic!("expected Query");
+            };
+            let mut found = false;
+            for node in q.skeleton.as_ref().expect("skeleton") {
+                node.walk(&mut |n| {
+                    if let Node::Element(e) = n
+                        && e.keyword("variant") == Some(variant)
+                    {
+                        found = true;
+                    }
+                });
+            }
+            found
+        };
+
+        let watch = app.on_watch();
+        assert!(
+            !skeleton_has_variant(&watch, "cross_outer", "cross_guard"),
+            "watch skeleton must prune !window.watch branch"
+        );
+
+        let phone = app.without_watch();
+        assert!(
+            skeleton_has_variant(&phone, "cross_outer", "cross_guard"),
+            "non-watch skeleton must NOT capture inner parameter `b = false` and prune `cross_guard`"
         );
     }
 }

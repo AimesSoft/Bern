@@ -9,6 +9,7 @@ use bern_target_api::GeneratedFile;
 use std::path::Path;
 
 fn shared(source: &str) -> String {
+    let mut file_annotations = Vec::new();
     let mut imports = Vec::new();
     let mut body = String::new();
     let mut skipping = false;
@@ -23,6 +24,9 @@ fn shared(source: &str) -> String {
                 skipping = false;
             }
             _ if skipping => {}
+            _ if line.starts_with("@file:") => {
+                file_annotations.push(line);
+            }
             _ if line.starts_with("package ") => {}
             _ if line.starts_with("import ") => {
                 // Phone Material imports belong to the excluded controls, or
@@ -40,8 +44,13 @@ fn shared(source: &str) -> String {
         }
     }
     assert!(!skipping, "unclosed Wear runtime exclusion");
+    let header = if file_annotations.is_empty() {
+        String::new()
+    } else {
+        format!("{}\n\n", file_annotations.join("\n"))
+    };
     format!(
-        "package dev.bern.runtime\n\n{}\nimport androidx.wear.compose.material3.*\n\n{}",
+        "{header}package dev.bern.runtime\n\n{}\nimport androidx.wear.compose.material3.*\n\n{}",
         imports.join("\n"),
         body
     )
@@ -119,6 +128,16 @@ mod tests {
             assert!(!source.contains("/*bern:engine-opens*/"));
             assert!(!source.contains("/*bern:icon-branches*/"));
             assert!(!source.contains("/*bern:app-icon-branches*/"));
+            if let Some(file_ann) = source.find("@file:") {
+                let pkg = source
+                    .find("package dev.bern.runtime")
+                    .expect("runtime package declaration");
+                assert!(
+                    file_ann < pkg,
+                    "@file annotation must precede package declaration in {}",
+                    file.path.display()
+                );
+            }
             tooltip_state_defs += source.matches("val bernTooltipsEnabled =").count();
             tooltip_setter_defs += source.matches("fun setBernTooltipsEnabled(").count();
             wake_lock_defs += source.matches("object BernScreenWakeLock").count();

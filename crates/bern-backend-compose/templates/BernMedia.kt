@@ -7,6 +7,8 @@
 // playback change starts as a Bern media command. The control bar uses
 // Material components in the system's colors; video pixels keep their own.
 
+@file:androidx.compose.ui.UiComposable
+
 package dev.bern.runtime
 
 import android.content.Context

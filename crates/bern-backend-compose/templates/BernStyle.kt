@@ -8,6 +8,8 @@
 // roles mapped to the Material color scheme, or explicit pairs for light
 // and dark. When the system turns animations off, transforms stay still.
 
+@file:androidx.compose.ui.UiComposable
+
 package dev.bern.runtime
 
 import androidx.compose.animation.AnimatedVisibilityScope
@@ -853,6 +855,7 @@ val LocalBernSettled = staticCompositionLocalOf { mutableStateOf(true) }
 /// for its turn on the container's clock, unless the system turned
 /// animations off. With a `delay` (`appear_delay`) it waits that much more,
 /// and plays on the window's first display too.
+@androidx.compose.ui.UiComposable
 @Composable
 fun BernAppear(
     transition: BernTransition?,
@@ -860,11 +863,11 @@ fun BernAppear(
     staggered: Boolean = false,
     delay: Double? = null,
     modifier: Modifier = Modifier,
-    content: @Composable () -> Unit,
+    content: @Composable @androidx.compose.ui.UiComposable () -> Unit,
 ) {
     val clock = if (staggered) LocalBernStagger.current else null
     val reduced = bernReduceMotion()
-    val inner: @Composable () -> Unit = {
+    val inner: @Composable @androidx.compose.ui.UiComposable () -> Unit = {
         // The clock is only for the container's direct children; this wrapper
         // owns a layout node, so outer flex scopes stop here.
         CompositionLocalProvider(LocalBernFlex provides null) {
@@ -987,16 +990,18 @@ val LocalBernStagger = staticCompositionLocalOf<BernStagger?> { null }
 fun rememberBernStagger(step: Double): BernStagger = remember { BernStagger(step) }
 
 /// The direct children of a container that declares `stagger`.
+@androidx.compose.ui.UiComposable
 @Composable
-fun BernStaggered(clock: BernStagger, content: @Composable () -> Unit) {
-    CompositionLocalProvider(LocalBernStagger provides clock, content = content)
+fun BernStaggered(clock: BernStagger, content: @Composable @androidx.compose.ui.UiComposable () -> Unit) {
+    CompositionLocalProvider(LocalBernStagger provides clock) { content() }
 }
 
 /// Content below a staggering container's direct children, which no
 /// longer takes turns.
+@androidx.compose.ui.UiComposable
 @Composable
-fun BernUnstaggered(content: @Composable () -> Unit) {
-    CompositionLocalProvider(LocalBernStagger provides null, content = content)
+fun BernUnstaggered(content: @Composable @androidx.compose.ui.UiComposable () -> Unit) {
+    CompositionLocalProvider(LocalBernStagger provides null) { content() }
 }
 
 /// A container whose size follows its children with a spring.

@@ -1,4 +1,6 @@
 // Bern standard controls, backed by Wear Material 3 rather than phone Material.
+@file:androidx.compose.ui.UiComposable
+
 package dev.bern.runtime
 
 import android.text.InputType

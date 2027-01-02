@@ -1,4 +1,6 @@
 // Native Wear Material 3 window roots. Shared host/state/JNI remain in BernRuntime.
+@file:androidx.compose.ui.UiComposable
+
 package dev.bern.runtime
 
 import androidx.activity.compose.BackHandler
