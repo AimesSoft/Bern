@@ -3,6 +3,7 @@
 
 #include "bern_base.h"
 
+#include <atomic>
 #include <cctype>
 #include <climits>
 #include <condition_variable>
@@ -1328,6 +1329,67 @@ static void AppendJsonString(std::string& out, std::string_view value) {
     out.push_back('"');
 }
 
+static std::atomic<bool> clipboardHasImage{false};
+static std::atomic<bool> clipboardCacheInstalled{false};
+static std::mutex clipboardImageMutex;
+static std::shared_ptr<std::string const> clipboardImageBase64;
+
+static bool ClipboardMimeHasImage(QMimeData const* mime) {
+    return mime
+        && (mime->hasImage()
+            || mime->hasFormat(QStringLiteral("image/png"))
+            || mime->hasFormat(QStringLiteral("image/jpeg"))
+            || mime->hasFormat(QStringLiteral("image/webp"))
+            || mime->hasFormat(QStringLiteral("image/bmp")));
+}
+
+static void RefreshClipboardImagePresence() {
+    auto* clipboard = QGuiApplication::clipboard();
+    if (!clipboard) return;
+    QMimeData const* mime = clipboard->mimeData();
+    bool has = ClipboardMimeHasImage(mime);
+    std::shared_ptr<std::string const> encoded;
+    if (has && mime) {
+        QByteArray pngBytes;
+        if (mime->hasFormat(QStringLiteral("image/png"))) {
+            pngBytes = mime->data(QStringLiteral("image/png"));
+        }
+        if (pngBytes.isEmpty()) {
+            QImage image = clipboard->image();
+            if (!image.isNull()) {
+                QBuffer buffer(&pngBytes);
+                buffer.open(QIODevice::WriteOnly);
+                image.save(&buffer, "PNG");
+            }
+        }
+        if (!pngBytes.isEmpty()
+            && static_cast<size_t>(pngBytes.size()) <= 64u * 1024u * 1024u) {
+            encoded = std::make_shared<std::string>(EncodeBase64(
+                reinterpret_cast<uint8_t const*>(pngBytes.constData()),
+                static_cast<size_t>(pngBytes.size())));
+        }
+    }
+    std::lock_guard guard(clipboardImageMutex);
+    clipboardImageBase64 = std::move(encoded);
+    clipboardHasImage.store(has, std::memory_order_release);
+}
+
+/// Keep clipboard image presence cached on the UI thread so engine threads can
+/// poll it without a synchronous UI-thread round trip (and the lock-order
+/// deadlock that can cause when the UI thread is inside an engine callback).
+static void EnsureClipboardImageCache() {
+    if (clipboardCacheInstalled.load(std::memory_order_acquire)) return;
+    auto* app = QCoreApplication::instance();
+    if (!app || QThread::currentThread() != app->thread()) return;
+    auto* clipboard = QGuiApplication::clipboard();
+    if (!clipboard) return;
+    clipboardCacheInstalled.store(true, std::memory_order_release);
+    QObject::connect(clipboard, &QClipboard::dataChanged, clipboard, [] {
+        RefreshClipboardImagePresence();
+    });
+    RefreshClipboardImagePresence();
+}
+
 template <class Fn>
 static auto RunOnUiThreadSync(Fn&& fn) -> std::invoke_result_t<Fn> {
     using Result = std::invoke_result_t<Fn>;
@@ -1616,7 +1678,22 @@ static int32_t OnPlatformRequest(
     if (name == "copy_image") {
         auto decoded = DecodeBase64(std::string_view(reinterpret_cast<char const*>(first), firstLen));
         if (!decoded || decoded->empty()) return 3;
-        bool ok = RunOnUiThreadSync([bytes = std::move(*decoded)]() -> bool {
+        if (!QCoreApplication::instance()) return 3;
+        std::vector<uint8_t> bytes = std::move(*decoded);
+        std::shared_ptr<std::string const> cached;
+        if (bytes.size() <= 64u * 1024u * 1024u) {
+            cached = std::make_shared<std::string>(
+                reinterpret_cast<char const*>(first),
+                static_cast<size_t>(firstLen));
+        }
+        {
+            std::lock_guard guard(clipboardImageMutex);
+            clipboardImageBase64 = cached;
+            clipboardHasImage.store(true, std::memory_order_release);
+        }
+        // Publish to the Qt clipboard on the UI thread without blocking the
+        // caller. The cache above already serves immediate reads.
+        Post([bytes = std::move(bytes)] {
             if (auto* clipboard = QGuiApplication::clipboard()) {
                 QByteArray raw(reinterpret_cast<char const*>(bytes.data()), static_cast<qsizetype>(bytes.size()));
                 QImage image;
@@ -1625,52 +1702,45 @@ static int32_t OnPlatformRequest(
                 mime->setData(QStringLiteral("image/png"), raw);
                 if (!image.isNull()) mime->setImageData(image);
                 clipboard->setMimeData(mime);
-                return true;
             }
-            return false;
         });
-        return ok ? 0 : 1;
+        return 0;
     }
     if (name == "has_clipboard_image") {
-        bool has = RunOnUiThreadSync([]() -> bool {
-            auto* clipboard = QGuiApplication::clipboard();
-            if (!clipboard) return false;
-            QMimeData const* mime = clipboard->mimeData();
-            if (!mime) return false;
-            return mime->hasImage()
-                || mime->hasFormat(QStringLiteral("image/png"))
-                || mime->hasFormat(QStringLiteral("image/jpeg"))
-                || mime->hasFormat(QStringLiteral("image/webp"))
-                || mime->hasFormat(QStringLiteral("image/bmp"));
-        });
+        EnsureClipboardImageCache();
+        bool has = clipboardCacheInstalled.load(std::memory_order_acquire)
+            ? clipboardHasImage.load(std::memory_order_acquire)
+            : RunOnUiThreadSync([]() -> bool {
+                EnsureClipboardImageCache();
+                return clipboardHasImage.load(std::memory_order_acquire);
+            });
         writeReply(has ? "1" : "0");
         return 0;
     }
     if (name == "read_clipboard_image") {
-        std::string payload = RunOnUiThreadSync([]() -> std::string {
-            auto* clipboard = QGuiApplication::clipboard();
-            if (!clipboard) return {};
-            QByteArray pngBytes;
-            if (QMimeData const* mime = clipboard->mimeData()) {
-                if (mime->hasFormat(QStringLiteral("image/png"))) {
-                    pngBytes = mime->data(QStringLiteral("image/png"));
-                }
-            }
-            if (pngBytes.isEmpty()) {
-                QImage image = clipboard->image();
-                if (!image.isNull()) {
-                    QBuffer buffer(&pngBytes);
-                    buffer.open(QIODevice::WriteOnly);
-                    image.save(&buffer, "PNG");
-                }
-            }
-            if (pngBytes.isEmpty() || static_cast<size_t>(pngBytes.size()) > 64u * 1024u * 1024u) return {};
-            return EncodeBase64(reinterpret_cast<uint8_t const*>(pngBytes.constData()), static_cast<size_t>(pngBytes.size()));
-        });
-        if (!payload.empty()) writeReply(payload);
+        EnsureClipboardImageCache();
+        if (!clipboardCacheInstalled.load(std::memory_order_acquire)) {
+            RunOnUiThreadSync([] {
+                EnsureClipboardImageCache();
+                return 0;
+            });
+        }
+        std::shared_ptr<std::string const> cached;
+        {
+            std::lock_guard guard(clipboardImageMutex);
+            cached = clipboardImageBase64;
+        }
+        if (cached && !cached->empty()) {
+            writeReply(std::string_view(cached->data(), cached->size()));
+        }
         return 0;
     }
     if (name == "copy_text") {
+        {
+            std::lock_guard guard(clipboardImageMutex);
+            clipboardImageBase64.reset();
+            clipboardHasImage.store(false, std::memory_order_release);
+        }
         Post([text = Wide(std::string_view(reinterpret_cast<char const*>(first), firstLen))] {
             if (auto* clipboard = QGuiApplication::clipboard()) {
                 clipboard->setText(text);
@@ -1696,6 +1766,7 @@ std::optional<std::string> Start(Catalog const& app, std::string const& resource
     engine.clear();
     for (size_t i = 0; i < app.state.size(); ++i) engine.emplace_back(Value::Unit());
     BernCallbacks callbacks{nullptr, OnState, OnReply, OnSessionRequest, OnMediaRequest, OnMediaState, OnQuery};
+    EnsureClipboardImageCache();
     bern_platform_install_with_reply(nullptr, OnPlatformRequest);
     BernBuffer error{};
     auto app_handle = bern_app_start(
