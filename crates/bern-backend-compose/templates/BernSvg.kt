@@ -1,5 +1,7 @@
 // Native pure-Rust animated SVG presenter (`bern-svg` over JNI + DirectByteBuffer).
 // Zero `android.webkit.WebView` dependency; runs on both Android and Wear OS.
+@file:androidx.compose.ui.UiComposable
+
 package dev.bern.runtime
 
 import android.graphics.Bitmap

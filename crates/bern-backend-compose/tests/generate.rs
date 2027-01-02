@@ -5276,3 +5276,93 @@ pub fn app(app: stack_hover::Client, windows: AppWindows) -> impl View {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn generated_compose_and_runtime_wrappers_close_ui_composable_targets() {
+    let dir = std::env::temp_dir().join(format!(
+        "bern_compose_ui_composable_targets_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (_, compiled) = stage_project(&dir, STAGE_UI);
+    let kotlin = bern_backend_compose::Generator::new(&compiled.app)
+        .generate("dev.bern.targets", compiled.app.protocol.fingerprint());
+    let file_ann = kotlin
+        .find("@file:androidx.compose.ui.UiComposable")
+        .expect("generated Kotlin must declare @file:androidx.compose.ui.UiComposable");
+    let pkg = kotlin
+        .find("package dev.bern.targets")
+        .expect("package declaration");
+    assert!(
+        file_ann < pkg,
+        "@file:androidx.compose.ui.UiComposable must precede package declaration"
+    );
+
+    for (name, src) in [
+        ("BernViews.kt", include_str!("../templates/BernViews.kt")),
+        ("BernScene.kt", include_str!("../templates/BernScene.kt")),
+        ("BernStyle.kt", include_str!("../templates/BernStyle.kt")),
+        (
+            "BernFeatures.kt",
+            include_str!("../templates/BernFeatures.kt"),
+        ),
+        (
+            "BernRuntime.kt",
+            include_str!("../templates/BernRuntime.kt"),
+        ),
+        ("BernMedia.kt", include_str!("../templates/BernMedia.kt")),
+        ("BernSvg.kt", include_str!("../templates/BernSvg.kt")),
+        (
+            "BernWebPage.kt",
+            include_str!("../templates/BernWebPage.kt"),
+        ),
+        (
+            "BernWearViews.kt",
+            include_str!("../templates/wear/BernWearViews.kt"),
+        ),
+        (
+            "BernWearPanels.kt",
+            include_str!("../templates/wear/BernWearPanels.kt"),
+        ),
+        (
+            "BernWearRoot.kt",
+            include_str!("../templates/wear/BernWearRoot.kt"),
+        ),
+        (
+            "BernWearMedia.kt",
+            include_str!("../templates/wear/BernWearMedia.kt"),
+        ),
+    ] {
+        let ann = src
+            .find("@file:androidx.compose.ui.UiComposable")
+            .unwrap_or_else(|| {
+                panic!("{name} must declare @file:androidx.compose.ui.UiComposable")
+            });
+        let p = src
+            .find("package dev.bern.runtime")
+            .unwrap_or_else(|| panic!("{name} missing package declaration"));
+        assert!(
+            ann < p,
+            "{name}: @file:androidx.compose.ui.UiComposable must precede package"
+        );
+    }
+
+    let style = include_str!("../templates/BernStyle.kt");
+    assert!(style.contains(
+        "fun BernUnstaggered(content: @Composable @androidx.compose.ui.UiComposable () -> Unit)"
+    ));
+    assert!(style.contains("fun BernStaggered(clock: BernStagger, content: @Composable @androidx.compose.ui.UiComposable () -> Unit)"));
+    let views = include_str!("../templates/BernViews.kt");
+    assert!(views.contains("skeleton: @Composable @androidx.compose.ui.UiComposable () -> Unit"));
+    let scene = include_str!("../templates/BernScene.kt");
+    assert!(
+        scene
+            .contains("content: @Composable @androidx.compose.ui.UiComposable RowScope.() -> Unit")
+    );
+    assert!(
+        scene
+            .contains("content: @Composable @androidx.compose.ui.UiComposable BoxScope.() -> Unit")
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

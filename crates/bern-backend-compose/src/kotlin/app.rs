@@ -9,6 +9,7 @@ use bern_ir::WindowRole;
 impl Generator<'_> {
     fn emit_header(&self, out: &mut Out, package: &str, banner: &str) {
         out.line(banner);
+        out.line("@file:androidx.compose.ui.UiComposable");
         out.line("@file:Suppress(\"RedundantSuppression\", \"UNUSED_VARIABLE\", \"UNUSED_ANONYMOUS_PARAMETER\", \"unused\", \"NAME_SHADOWING\")");
         out.line("");
         out.line(format!("package {package}"));

@@ -7,6 +7,8 @@
 // the window; the search palette is one too. Controls keep their Material
 // look; `shape: capsule` and `height` only size them.
 
+@file:androidx.compose.ui.UiComposable
+
 package dev.bern.runtime
 
 import androidx.compose.animation.AnimatedVisibility
@@ -694,13 +696,14 @@ fun BernReduceMotion(on: Boolean) {
 /// and icons in it, and corners that clip its layers — or one that takes
 /// no input (`enabled: false`): a cover above its layers takes every
 /// touch, and the layers stay as they are.
+@androidx.compose.ui.UiComposable
 @Composable
 fun BernStack(
     modifier: Modifier,
     alignment: Alignment,
     style: BernStyle? = null,
     enabled: Boolean = true,
-    content: @Composable BoxScope.() -> Unit,
+    content: @Composable @androidx.compose.ui.UiComposable BoxScope.() -> Unit,
 ) {
     val palette = bernPalette()
     var surface = modifier
@@ -1089,8 +1092,9 @@ fun BernAccordion(
 /// wrapping onto a new row where the width runs out; each row centres its
 /// items, and a spacer (`weight`) takes the room left on its row.
 @OptIn(ExperimentalLayoutApi::class)
+@androidx.compose.ui.UiComposable
 @Composable
-fun BernFlow(gap: Dp, align: Alignment.Horizontal = Alignment.Start, content: @Composable FlowRowScope.() -> Unit) {
+fun BernFlow(gap: Dp, align: Alignment.Horizontal = Alignment.Start, content: @Composable @androidx.compose.ui.UiComposable FlowRowScope.() -> Unit) {
     FlowRow(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(gap, align),
@@ -1345,12 +1349,13 @@ private fun bernOfferUnweighted(
 /// words share the deficit in proportion to their natural width (leading words
 /// before a single spacer first), instead of Compose's greedy left-to-right
 /// pass starving trailing items down to a single character's width.
+@androidx.compose.ui.UiComposable
 @Composable
 fun BernRow(
     modifier: Modifier = Modifier,
     gap: Dp = 8.dp,
     verticalAlignment: Alignment.Vertical = Alignment.CenterVertically,
-    content: @Composable RowScope.() -> Unit,
+    content: @Composable @androidx.compose.ui.UiComposable RowScope.() -> Unit,
 ) {
     val policy = remember(gap, verticalAlignment) {
         object : MeasurePolicy {
@@ -1855,6 +1860,7 @@ private fun Modifier.bernFormTop(top: Dp) = layout { measurable, constraints ->
 /// A plain section is a heading on the page, as Material's sections are:
 /// its rows keep the page's layout, whatever the form gives its groups,
 /// only its own insets apply, and they stand without room between them.
+@androidx.compose.ui.UiComposable
 @Composable
 fun BernSection(
     title: String?,
@@ -1862,7 +1868,7 @@ fun BernSection(
     plain: Boolean = false,
     paddingX: Dp? = null,
     paddingY: Dp? = null,
-    content: @Composable () -> Unit,
+    content: @Composable @androidx.compose.ui.UiComposable () -> Unit,
 ) {
     val form = LocalBernFormRows.current?.takeUnless { plain }
     val x = paddingX ?: form?.x

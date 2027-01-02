@@ -1,4 +1,6 @@
 // Full-screen watch panels and single-screen navigation. No phone app bars.
+@file:androidx.compose.ui.UiComposable
+
 package dev.bern.runtime
 
 import androidx.compose.animation.EnterTransition
