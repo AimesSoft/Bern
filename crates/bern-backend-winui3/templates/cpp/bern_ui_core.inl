@@ -2082,9 +2082,22 @@ struct Win {
     media::SystemBackdrop backdropHandle{nullptr};
     std::function<void(bool)> setBackdropDark;
     bool backdropDetached = false;
-    bool shownOnce = false;
     bool attachedShownOnce = false;
 #endif
+    bool shownOnce = false;
+    bool framePlacementReady = false;
+    bool restoreMaximized = false;
+    std::optional<RECT> lastNormalOuterRect;
+    struct PersistedFrameSnapshot {
+        int32_t x = 0;
+        int32_t y = 0;
+        int32_t width = 0;
+        int32_t height = 0;
+        bool hasHeight = false;
+        bool maximized = false;
+        bool operator==(PersistedFrameSnapshot const&) const = default;
+    };
+    std::optional<PersistedFrameSnapshot> lastSavedFrame;
     bool alwaysOnTopActive = false;
     bool hideOnDeactivateActive = false;
     bool snapToEdgesActive = false;

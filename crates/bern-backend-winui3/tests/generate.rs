@@ -821,6 +821,7 @@ fn a_scroll_position_is_written_after_layout() {
     let features = include_str!("../templates/cpp/bern_ui_features.inl");
     for part in [
         "if (alive.expired() || *browseSeq != seq) return;",
+        "scroller.AddHandler(xaml::UIElement::PointerWheelChangedEvent(), winrt::box_value(wheelBrowse), true);",
         "if (alive.expired() || *writeSeq != seq || travelling->get()) return;",
         "if (!viewer || !viewer.IsLoaded()) return;",
         "if (!item || R::KeyText(ctx.Peek(*position)) == item->first) return;",
@@ -6203,6 +6204,9 @@ fn borderless_floating_window_attached_strip_hover_and_text_effect_generate_corr
         "ACCENT_DISABLED",
         "DwmExtendFrameIntoClientArea",
         "FrameRegPath(",
+        "AllowsPersistedHeight(",
+        "AllowsPersistedMaximize(",
+        "RecordNormalOuterRect(",
         "RegCreateKeyExW(",
         "RegSetValueExW(",
         "MonitorFromRect(",

@@ -156,6 +156,8 @@ pub struct Win {
     pub(crate) cleaned_up: Cell<bool>,
     /// Last reported platform window facts, to avoid redundant FFI calls.
     pub(crate) last_facts: Cell<Option<crate::native::WindowFacts>>,
+    /// Generation counter for debounced `persist_frame` writes.
+    pub(crate) persist_generation: Cell<u64>,
     /// Render frame counter used to detect unmounted/remounted scroll views.
     pub(crate) frame_seq: Cell<u64>,
     /// Persisted scroll offsets along the scroll axis for `ScrollView(restore_key:)`.
@@ -233,6 +235,7 @@ impl Win {
             allow_close: Cell::new(false),
             cleaned_up: Cell::new(false),
             last_facts: Cell::new(None),
+            persist_generation: Cell::new(0),
             frame_seq: Cell::new(0),
             scroll_offsets: RefCell::new(HashMap::new()),
         })

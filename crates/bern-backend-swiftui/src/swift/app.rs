@@ -603,6 +603,9 @@ impl Generator<'_> {
         if window.persist_frame {
             spec_args.push("persistFrame: true".into());
         }
+        if window.dynamic_height.is_some() {
+            spec_args.push("hasDynamicHeight: true".into());
+        }
         if self.app.window_has_drag_area(&window.id) {
             spec_args.push("hasDragArea: true".into());
         }

@@ -1596,7 +1596,7 @@ impl<'a> Generator<'a> {
                     .unwrap_or_else(|| "None".into());
                 let has_drag_area = app.window_has_drag_area(&window.id);
                 format!(
-                    "b::WindowDef {{ id: {}, title: {}, open: {}, settings: {}, utility: {}, dialog: {}, overlay: {overlay}, width: {}, height: {}, min_width: {}, min_height: {}, unified: {}, borderless: {}, resizable: {}, idle_after: {}, immersive: {}, idle_enabled: {}, keep_screen_on: {}, has_drag_area: {has_drag_area}, hide_on_deactivate: {}, snap_to_edges: {}, no_activate: {}, multi: {}, close: {}, engine_fields: &[{}], content: window_{} }},",
+                    "b::WindowDef {{ id: {}, title: {}, open: {}, settings: {}, utility: {}, dialog: {}, overlay: {overlay}, width: {}, height: {}, min_width: {}, min_height: {}, unified: {}, borderless: {}, resizable: {}, persist_frame: {}, persist_height: {}, idle_after: {}, immersive: {}, idle_enabled: {}, keep_screen_on: {}, has_drag_area: {has_drag_area}, hide_on_deactivate: {}, snap_to_edges: {}, no_activate: {}, multi: {}, close: {}, engine_fields: &[{}], content: window_{} }},",
                     string(&window.id),
                     string(&window.title.key),
                     window.initial == WindowInitial::Open && window.attach_to.is_none(),
@@ -1610,6 +1610,13 @@ impl<'a> Generator<'a> {
                     window.chrome == WindowChrome::Unified,
                     window.chrome == WindowChrome::Borderless,
                     window.resizable != WindowResizable::None,
+                    window.persist_frame,
+                    window.persist_frame
+                        && window.dynamic_height.is_none()
+                        && matches!(
+                            window.resizable,
+                            WindowResizable::Both | WindowResizable::Vertical
+                        ),
                     size(window.idle_after),
                     match window.immersive {
                         Some(_) => format!("Some(window_{}_immersive)", window.id),

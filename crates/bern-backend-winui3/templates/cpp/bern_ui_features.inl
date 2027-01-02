@@ -1909,23 +1909,61 @@ inline void ScrollView(Parent const& p, Ctx const& ctx, ScrollProps props, Build
     if (props.browsing) {
         auto field = *props.browsing;
         auto browseSeq = std::make_shared<uint64_t>(0);
+        struct BrowsingState {
+            uint64_t wheelSeq = 0;
+            bool desired = false;
+            bool intermediate = false;
+            bool wheelActive = false;
+            bool live = true;
+            winrt::event_token viewToken{};
+        };
+        auto state = std::make_shared<BrowsingState>();
+        state->desired = R::Truthy(Reactive::Untrack([&] { return ctx.Peek(field); }));
         std::weak_ptr<bool> alive = ctx.win ? std::weak_ptr<bool>(ctx.win->life) : std::weak_ptr<bool>();
-        setBrowsing = [scroll, ctx, field, browseSeq, alive](bool byHand) {
-            if (R::Truthy(ctx.Peek(field)) == byHand) return;
+        setBrowsing = [scroll, ctx, field, browseSeq, state, alive](bool byHand) {
+            if (!state->live || state->desired == byHand) return;
+            state->desired = byHand;
             uint64_t seq = ++*browseSeq;
             // `ViewChanged` may arrive during measure/arrange, when content
             // bound to `browsing` cannot modify child collections.
-            Host::Post([scroll, ctx, field, byHand, browseSeq, seq, alive] {
+            Host::Post([scroll, ctx, field, byHand, browseSeq, state, seq, alive] {
                 if (alive.expired() || *browseSeq != seq) return;
+                if (!state->live) return;
                 auto viewer = scroll->viewer.get();
                 if (!viewer || !viewer.IsLoaded()) return;
                 if (R::Truthy(ctx.Peek(field)) != byHand) ctx.Write(field, Value::Bool(byHand));
             });
         };
-        scroller.ViewChanged([scroll, setBrowsing](auto&&, controls::ScrollViewerViewChangedEventArgs const& args) {
-            bool byHand = scroll->dragging || (args.IsIntermediate() && !scroll->byCode);
+        state->viewToken = scroller.ViewChanged([scroll, state, setBrowsing](auto&&, controls::ScrollViewerViewChangedEventArgs const& args) {
+            if (!state->live) return;
+            state->intermediate = args.IsIntermediate() && !scroll->byCode;
             if (!args.IsIntermediate() && !scroll->dragging) scroll->byCode = false;
+            bool byHand = scroll->dragging || state->intermediate || state->wheelActive;
             setBrowsing(byHand);
+        });
+        auto wheelBrowse = xaml::Input::PointerEventHandler([scroll, state, setBrowsing, alive](IInspectable const&, xaml::Input::PointerRoutedEventArgs const&) {
+            if (!state->live) return;
+            state->wheelActive = true;
+            uint64_t wseq = ++state->wheelSeq;
+            setBrowsing(true);
+            Host::After(std::chrono::milliseconds(180), [scroll, state, setBrowsing, wseq, alive] {
+                if (!state->live || alive.expired() || state->wheelSeq != wseq) return;
+                state->wheelActive = false;
+                if (!scroll->dragging && !state->intermediate) {
+                    setBrowsing(false);
+                }
+            });
+        });
+        scroller.AddHandler(xaml::UIElement::PointerWheelChangedEvent(), winrt::box_value(wheelBrowse), true);
+        Reactive::OnImmediateCleanup([weak = winrt::make_weak(scroller), state, wheelBrowse] {
+            state->live = false;
+            if (auto viewer = weak.get()) {
+                if (state->viewToken.value) {
+                    viewer.ViewChanged(state->viewToken);
+                    state->viewToken = {};
+                }
+                viewer.RemoveHandler(xaml::UIElement::PointerWheelChangedEvent(), winrt::box_value(wheelBrowse));
+            }
         });
     }
     struct ScrollPageState {
