@@ -373,6 +373,175 @@ fn resizable(def: &WindowDef) -> bool {
         && ((!def.utility && !def.dialog) || def.min_width.is_some() || def.min_height.is_some())
 }
 
+fn gpui_frame_store_path(bundle_id: &str) -> Option<std::path::PathBuf> {
+    let safe_id: String = bundle_id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let folder = if safe_id.is_empty() { "app" } else { &safe_id };
+    let base = if cfg!(target_os = "windows") {
+        std::env::var_os("LOCALAPPDATA")
+            .or_else(|| std::env::var_os("APPDATA"))
+            .map(std::path::PathBuf::from)?
+    } else if cfg!(target_os = "macos") {
+        std::env::var_os("HOME")
+            .map(std::path::PathBuf::from)?
+            .join("Library/Application Support")
+    } else if let Some(dir) = std::env::var_os("XDG_STATE_HOME").filter(|v| !v.is_empty()) {
+        std::path::PathBuf::from(dir)
+    } else {
+        std::env::var_os("HOME")
+            .map(std::path::PathBuf::from)?
+            .join(".local/state")
+    };
+    Some(base.join("bern").join(folder).join("window-frames.json"))
+}
+
+fn gpui_frame_key(window_id: &str, key: &str) -> String {
+    if key.is_empty() {
+        window_id.to_string()
+    } else {
+        format!("{window_id}@{key}")
+    }
+}
+
+fn load_gpui_persisted_bounds(
+    bundle_id: &str,
+    def: &WindowDef,
+    key: &str,
+    fallback_height: f64,
+    cx: &App,
+) -> Option<WindowBounds> {
+    let path = gpui_frame_store_path(bundle_id)?;
+    let text = std::fs::read_to_string(path).ok()?;
+    let map: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&text).ok()?;
+    let entry = map.get(&gpui_frame_key(def.id, key))?.as_object()?;
+    let mut x = entry.get("x")?.as_f64()?;
+    let mut y = entry.get("y")?.as_f64()?;
+    let mut w = entry.get("width")?.as_f64()?;
+    let mut h = if def.persist_height {
+        entry
+            .get("height")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(fallback_height)
+    } else {
+        fallback_height
+    };
+    if !x.is_finite()
+        || !y.is_finite()
+        || !w.is_finite()
+        || !h.is_finite()
+        || w <= 40.0
+        || h <= 20.0
+    {
+        return None;
+    }
+    if let Some(min_w) = def.min_width {
+        w = w.max(min_w);
+    }
+    if let Some(min_h) = def.min_height {
+        h = h.max(min_h);
+    }
+    let displays = cx.displays();
+    if !displays.is_empty() {
+        let probe_x = x + w * 0.5;
+        let probe_y = y + 20.0;
+        let target_display = displays
+            .iter()
+            .find(|d| {
+                let db = d.bounds();
+                let dx = f64::from(f32::from(db.origin.x));
+                let dy = f64::from(f32::from(db.origin.y));
+                let dw = f64::from(f32::from(db.size.width));
+                let dh = f64::from(f32::from(db.size.height));
+                probe_x >= dx && probe_x < dx + dw && probe_y >= dy && probe_y < dy + dh
+            })
+            .unwrap_or(&displays[0]);
+        let db = target_display.bounds();
+        let dx = f64::from(f32::from(db.origin.x));
+        let dy = f64::from(f32::from(db.origin.y));
+        let dw = f64::from(f32::from(db.size.width));
+        let dh = f64::from(f32::from(db.size.height));
+        if dw > 40.0 && dh > 20.0 {
+            w = w.min(dw);
+            h = h.min(dh);
+            x = x.clamp(dx, (dx + dw - w).max(dx));
+            y = y.clamp(dy, (dy + dh - h).max(dy));
+        }
+    }
+    let bounds = Bounds::new(
+        point(px(x as f32), px(y as f32)),
+        size(px(w as f32), px(h as f32)),
+    );
+    let maximized = entry
+        .get("maximized")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+        && !def.borderless
+        && !def.utility
+        && !def.settings
+        && !def.dialog
+        && def.resizable
+        && def.persist_height;
+    Some(if maximized {
+        WindowBounds::Maximized(bounds)
+    } else {
+        WindowBounds::Windowed(bounds)
+    })
+}
+
+fn save_gpui_persisted_bounds(bundle_id: &str, def: &WindowDef, key: &str, wb: WindowBounds) {
+    let (bounds, maximized) = match wb {
+        WindowBounds::Windowed(b) => (b, false),
+        WindowBounds::Maximized(b) => (b, true),
+        WindowBounds::Fullscreen(_) => return,
+    };
+    let x = f64::from(f32::from(bounds.origin.x));
+    let y = f64::from(f32::from(bounds.origin.y));
+    let w = f64::from(f32::from(bounds.size.width));
+    let h = f64::from(f32::from(bounds.size.height));
+    if !x.is_finite()
+        || !y.is_finite()
+        || !w.is_finite()
+        || !h.is_finite()
+        || w <= 40.0
+        || h <= 20.0
+    {
+        return;
+    }
+    let Some(path) = gpui_frame_store_path(bundle_id) else {
+        return;
+    };
+    let mut map: serde_json::Map<String, serde_json::Value> = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default();
+    let mut entry = serde_json::Map::new();
+    entry.insert("x".into(), serde_json::Value::from(x.round()));
+    entry.insert("y".into(), serde_json::Value::from(y.round()));
+    entry.insert("width".into(), serde_json::Value::from(w.round()));
+    if def.persist_height {
+        entry.insert("height".into(), serde_json::Value::from(h.round()));
+        entry.insert("maximized".into(), serde_json::Value::from(maximized));
+    }
+    map.insert(
+        gpui_frame_key(def.id, key),
+        serde_json::Value::Object(entry),
+    );
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(serialized) = serde_json::to_string_pretty(&serde_json::Value::Object(map)) {
+        let _ = std::fs::write(&path, serialized);
+    }
+}
+
 /// Report platform window facts to `bern_window_facts` (`source`: 0 Command, 1 System).
 fn report_facts(win: &Win, def: &WindowDef, window: &Window, source: u8, force: bool) {
     let facts = crate::native::window_facts(window, resizable(def));
@@ -633,9 +802,40 @@ enum CloseTarget<'a> {
     Handle(AnyWindowHandle),
 }
 
+fn maybe_save_gpui_bounds_for_window(window: &Window) {
+    let win = OPEN_WINS.with(|wins| {
+        wins.borrow()
+            .get(&window.window_handle().window_id())
+            .cloned()
+    });
+    let Some(win) = win else {
+        return;
+    };
+    let Some(def) = host().def.windows.get(win.kind) else {
+        return;
+    };
+    let is_status_panel = host()
+        .def
+        .status_item
+        .as_ref()
+        .and_then(|s| s.panel)
+        .is_some_and(|panel| panel == def.id);
+    if def.persist_frame
+        && !offscreen()
+        && !def.dialog
+        && !is_status_panel
+        && def.overlay.is_none()
+        && !window.is_fullscreen()
+        && crate::native::window_facts(window, false).visibility == 0
+    {
+        save_gpui_persisted_bounds(host().def.bundle_id, def, &win.key, window.window_bounds());
+    }
+}
+
 fn remove_window_target(target: CloseTarget<'_>, cx: &mut App) -> bool {
     match target {
         CloseTarget::Current(window) => {
+            maybe_save_gpui_bounds_for_window(window);
             // Callbacks triggered from inside this window (such as clicking a
             // close dialog button or pressing Escape) cannot update the window
             // through its handle: GPUI temporarily takes the window out of the
@@ -644,7 +844,10 @@ fn remove_window_target(target: CloseTarget<'_>, cx: &mut App) -> bool {
             true
         }
         CloseTarget::Handle(handle) => handle
-            .update(cx, |_, window, _| window.remove_window())
+            .update(cx, |_, window, _| {
+                maybe_save_gpui_bounds_for_window(window);
+                window.remove_window();
+            })
             .is_ok(),
     }
 }
@@ -2587,6 +2790,20 @@ fn open_with_anchor(
         bounds.origin = point(px(ox), px(oy));
     }
     let offscreen = offscreen();
+    let persisted_window_bounds = if def.persist_frame
+        && !offscreen
+        && !def.dialog
+        && anchor.is_none()
+        && def.overlay.is_none()
+    {
+        load_gpui_persisted_bounds(host.def.bundle_id, def, key, f64::from(height), cx)
+    } else {
+        None
+    };
+    if let Some(wb) = persisted_window_bounds {
+        let b = wb.get_bounds();
+        bounds = b;
+    }
     // Windows would give a window outside every display a size of its own:
     // it opens on the display and moves out.
     if offscreen && cfg!(target_os = "macos") {
@@ -2598,7 +2815,7 @@ fn open_with_anchor(
         id,
         Rc::from(key),
         drafts,
-        (width, height),
+        (f32::from(bounds.size.width), f32::from(bounds.size.height)),
         def.idle_after,
     );
     if def.dialog {
@@ -2611,7 +2828,7 @@ fn open_with_anchor(
             gpui::WindowBackgroundAppearance::Opaque
         };
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_bounds: Some(persisted_window_bounds.unwrap_or(WindowBounds::Windowed(bounds))),
         focus: !offscreen && !def.no_activate,
         titlebar: if def.borderless {
             None
@@ -2686,12 +2903,27 @@ fn open_with_anchor(
         });
         // The close handler evaluates declared close checks before letting
         // the window close; once approved, cleans up and notifies bern-ffi.
-        window.on_window_should_close(cx, move |_, cx| {
+        window.on_window_should_close(cx, move |window, cx| {
             if !close_win.allow_close.get() && def.close.is_some() {
                 match request_close_inner(def, &close_win, None) {
                     Ok(result) if result.outcome == CLOSED => {}
                     _ => return false,
                 }
+            }
+            if def.persist_frame
+                && !offscreen
+                && !def.dialog
+                && anchor.is_none()
+                && def.overlay.is_none()
+                && !window.is_fullscreen()
+                && crate::native::window_facts(window, false).visibility == 0
+            {
+                save_gpui_persisted_bounds(
+                    crate::host::host().def.bundle_id,
+                    def,
+                    &close_win.key,
+                    window.window_bounds(),
+                );
             }
             cleanup_closed(&close_win, cx);
             true
@@ -2840,6 +3072,35 @@ fn open_with_anchor(
                 let now_vis = bnd_win.last_facts.get().map(|f| f.visibility);
                 if prev_vis == Some(0) && now_vis.is_some_and(|v| v != 0) {
                     cx.defer(trim_memory_on_idle);
+                }
+                if def.persist_frame
+                    && !offscreen
+                    && !def.dialog
+                    && anchor.is_none()
+                    && def.overlay.is_none()
+                    && !window.is_fullscreen()
+                    && now_vis == Some(0)
+                {
+                    let wb = window.window_bounds();
+                    let pgen = bnd_win.persist_generation.get().wrapping_add(1);
+                    bnd_win.persist_generation.set(pgen);
+                    let pwin = Rc::clone(&bnd_win);
+                    cx.spawn(async move |_, cx| {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(250))
+                            .await;
+                        cx.update(|_| {
+                            if pwin.persist_generation.get() == pgen && !pwin.cleaned_up.get() {
+                                save_gpui_persisted_bounds(
+                                    crate::host::host().def.bundle_id,
+                                    def,
+                                    &pwin.key,
+                                    wb,
+                                );
+                            }
+                        });
+                    })
+                    .detach();
                 }
             })
             .detach();

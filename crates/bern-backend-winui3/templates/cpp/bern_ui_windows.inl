@@ -1067,33 +1067,92 @@ inline std::wstring FrameRegPath(std::string const& windowId, std::string const&
     return L"Software\\" + std::wstring(Wide(app->catalog.bundleId)) + L"\\WindowFrames\\" + std::wstring(Wide(suffix));
 }
 
-inline void SavePersistedFrame(Win const& win) {
+inline bool AllowsPersistedHeight(WindowDef const& def) {
+    return !def.dynamicHeight && def.resizable != 1 /* Horizontal */ && def.resizable != 3 /* None */;
+}
+
+inline bool AllowsPersistedMaximize(WindowDef const& def) {
+    return !def.borderless && !def.utility && !def.settings && !def.dialog
+        && !def.dynamicHeight && def.resizable == 0 /* Both */;
+}
+
+inline double ScaleForMonitorRect(RECT const& rect, Win const& fallbackWin) {
+    HMONITOR mon = MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST);
+    return MonitorScaleForSnap(mon, fallbackWin.Scale());
+}
+
+inline void RecordNormalOuterRect(Win& win) {
+    if (!win.framePlacementReady || !win.hwnd || win.owner || win.attachedHost) return;
+    if (IsIconic(win.hwnd) || IsZoomed(win.hwnd)
+        || win.changingFullscreen || win.fullscreen.Peek() || win.maximizeOnFullscreenRestore) {
+        return;
+    }
+    RECT wr{};
+    if (GetWindowRect(win.hwnd, &wr) && wr.right > wr.left && wr.bottom > wr.top) {
+        win.lastNormalOuterRect = wr;
+    }
+}
+
+inline void SavePersistedFrame(Win& win) {
 #if BERN_WINUI && BERN_FIRST_FRAME
     if (win.initialOpenFailed) return;
 #endif
-    if (!win.Def().persistFrame || !win.hwnd || win.owner || win.attachedHost) return;
-    if (IsIconic(win.hwnd) || win.changingFullscreen || win.fullscreen.Peek() || win.maximizeOnFullscreenRestore) return;
-    RECT wr{};
-    if (!GetWindowRect(win.hwnd, &wr)) return;
-    double scale = win.Scale();
-    if (scale <= 0.0) scale = 1.0;
-    int32_t x = static_cast<int32_t>(wr.left);
-    int32_t y = static_cast<int32_t>(wr.top);
-    int32_t w = static_cast<int32_t>(std::lround((wr.right - wr.left) / scale));
+    auto const& def = win.Def();
+    if (!def.persistFrame || !win.framePlacementReady || !win.hwnd || win.owner || win.attachedHost) return;
+    if (win.changingFullscreen || win.fullscreen.Peek() || win.maximizeOnFullscreenRestore) return;
+
+    bool const iconic = IsIconic(win.hwnd) != 0;
+    bool zoomed = !iconic && IsZoomed(win.hwnd) != 0;
+    if (iconic) {
+        WINDOWPLACEMENT wp{sizeof(WINDOWPLACEMENT)};
+        if (GetWindowPlacement(win.hwnd, &wp)) {
+            zoomed = (wp.flags & WPF_RESTORETOMAXIMIZED) != 0;
+        }
+    } else if (!zoomed) {
+        RecordNormalOuterRect(win);
+    }
+
+    if (!win.lastNormalOuterRect) return;
+    RECT const wr = *win.lastNormalOuterRect;
+    if (wr.right <= wr.left || wr.bottom <= wr.top) return;
+
+    double const scale = ScaleForMonitorRect(wr, win);
+    int32_t const x = static_cast<int32_t>(wr.left);
+    int32_t const y = static_cast<int32_t>(wr.top);
+    int32_t const w = (std::max)(int32_t{1}, static_cast<int32_t>(std::lround((wr.right - wr.left) / scale)));
+    bool const saveH = AllowsPersistedHeight(def);
+    int32_t const h = saveH
+        ? (std::max)(int32_t{1}, static_cast<int32_t>(std::lround((wr.bottom - wr.top) / scale)))
+        : 0;
+    bool const saveMax = AllowsPersistedMaximize(def) && zoomed;
+
+    Win::PersistedFrameSnapshot snap{x, y, w, h, saveH, saveMax};
+    if (win.lastSavedFrame && *win.lastSavedFrame == snap) return;
+
     HKEY key = nullptr;
-    std::wstring subkey = FrameRegPath(win.Def().id, win.key);
+    std::wstring subkey = FrameRegPath(def.id, win.key);
     if (RegCreateKeyExW(HKEY_CURRENT_USER, subkey.c_str(), 0, nullptr, 0, KEY_SET_VALUE, nullptr, &key, nullptr) == ERROR_SUCCESS) {
         DWORD dx = static_cast<DWORD>(x), dy = static_cast<DWORD>(y), dw = static_cast<DWORD>(w);
         RegSetValueExW(key, L"X", 0, REG_DWORD, reinterpret_cast<BYTE const*>(&dx), sizeof(dx));
         RegSetValueExW(key, L"Y", 0, REG_DWORD, reinterpret_cast<BYTE const*>(&dy), sizeof(dy));
         RegSetValueExW(key, L"Width", 0, REG_DWORD, reinterpret_cast<BYTE const*>(&dw), sizeof(dw));
+        if (saveH) {
+            DWORD dh = static_cast<DWORD>(h);
+            RegSetValueExW(key, L"Height", 0, REG_DWORD, reinterpret_cast<BYTE const*>(&dh), sizeof(dh));
+        }
+        if (AllowsPersistedMaximize(def)) {
+            DWORD dm = saveMax ? 1u : 0u;
+            RegSetValueExW(key, L"Maximized", 0, REG_DWORD, reinterpret_cast<BYTE const*>(&dm), sizeof(dm));
+        }
         RegCloseKey(key);
+        win.lastSavedFrame = snap;
     }
 }
 
-inline bool RestorePersistedFrame(Win& win, double& widthDip, double heightDip) {
-    if (!win.Def().persistFrame || !win.hwnd || win.owner || win.attachedHost) return false;
-    std::wstring subkey = FrameRegPath(win.Def().id, win.key);
+inline bool RestorePersistedFrame(Win& win, double& widthDip, double& heightDip) {
+    auto const& def = win.Def();
+    if (!def.persistFrame || !win.hwnd || win.owner || win.attachedHost) return false;
+    std::wstring subkey = FrameRegPath(def.id, win.key);
     DWORD dx = 0, dy = 0, dw = 0;
     DWORD sz = sizeof(DWORD);
     if (RegGetValueW(HKEY_CURRENT_USER, subkey.c_str(), L"X", RRF_RT_REG_DWORD, nullptr, &dx, &sz) != ERROR_SUCCESS) return false;
@@ -1101,19 +1160,49 @@ inline bool RestorePersistedFrame(Win& win, double& widthDip, double heightDip) 
     if (RegGetValueW(HKEY_CURRENT_USER, subkey.c_str(), L"Y", RRF_RT_REG_DWORD, nullptr, &dy, &sz) != ERROR_SUCCESS) return false;
     sz = sizeof(DWORD);
     if (RegGetValueW(HKEY_CURRENT_USER, subkey.c_str(), L"Width", RRF_RT_REG_DWORD, nullptr, &dw, &sz) != ERROR_SUCCESS) return false;
-    auto const& def = win.Def();
+
     double savedW = static_cast<double>(static_cast<int32_t>(dw));
     if (savedW <= 0.0) return false;
     if (def.minWidth) savedW = (std::max)(savedW, *def.minWidth);
     if (def.maxWidth) savedW = (std::min)(savedW, *def.maxWidth);
     widthDip = savedW;
-    double scale = win.Scale();
-    int pxW = (std::max)(1, static_cast<int>(std::lround(savedW * scale)));
-    int pxH = (std::max)(1, static_cast<int>(std::lround(heightDip * scale)));
+
+    bool const allowH = AllowsPersistedHeight(def);
+    bool hasSavedH = false;
+    if (allowH) {
+        DWORD dh = 0;
+        sz = sizeof(DWORD);
+        if (RegGetValueW(HKEY_CURRENT_USER, subkey.c_str(), L"Height", RRF_RT_REG_DWORD, nullptr, &dh, &sz) == ERROR_SUCCESS) {
+            double savedH = static_cast<double>(static_cast<int32_t>(dh));
+            if (savedH > 0.0) {
+                if (def.minHeight) savedH = (std::max)(savedH, *def.minHeight);
+                if (def.maxHeight) savedH = (std::min)(savedH, *def.maxHeight);
+                heightDip = savedH;
+                win.targetHeightDip = savedH;
+                hasSavedH = true;
+            }
+        }
+    }
+
+    bool wantMax = false;
+    if (AllowsPersistedMaximize(def)) {
+        DWORD dm = 0;
+        sz = sizeof(DWORD);
+        if (RegGetValueW(HKEY_CURRENT_USER, subkey.c_str(), L"Maximized", RRF_RT_REG_DWORD, nullptr, &dm, &sz) == ERROR_SUCCESS) {
+            wantMax = dm != 0;
+        }
+    }
+
     int pxX = static_cast<int>(static_cast<int32_t>(dx));
     int pxY = static_cast<int>(static_cast<int32_t>(dy));
+    POINT probePt{pxX + 40, pxY + 20};
+    HMONITOR mon = MonitorFromPoint(probePt, MONITOR_DEFAULTTONEAREST);
+    double scale = MonitorScaleForSnap(mon, win.Scale());
+
+    int pxW = (std::max)(1, static_cast<int>(std::lround(widthDip * scale)));
+    int pxH = (std::max)(1, static_cast<int>(std::lround(heightDip * scale)));
     RECT candidate{pxX, pxY, pxX + pxW, pxY + pxH};
-    HMONITOR mon = MonitorFromRect(&candidate, MONITOR_DEFAULTTONEAREST);
+    mon = MonitorFromRect(&candidate, MONITOR_DEFAULTTONEAREST);
     MONITORINFO mi{sizeof(MONITORINFO)};
     if (mon && GetMonitorInfoW(mon, &mi)) {
         RECT const& work = mi.rcWork;
@@ -1125,6 +1214,16 @@ inline bool RestorePersistedFrame(Win& win, double& widthDip, double heightDip) 
         pxY = (std::clamp)(pxY, static_cast<int>(work.top), (std::max)(static_cast<int>(work.top), static_cast<int>(work.bottom) - pxH));
     }
     SetWindowPos(win.hwnd, nullptr, pxX, pxY, pxW, pxH, SWP_NOZORDER | SWP_NOACTIVATE);
+    win.lastNormalOuterRect = RECT{pxX, pxY, pxX + pxW, pxY + pxH};
+    win.restoreMaximized = wantMax;
+    win.lastSavedFrame = Win::PersistedFrameSnapshot{
+        static_cast<int32_t>(pxX),
+        static_cast<int32_t>(pxY),
+        static_cast<int32_t>(std::lround(pxW / scale)),
+        allowH ? static_cast<int32_t>(std::lround(pxH / scale)) : 0,
+        hasSavedH,
+        wantMax,
+    };
     return true;
 }
 
@@ -1516,6 +1615,16 @@ inline bool Handle(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam, LRESUL
         if (!win->movingOrSizing || !win->waits.empty()) win->ScheduleReport();
         return false;
     case WM_WINDOWPOSCHANGED:
+        if (win->framePlacementReady) {
+            RecordNormalOuterRect(*win);
+            if (win->shownOnce && win->Def().persistFrame && !win->movingOrSizing && !win->bgDragActive
+                && !win->changingFullscreen && !win->fullscreen.Peek() && !IsIconic(hwnd)) {
+                auto const* pos = reinterpret_cast<WINDOWPOS const*>(lparam);
+                if (!pos || (pos->flags & (SWP_NOMOVE | SWP_NOSIZE)) != (SWP_NOMOVE | SWP_NOSIZE)) {
+                    SavePersistedFrame(*win);
+                }
+            }
+        }
         if (!win->attachedChildren.empty()) RepositionAttached(*win);
         SyncKeepScreenOn(*win);
         if (!win->movingOrSizing || !win->waits.empty()) win->ScheduleReport();
@@ -6447,12 +6556,18 @@ inline void RevealMountedWindow(std::shared_ptr<Win> const& win) {
         win->shownOnce = true;
         ResumeInitialRedraw(*win);
         win->window.Activate();
+        if (std::exchange(win->restoreMaximized, false) && !win->fullscreen.Peek() && !win->changingFullscreen) {
+            ShowWindow(win->hwnd, SW_MAXIMIZE);
+        }
         if (IsWindowActiveNow(*win)) win->focused = true;
         SyncTitleBarActive(*win, win->focused);
     }
     if (def.borderless) SyncBorderlessResizeRegions(*win);
 #else
-    ShowWindow(win->hwnd, def.noActivate ? SW_SHOWNOACTIVATE : SW_SHOWNORMAL);
+    bool const maximizeNow = std::exchange(win->restoreMaximized, false)
+        && !def.noActivate && !win->fullscreen.Peek() && !win->changingFullscreen;
+    ShowWindow(win->hwnd, def.noActivate ? SW_SHOWNOACTIVATE : (maximizeNow ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL));
+    win->shownOnce = true;
     UpdateWindow(win->hwnd);
     if (!def.noActivate) {
         BringWindowToTop(win->hwnd);
@@ -6581,6 +6696,8 @@ inline void ApplyInitialPlacement(std::shared_ptr<Win> const& win) {
         SizeBeforeLayout(*win, width, height);
     }
     if (!def.overlay.empty()) PlaceBesideOverlay(*win);
+    win->framePlacementReady = true;
+    if (!win->lastNormalOuterRect) RecordNormalOuterRect(*win);
 }
 
 inline std::string Open(std::string const& kindId, std::string const& key = {}, bool initial = false) {
@@ -7110,6 +7227,7 @@ inline void Show(Win& win) {
 #else
         if (IsIconic(win.hwnd)) ShowWindow(win.hwnd, SW_RESTORE);
         ShowWindow(win.hwnd, SW_SHOW);
+        win.shownOnce = true;
         BringWindowToTop(win.hwnd);
 #endif
         SetForegroundWindow(win.hwnd);

@@ -1187,12 +1187,14 @@ final class BernWindowPlatform {
         persistTimer?.invalidate()
         persistTimer = nil
         guard persistFrameEnabled, frameRestored else { return }
+        guard !window.styleMask.contains(.fullScreen), !window.isMiniaturized else { return }
         let frame = window.frame
         guard frame.width > 0, frame.height > 0 else { return }
         let payload: [String: Double] = [
             "x": Double(frame.origin.x),
             "y": Double(frame.maxY),
             "width": Double(frame.width),
+            "height": Double(frame.height),
         ]
         UserDefaults.standard.set(payload, forKey: Self.frameDefaultsKey(windowID: kindID))
     }
@@ -1200,7 +1202,8 @@ final class BernWindowPlatform {
     func restorePersistedFrameIfNeeded(
         on window: NSWindow,
         kindID: String,
-        targetFrameHeight: CGFloat
+        targetFrameHeight: CGFloat,
+        allowsPersistedHeight: Bool = false
     ) -> Bool {
         guard persistFrameEnabled, !frameRestored else { return false }
         frameRestored = true
@@ -1211,6 +1214,16 @@ final class BernWindowPlatform {
               let savedWidth = saved["width"] as? Double,
               savedX.isFinite, savedTopY.isFinite, savedWidth.isFinite, savedWidth > 0
         else { return false }
+        var resolvedHeight = targetFrameHeight
+        if allowsPersistedHeight,
+           let savedHeight = saved["height"] as? Double,
+           savedHeight.isFinite, savedHeight > 0
+        {
+            var clampedH = CGFloat(savedHeight)
+            if let minH = resizeLimits.minHeight { clampedH = max(clampedH, minH) }
+            if let maxH = resizeLimits.maxHeight { clampedH = min(clampedH, maxH) }
+            resolvedHeight = max(1, clampedH)
+        }
         let probe = NSPoint(x: savedX + savedWidth / 2, y: savedTopY)
         let screen = NSScreen.screens.first(where: { $0.frame.contains(probe) })
             ?? window.screen
@@ -1221,7 +1234,7 @@ final class BernWindowPlatform {
             savedX: CGFloat(savedX),
             savedTopY: CGFloat(savedTopY),
             savedWidth: CGFloat(savedWidth),
-            targetHeight: targetFrameHeight,
+            targetHeight: resolvedHeight,
             minWidth: resizeLimits.minWidth,
             maxWidth: resizeLimits.maxWidth,
             visible: visible
@@ -3491,7 +3504,8 @@ struct BernWindowBehavior: ViewModifier {
         let restored = context.platform.restorePersistedFrameIfNeeded(
             on: window,
             kindID: context.persistFrameID,
-            targetFrameHeight: targetFrameHeight
+            targetFrameHeight: targetFrameHeight,
+            allowsPersistedHeight: dynamicHeight == nil && (resizable == .both || resizable == .vertical)
         )
         if restored, let targetContentHeight {
             context.platform.appliedDynamicHeight = targetContentHeight
@@ -4058,6 +4072,7 @@ struct BernFloatingPanelSpec {
     var multi: Bool = false
     var skipTaskbar: Bool = false
     var persistFrame: Bool = false
+    var hasDynamicHeight: Bool = false
     var hasDragArea: Bool = false
     var width: Double? = nil
     var height: Double? = nil
@@ -4722,7 +4737,8 @@ final class BernFloatingPanelController {
         let restored = anchorBelow == nil && context.platform.restorePersistedFrameIfNeeded(
             on: created,
             kindID: context.persistFrameID,
-            targetFrameHeight: frame.height
+            targetFrameHeight: frame.height,
+            allowsPersistedHeight: !spec.hasDynamicHeight && (spec.resizable == .both || spec.resizable == .vertical)
         )
         if !restored {
             created.setFrame(frame, display: false)

@@ -529,6 +529,7 @@ FocusRegion {
 - **`WindowDragArea`**：包裹 `chrome: borderless` 或自定义标题栏窗口内的单个内容视图，将该区域标记为可拖动窗口的句柄，且不拦截内部按钮等交互控件的点击。当窗口树中存在至少一个 `WindowDragArea` 时，桌面后端只允许从拖动区域拖动窗口，不再让整窗背景触发拖动；在 Web 浮动/工具面板（含 `chrome: borderless`）与 iOS/iPadOS/Android 的 `role: utility` 应用内悬浮工具窗上作为拖拽与置顶句柄生效；在移动端其余场景为透明直通包装容器。
 - **`Window(hide_on_deactivate: <bool>)`**：绑定响应式布尔表达式，在应用失活（切换到其他应用）时自动隐藏浮动工具窗口，待应用重新激活时恢复显示。可与 `chrome: borderless`、`role: utility`、`always_on_top` 及 `no_activate: true` 组合构建轻量浮动面板。支持 SwiftUI（macOS）、WinUI 3、GTK 4、Qt 6 以及 macOS/Windows 下的 GPUI（Linux GPUI 底层暂无不销毁窗口的隐藏/恢复接口，因此会保持窗口开启而不销毁）。
 - **`Window(snap_to_edges: <bool>)`**：默认为 `false`，支持静态布尔字面量与响应式绑定。为 `true` 时，拖动 `chrome: borderless` 窗口会自动磁吸到所在显示器的屏幕边缘与工作区/任务栏边缘；拖动期间按住 `Alt`（Windows / Linux）或 `Option`（macOS）可临时跳过吸附。支持 WinUI 3、SwiftUI（macOS）、Qt 6（X11）、GTK 4（X11）与 GPUI 桌面端（macOS / Windows / Linux X11）；在 Linux Wayland、iOS、Android 与 Web 端因平台窗口管理机制安全忽略。
+- **`Window(persist_frame: true)`**：在窗口关闭与进程重启之间保存并恢复桌面窗口的屏幕坐标与用户可调尺寸（若窗口声明了动态高度 `height: <expr>` 或单轴锁定缩放，则对应维度仍以声明为准；在 Windows 与 GPUI 上同时保留常规恢复矩形与最大化状态）。在顶层坐标由合成器接管的 Linux GTK 4 上仅恢复持久化宽高；在移动端、电视、手表与 Web 端安全忽略。
 - **`Window(multi: true)`、`window.key` 与带键窗口动作**：在非主窗口上声明 `multi: true` 后，可同时打开同一窗口类型的多个并发实例，各实例通过字符串键 `window.key` 区分（单实例窗口中为 `""`），并拥有各自独立的会话草稿与生命周期状态。窗口动作支持传入可选键表达式：`windows.<id>.open(key)`、`windows.<id>.close(key)`、`windows.<id>.activate(key)` 与 `windows.<id>.toggle_fullscreen(key)`（Rust 引擎侧对应 `bern::window::open_keyed`、`close_keyed` 与 `is_open_keyed`）。对已打开的键再次调用 `open(key)` 会激活对应实例，不会重复创建。
 
 ```rust

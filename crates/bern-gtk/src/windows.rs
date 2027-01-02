@@ -1055,7 +1055,7 @@ impl Win {
         });
     }
 
-    fn schedule_persist_width(self: &Rc<Self>, width: f64) {
+    fn schedule_persist_size(self: &Rc<Self>, width: f64, height: Option<f64>) {
         if !self.def().persist_frame || !width.is_finite() || width <= 0.0 {
             return;
         }
@@ -1068,7 +1068,10 @@ impl Win {
             move || {
                 let Some(win) = win.upgrade() else { return };
                 win.persist_timer.borrow_mut().take();
-                save_persisted_width(host().def.bundle_id, win.def(), width);
+                if win.window.is_maximized() || win.window.is_fullscreen() {
+                    return;
+                }
+                save_persisted_size(host().def.bundle_id, win.def(), width, height);
             },
         ));
     }
@@ -1693,6 +1696,14 @@ fn frame_store_path(bundle_id: &str) -> std::path::PathBuf {
         .join("window-frames.json")
 }
 
+fn allows_persisted_height(def: &crate::WindowDef) -> bool {
+    def.dynamic_height.is_none()
+        && matches!(
+            def.resizable,
+            crate::WindowResizable::Both | crate::WindowResizable::Vertical
+        )
+}
+
 fn load_persisted_width_from(
     path: &std::path::Path,
     window_id: &str,
@@ -1708,23 +1719,49 @@ fn load_persisted_width_from(
     Some(clamp_dimension(width, min_width, max_width))
 }
 
-fn save_persisted_width_to(
+fn load_persisted_height_from(
+    path: &std::path::Path,
+    window_id: &str,
+    min_height: Option<f64>,
+    max_height: Option<f64>,
+) -> Option<f64> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let map: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&text).ok()?;
+    let height = map.get(window_id)?.get("height")?.as_f64()?;
+    if !height.is_finite() || height <= 0.0 {
+        return None;
+    }
+    Some(clamp_dimension(height, min_height, max_height))
+}
+
+fn save_persisted_size_to(
     path: &std::path::Path,
     window_id: &str,
     width: f64,
     min_width: Option<f64>,
     max_width: Option<f64>,
+    height: Option<f64>,
+    min_height: Option<f64>,
+    max_height: Option<f64>,
 ) {
     if !width.is_finite() || width <= 0.0 {
         return;
     }
-    let clamped = clamp_dimension(width, min_width, max_width).round();
+    let clamped_w = clamp_dimension(width, min_width, max_width).round();
     let mut map: serde_json::Map<String, serde_json::Value> = std::fs::read_to_string(path)
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or_default();
-    let mut entry = serde_json::Map::new();
-    entry.insert("width".into(), serde_json::Value::from(clamped));
+    let mut entry = map
+        .get(window_id)
+        .and_then(|v| v.as_object())
+        .cloned()
+        .unwrap_or_default();
+    entry.insert("width".into(), serde_json::Value::from(clamped_w));
+    if let Some(h) = height.filter(|h| h.is_finite() && *h > 0.0) {
+        let clamped_h = clamp_dimension(h, min_height, max_height).round();
+        entry.insert("height".into(), serde_json::Value::from(clamped_h));
+    }
     map.insert(window_id.to_string(), serde_json::Value::Object(entry));
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
@@ -1734,14 +1771,51 @@ fn save_persisted_width_to(
     }
 }
 
+fn save_persisted_width_to(
+    path: &std::path::Path,
+    window_id: &str,
+    width: f64,
+    min_width: Option<f64>,
+    max_width: Option<f64>,
+) {
+    save_persisted_size_to(path, window_id, width, min_width, max_width, None, None, None);
+}
+
 fn load_persisted_width(bundle_id: &str, def: &crate::WindowDef) -> Option<f64> {
     let path = frame_store_path(bundle_id);
     load_persisted_width_from(&path, def.id, def.min_width, def.max_width)
 }
 
-fn save_persisted_width(bundle_id: &str, def: &crate::WindowDef, width: f64) {
+fn load_persisted_height(bundle_id: &str, def: &crate::WindowDef) -> Option<f64> {
+    if !allows_persisted_height(def) {
+        return None;
+    }
     let path = frame_store_path(bundle_id);
-    save_persisted_width_to(&path, def.id, width, def.min_width, def.max_width);
+    load_persisted_height_from(&path, def.id, def.min_height, def.max_height)
+}
+
+fn save_persisted_size(
+    bundle_id: &str,
+    def: &crate::WindowDef,
+    width: f64,
+    height: Option<f64>,
+) {
+    let path = frame_store_path(bundle_id);
+    let effective_h = if allows_persisted_height(def) {
+        height
+    } else {
+        None
+    };
+    save_persisted_size_to(
+        &path,
+        def.id,
+        width,
+        def.min_width,
+        def.max_width,
+        effective_h,
+        def.min_height,
+        def.max_height,
+    );
 }
 
 fn apply_backdrop_class(widget: &impl IsA<gtk::Widget>, value: &str) {
@@ -2868,9 +2942,12 @@ pub(crate) fn open_keyed(kind_id: &str, key: &str) -> Result<String, Failure> {
         def.width
     }
     .map(|w| clamp_dimension(w, def.min_width, def.max_width));
-    let initial_height = def
-        .height
-        .map(|h| clamp_dimension(h, def.min_height, def.max_height));
+    let initial_height = if def.persist_frame {
+        load_persisted_height(host.def.bundle_id, def).or(def.height)
+    } else {
+        def.height
+    }
+    .map(|h| clamp_dimension(h, def.min_height, def.max_height));
     let width = initial_width
         .map(|width| width.round() as i32)
         .unwrap_or(-1);
@@ -3502,6 +3579,7 @@ pub(crate) fn open_keyed(kind_id: &str, key: &str) -> Result<String, Failure> {
             if let Some(win) = layout.upgrade() {
                 let def = win.def();
                 let w = win.window.width();
+                let h = win.window.height();
                 if w > 0 {
                     let clamped_w =
                         clamp_dimension(f64::from(w), def.min_width, def.max_width).round() as i32;
@@ -3509,11 +3587,16 @@ pub(crate) fn open_keyed(kind_id: &str, key: &str) -> Result<String, Failure> {
                     if (clamped_w - w).abs() > 1 {
                         win.schedule_apply_size();
                     }
-                    if def.persist_frame {
-                        win.schedule_persist_width(f64::from(clamped_w));
+                    if def.persist_frame
+                        && !win.window.is_maximized()
+                        && !win.window.is_fullscreen()
+                    {
+                        let persisted_h = (h > 0 && allows_persisted_height(def)).then(|| {
+                            clamp_dimension(f64::from(h), def.min_height, def.max_height)
+                        });
+                        win.schedule_persist_size(f64::from(clamped_w), persisted_h);
                     }
                 }
-                let h = win.window.height();
                 if h > 0 && def.max_height.is_some() && !has_attached {
                     let clamped_h = clamp_dimension(f64::from(h), def.min_height, def.max_height)
                         .round() as i32;
@@ -3790,15 +3873,20 @@ fn park_reusable(win: &Rc<Win>) {
     if let Some(source) = win.snap_timer.borrow_mut().take() {
         source.remove();
     }
-    if win.def().persist_frame {
+    if win.def().persist_frame
+        && !win.window.is_maximized()
+        && !win.window.is_fullscreen()
+    {
         let width = win
             .target_width
             .get()
             .filter(|w| *w > 0)
             .map(f64::from)
             .unwrap_or_else(|| f64::from(win.window.width()));
+        let height = (win.window.height() > 0 && allows_persisted_height(win.def()))
+            .then(|| f64::from(win.window.height()));
         if width > 0.0 {
-            save_persisted_width(host().def.bundle_id, win.def(), width);
+            save_persisted_size(host().def.bundle_id, win.def(), width, height);
         }
     }
     MANAGER.with(|manager| {
@@ -3872,15 +3960,20 @@ fn closed(win: &Rc<Win>) {
     if let Some(source) = win.snap_timer.borrow_mut().take() {
         source.remove();
     }
-    if win.def().persist_frame {
+    if win.def().persist_frame
+        && !win.window.is_maximized()
+        && !win.window.is_fullscreen()
+    {
         let width = win
             .target_width
             .get()
             .filter(|w| *w > 0)
             .map(f64::from)
             .unwrap_or_else(|| f64::from(win.window.width()));
+        let height = (win.window.height() > 0 && allows_persisted_height(win.def()))
+            .then(|| f64::from(win.window.height()));
         if width > 0.0 {
-            save_persisted_width(host().def.bundle_id, win.def(), width);
+            save_persisted_size(host().def.bundle_id, win.def(), width, height);
         }
     }
     MANAGER.with(|manager| {
@@ -5020,6 +5113,33 @@ pub(crate) mod tests {
         );
         assert_eq!(
             load_persisted_width_from(&path, "other", Some(320.0), Some(720.0)),
+            None
+        );
+
+        save_persisted_size_to(
+            &path,
+            "main",
+            1280.6,
+            Some(960.0),
+            None,
+            Some(840.2),
+            Some(700.0),
+            Some(1200.0),
+        );
+        assert_eq!(
+            load_persisted_width_from(&path, "main", Some(960.0), None),
+            Some(1281.0)
+        );
+        assert_eq!(
+            load_persisted_height_from(&path, "main", Some(700.0), Some(1200.0)),
+            Some(840.0)
+        );
+        assert_eq!(
+            load_persisted_height_from(&path, "main", Some(900.0), Some(1200.0)),
+            Some(900.0)
+        );
+        assert_eq!(
+            load_persisted_height_from(&path, "mini", Some(48.0), None),
             None
         );
 

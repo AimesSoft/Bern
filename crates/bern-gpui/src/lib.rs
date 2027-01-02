@@ -291,6 +291,10 @@ pub struct WindowDef {
     pub borderless: bool,
     /// Whether the user may resize this window (`resizable != none`).
     pub resizable: bool,
+    /// Persist and restore window geometry across opens (`persist_frame: true`).
+    pub persist_frame: bool,
+    /// Whether `persist_frame` should also persist and restore vertical height.
+    pub persist_height: bool,
     /// Seconds without input after which `window.idle` holds.
     pub idle_after: Option<f64>,
     /// While true, the toolbar hides and the pointer hides once the window

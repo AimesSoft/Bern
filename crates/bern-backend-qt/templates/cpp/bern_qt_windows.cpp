@@ -824,7 +824,9 @@ static bool PlaceBesideOverlay(Win& win) {
 }
 
 static void SavePersistedFrame(Win const& win) {
-    if (!win.Def().persistFrame || !win.window || win.attachedHost) return;
+    auto const& def = win.Def();
+    if (!def.persistFrame || !win.window || win.attachedHost) return;
+    if (win.window->windowStates() & (Qt::WindowMinimized | Qt::WindowMaximized | Qt::WindowFullScreen)) return;
     QRect g = win.window->geometry();
     if (g.width() <= 0 || g.height() <= 0) return;
     QJsonObject root = LoadWindowsJson();
@@ -832,22 +834,38 @@ static void SavePersistedFrame(Win const& win) {
     entry.insert(QStringLiteral("x"), g.x());
     entry.insert(QStringLiteral("y"), g.y());
     entry.insert(QStringLiteral("width"), g.width());
-    entry.insert(QStringLiteral("height"), g.height());
-    root.insert(FrameKey(win.Def().id, win.key), entry);
+    if (!def.dynamicHeight && def.resizable != 1 && def.resizable != 3) {
+        entry.insert(QStringLiteral("height"), g.height());
+    }
+    root.insert(FrameKey(def.id, win.key), entry);
     SaveWindowsJson(root);
 }
 
 static void RestorePersistedFrame(Win& win) {
-    if (!win.Def().persistFrame || !win.window || win.attachedHost) return;
+    auto const& def = win.Def();
+    if (!def.persistFrame || !win.window || win.attachedHost) return;
     QJsonObject root = LoadWindowsJson();
-    QString k = FrameKey(win.Def().id, win.key);
+    QString k = FrameKey(def.id, win.key);
     if (!root.contains(k) || !root.value(k).isObject()) return;
     QJsonObject e = root.value(k).toObject();
+    if (!e.contains(QStringLiteral("x")) || !e.contains(QStringLiteral("y")) || !e.contains(QStringLiteral("width"))) return;
     int x = e.value(QStringLiteral("x")).toInt();
     int y = e.value(QStringLiteral("y")).toInt();
-    int w = e.value(QStringLiteral("width")).toInt();
-    int h = e.value(QStringLiteral("height")).toInt();
-    if (w > 40 && h > 40) {
+    double wDip = e.value(QStringLiteral("width")).toDouble();
+    if (def.minWidth) wDip = (std::max)(wDip, *def.minWidth);
+    if (def.maxWidth) wDip = (std::min)(wDip, *def.maxWidth);
+    int w = static_cast<int>(std::lround(wDip));
+    bool allowH = !def.dynamicHeight && def.resizable != 1 && def.resizable != 3;
+    int h = win.window->height();
+    if (allowH && e.contains(QStringLiteral("height"))) {
+        double hDip = e.value(QStringLiteral("height")).toDouble();
+        if (hDip > 0.0) {
+            if (def.minHeight) hDip = (std::max)(hDip, *def.minHeight);
+            if (def.maxHeight) hDip = (std::min)(hDip, *def.maxHeight);
+            h = static_cast<int>(std::lround(hDip));
+        }
+    }
+    if (w > 40 && h > 20) {
         win.restoringFrame = true;
         win.snapHasLastTarget = true;
         win.snapLastTarget = QPoint(x, y);
