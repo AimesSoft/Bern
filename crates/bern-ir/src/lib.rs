@@ -1652,6 +1652,11 @@ impl Node {
                 for child in &element.children {
                     child.walk_in(parent, visit);
                 }
+                if let Some(skeleton) = &element.skeleton {
+                    for child in skeleton {
+                        child.walk_in(parent, visit);
+                    }
+                }
             }
             Node::Component(_) => {}
             Node::If(node) => {
@@ -2768,6 +2773,61 @@ mod tests {
         let mut count = 0;
         tree.walk(&mut |_| count += 1);
         assert_eq!(count, seen.len());
+    }
+
+    #[test]
+    fn walks_visit_skeleton_descendants_with_element_parent() {
+        let tree = Node::Element(Element {
+            kind: "Query".into(),
+            id: None,
+            path: "p.query".into(),
+            props: BTreeMap::new(),
+            template: None,
+            children: vec![element("Text", vec![])],
+            action: None,
+            source: SourceLocation {
+                file: "test.rs".into(),
+                line: 1,
+                column: 1,
+            },
+            skeleton: Some(vec![Node::Element(Element {
+                kind: "Stack".into(),
+                id: None,
+                path: "p.query/skel".into(),
+                props: [(
+                    "variant".into(),
+                    Prop::Keyword {
+                        value: "skel_only".into(),
+                    },
+                )]
+                .into_iter()
+                .collect(),
+                template: None,
+                children: vec![element("Skeleton", vec![])],
+                action: None,
+                source: SourceLocation {
+                    file: "test.rs".into(),
+                    line: 1,
+                    column: 1,
+                },
+                skeleton: None,
+            })]),
+        });
+        let mut seen = Vec::new();
+        tree.walk_in(None, &mut |node, parent| {
+            if let Node::Element(el) = node {
+                seen.push((el.kind.as_str(), el.keyword("variant"), parent));
+            }
+        });
+        assert_eq!(
+            seen,
+            [
+                ("Query", None, None),
+                ("Text", None, Some("Query")),
+                ("Stack", Some("skel_only"), Some("Query")),
+                ("Skeleton", None, Some("Stack")),
+            ]
+        );
     }
 
     #[test]

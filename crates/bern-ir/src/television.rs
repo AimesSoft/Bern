@@ -136,6 +136,7 @@ impl Application {
         }
         app.components
             .retain(|component: &ComponentDef| reached.contains(&component.name));
+        crate::skeleton::relower_skeletons(&mut app);
         app
     }
 }

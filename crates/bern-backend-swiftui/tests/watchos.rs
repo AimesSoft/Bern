@@ -590,6 +590,201 @@ pub fn app(app: watchmenu::Client, windows: AppWindows) -> impl View {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn watchos_query_skeleton_prunes_non_watch_styles_and_defines_skeleton_only_styles() {
+    let root = workspace();
+    let protocol = r#"
+#[bern::protocol(namespace = "watchskel", version = 1)]
+pub mod watchskel {
+    use bern::prelude::*;
+
+    #[value]
+    pub struct Entry {
+        pub id: String,
+        #[content]
+        pub title: String,
+        pub featured: bool,
+    }
+
+    #[state]
+    pub struct State {
+        pub entries: Vec<Entry>,
+    }
+
+    #[commands]
+    pub trait Commands {
+        fn refresh(&mut self) -> Result<(), CommandError>;
+    }
+
+    #[queries]
+    pub trait Queries {
+        #[reads(entries)]
+        fn list_entries(&self, answer: Answer<Vec<Entry>>);
+    }
+}
+"#;
+    let ui = r#"
+use bern::prelude::*;
+use watchskel_protocol::watchskel;
+
+style! {
+    Stack.badge_muted {
+        background: fill.subtle,
+        corner: 6,
+    }
+    Stack.skel_only {
+        background: fill.strong,
+        corner: 8,
+    }
+}
+
+#[component]
+pub fn app(app: watchskel::Client) -> impl View {
+    ui! {
+        WindowSet(handle: Windows, primary: main) {
+            Window(id: main, initial: open, title: tr! { "en" => "Catalog" }) {
+                Query(
+                    id: entries,
+                    query: app.list_entries(),
+                    empty: tr! { "en" => "Empty" },
+                    failed: tr! { "en" => "Failed" }
+                ) |items| {
+                    Column(gap: 6) {
+                        ForEach(items: items, key: id) |item| {
+                            entry_row(title: item.title, featured: item.featured)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+pub fn entry_row(#[content] title: String, featured: bool) -> impl View {
+    ui! {
+        Row(gap: 6) {
+            Text(content: title)
+            if featured && !window.watch {
+                Stack(variant: badge_muted) {
+                    Text(content: tr! { "en" => "Tag" })
+                }
+            }
+        }
+    }
+}
+"#;
+    let dir = std::env::temp_dir().join(format!(
+        "bern-watchos-skeleton-styles-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    for (package, source) in [
+        ("watchskel-protocol", protocol),
+        ("watchskel-ui", ui),
+        ("watchskel-core", ""),
+    ] {
+        std::fs::create_dir_all(dir.join(package).join("src")).unwrap();
+        std::fs::write(
+            dir.join(package).join("Cargo.toml"),
+            format!("[package]\nname = \"{package}\"\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join(package).join("src/lib.rs"), source).unwrap();
+    }
+    let manifest = dir.join("Bern.toml");
+    std::fs::write(
+        &manifest,
+        "[app]\nid = \"watchskel\"\nbundle_id = \"dev.bern.watchskel\"\nversion = \"0.1.0\"\nname = { \"en\" = \"Watch Skel\" }\n[languages]\nsupported = [\"en\"]\ndefault = \"en\"\n[protocol]\npackage = \"watchskel-protocol\"\nsource = \"watchskel-protocol/src/lib.rs\"\n[engine]\npackage = \"watchskel-core\"\ntype = \"watchskel_core::Engine\"\n[ui]\npackage = \"watchskel-ui\"\nsources = [\"watchskel-ui/src/lib.rs\"]\nroot = \"app\"\n[targets.watchos]\nplatform = \"watchos\"\n",
+    )
+    .unwrap();
+
+    let (config, compiled) = compile(&manifest);
+    let target = config.targets.iter().find(|t| t.name == "watchos").unwrap();
+    let problems = SwiftUiWatchos.check(&compiled.app, target);
+    assert!(problems.is_empty(), "{problems:?}");
+
+    // 1. Guarded `!window.watch` variant must never appear in watchOS Swift.
+    let output = dir.join("out");
+    let context = build_context(&config, &compiled, "watchos", &output);
+    write(
+        &output,
+        &SwiftUiWatchos.generate(&compiled.app, &context).unwrap(),
+    );
+    let generated = support::read_generated_swift(&output.join("Sources"));
+    assert!(
+        !generated.contains("stackBadgeMuted"),
+        "watchOS Swift must not emit or reference pruned !window.watch style:\n{generated}"
+    );
+    typecheck(&root, &output);
+
+    // 2. A custom variant used exclusively inside `element.skeleton` must be
+    // collected by `walk()` and emitted in `BernStyles` so Swift compiles cleanly.
+    let mut watch_app = compiled.app.on_watch();
+    let mut injected = false;
+    watch_app.windows.windows[0]
+        .content
+        .elements_mut(&mut |el| {
+            if el.kind == "Query"
+                && let Some(skel) = &mut el.skeleton
+            {
+                skel.push(bern_ir::Node::Element(bern_ir::Element {
+                    kind: "Stack".into(),
+                    id: None,
+                    path: "main.entries/skel_only_box".into(),
+                    props: [(
+                        "variant".into(),
+                        bern_ir::Prop::Keyword {
+                            value: "skel_only".into(),
+                        },
+                    )]
+                    .into_iter()
+                    .collect(),
+                    template: None,
+                    children: vec![bern_ir::Node::Element(bern_ir::Element {
+                        kind: "Skeleton".into(),
+                        id: None,
+                        path: "main.entries/skel_only_bar".into(),
+                        props: [
+                            ("width".into(), bern_ir::Prop::Number { value: 40.0 }),
+                            ("height".into(), bern_ir::Prop::Number { value: 12.0 }),
+                        ]
+                        .into_iter()
+                        .collect(),
+                        template: None,
+                        children: Vec::new(),
+                        action: None,
+                        source: el.source.clone(),
+                        skeleton: None,
+                    })],
+                    action: None,
+                    source: el.source.clone(),
+                    skeleton: None,
+                }));
+                injected = true;
+            }
+        });
+    assert!(injected);
+    let files =
+        bern_backend_swiftui::Generator::new(&watch_app, bern_backend_swiftui::Platform::Watchos)
+            .generate_split(watch_app.protocol.fingerprint());
+    let skel_swift: String = files.into_iter().map(|(_, content)| content).collect();
+    assert!(
+        skel_swift.contains("static let stackSkelOnly"),
+        "skeleton-only variant must be defined in BernStyles:\n{skel_swift}"
+    );
+    assert!(
+        skel_swift.contains("BernStyles.stackSkelOnly"),
+        "skeleton-only variant must be referenced in generated view:\n{skel_swift}"
+    );
+    assert!(
+        !skel_swift.contains("stackBadgeMuted"),
+        "pruned !window.watch variant must remain absent:\n{skel_swift}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 fn typecheck(root: &Path, output: &Path) {
     let architecture = if std::env::consts::ARCH == "x86_64" {
         "x86_64"

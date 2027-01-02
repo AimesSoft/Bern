@@ -12,7 +12,7 @@ use crate::{
     Application, BinaryOp, Binding, ComponentArg, ComponentDef, Element, Expr, ExprKind, IfNode,
     MatchArm, MatchNode, Node, Prop, SourceLocation, spec,
 };
-use bern_protocol::Value;
+use bern_protocol::{Type, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Stagger delay (seconds) applied to expanded repeated skeleton containers so
@@ -38,6 +38,18 @@ const SECONDARY_MAX_WIDTH: f64 = 160.0;
 /// Populate `Element::skeleton` for every `Query` that defaults to (or
 /// requests) skeleton loading and every element carrying `skeleton: <bool>`.
 pub fn lower_skeletons(app: &mut Application) {
+    lower_skeletons_inner(app, false);
+}
+
+/// Re-project existing `Element::skeleton` subtrees after target-specific
+/// pruning (`on_watch`, `on_television`, `without_watch`, `with_webview`,
+/// `with_menu_bar`) removes unreachable branches. Elements whose `skeleton`
+/// was `None` remain untouched.
+pub(crate) fn relower_skeletons(app: &mut Application) {
+    lower_skeletons_inner(app, true);
+}
+
+fn lower_skeletons_inner(app: &mut Application, existing_only: bool) {
     let components: BTreeMap<String, ComponentDef> = app
         .components
         .iter()
@@ -46,18 +58,18 @@ pub fn lower_skeletons(app: &mut Application) {
         .collect();
 
     for window in &mut app.windows.windows {
-        lower_node(&mut window.content, &components);
+        lower_node(&mut window.content, &components, existing_only);
     }
     for component in &mut app.components {
-        lower_node(&mut component.body, &components);
+        lower_node(&mut component.body, &components, existing_only);
     }
 }
 
-fn lower_node(node: &mut Node, components: &BTreeMap<String, ComponentDef>) {
+fn lower_node(node: &mut Node, components: &BTreeMap<String, ComponentDef>, existing_only: bool) {
     match node {
         Node::Element(element) => {
             for child in &mut element.children {
-                lower_node(child, components);
+                lower_node(child, components, existing_only);
             }
             if element.kind == "Query" {
                 let uses_skeleton = match element.keyword("loading_style") {
@@ -66,22 +78,27 @@ fn lower_node(node: &mut Node, components: &BTreeMap<String, ComponentDef>) {
                     _ => element.prop("loading").is_none(),
                 };
                 if uses_skeleton {
-                    let count = skeleton_count(element);
-                    let mut unloaded = BTreeSet::new();
-                    if let Some(template) = &element.template {
-                        unloaded.insert(template.var.clone());
+                    if !existing_only || element.skeleton.is_some() {
+                        let count = skeleton_count(element);
+                        let mut unloaded = BTreeSet::new();
+                        if let Some(template) = &element.template {
+                            unloaded.insert(template.var.clone());
+                        }
+                        let (_, body) = element.query_children();
+                        let mut ctx = ProjectCtx::root(components, count, unloaded);
+                        let mut projected = project_nodes(body, &mut ctx);
+                        if projected.is_empty() {
+                            projected
+                                .push(default_fallback_skeleton(&element.path, &element.source));
+                        }
+                        element.skeleton = Some(projected);
                     }
-                    let (_, body) = element.query_children();
-                    let mut ctx = ProjectCtx::root(components, count, unloaded);
-                    let mut projected = project_nodes(body, &mut ctx);
-                    if projected.is_empty() {
-                        projected.push(default_fallback_skeleton(&element.path, &element.source));
-                    }
-                    element.skeleton = Some(projected);
                 } else {
                     element.skeleton = None;
                 }
-            } else if element.expr("skeleton").is_some() {
+            } else if element.expr("skeleton").is_some()
+                && (!existing_only || element.skeleton.is_some())
+            {
                 let count = skeleton_count(element);
                 let mut ctx = ProjectCtx::root(components, count, BTreeSet::new());
                 let mut stripped = element.clone();
@@ -99,22 +116,22 @@ fn lower_node(node: &mut Node, components: &BTreeMap<String, ComponentDef>) {
         Node::If(node) => {
             for (_, body) in &mut node.branches {
                 for child in body {
-                    lower_node(child, components);
+                    lower_node(child, components, existing_only);
                 }
             }
             for child in &mut node.otherwise {
-                lower_node(child, components);
+                lower_node(child, components, existing_only);
             }
         }
         Node::IfLet(node) => {
             for child in node.then.iter_mut().chain(&mut node.otherwise) {
-                lower_node(child, components);
+                lower_node(child, components, existing_only);
             }
         }
         Node::Match(node) => {
             for arm in &mut node.arms {
                 for child in &mut arm.body {
-                    lower_node(child, components);
+                    lower_node(child, components, existing_only);
                 }
             }
         }
@@ -187,6 +204,212 @@ impl<'a> ProjectCtx<'a> {
     fn substitute_expr(&self, expr: &Expr) -> Option<Expr> {
         let substituted = subst_expr_inner(expr, &self.subst, &self.unloaded_locals, self.inlined)?;
         Some(fold_expr(substituted))
+    }
+
+    fn cond_bounds(&self, expr: &Expr) -> BoolBounds {
+        cond_bounds_inner(expr, &self.subst, &self.unloaded_locals, self.inlined)
+    }
+}
+
+/// Loaded boolean bounds of a condition that may mix unloaded bindings with
+/// known/runtime guards (such as `item.featured && !window.watch`).
+///
+/// - `upper`: necessary condition (`expr => upper`); whenever `upper` is false,
+///   `expr` is guaranteed false.
+/// - `lower`: sufficient condition (`lower => expr`); whenever `lower` is true,
+///   `expr` is guaranteed true.
+struct BoolBounds {
+    upper: Option<Expr>,
+    lower: Option<Expr>,
+}
+
+fn is_bool_literal(expr: &Expr, expected: bool) -> bool {
+    matches!(
+        expr.kind,
+        ExprKind::Literal {
+            value: Value::Bool(value)
+        } if value == expected
+    )
+}
+
+fn combine_bool_bin(op: BinaryOp, a: Option<Expr>, b: Option<Expr>) -> Option<Expr> {
+    match (a, b) {
+        (Some(lhs), Some(rhs)) => Some(fold_expr(Expr {
+            kind: ExprKind::Binary {
+                op,
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+            },
+            ty: Type::Bool,
+        })),
+        (Some(expr), None) | (None, Some(expr)) => Some(expr),
+        (None, None) => None,
+    }
+}
+
+fn negate_bool(expr: Expr) -> Expr {
+    fold_expr(Expr {
+        kind: ExprKind::Not {
+            expr: Box::new(expr),
+        },
+        ty: Type::Bool,
+    })
+}
+
+fn cond_bounds_inner(
+    expr: &Expr,
+    subst: &BTreeMap<String, Expr>,
+    unloaded: &BTreeSet<String>,
+    inlined: bool,
+) -> BoolBounds {
+    if let Some(exact) = subst_expr_inner(expr, subst, unloaded, inlined) {
+        let folded = fold_expr(exact);
+        return BoolBounds {
+            upper: Some(folded.clone()),
+            lower: Some(folded),
+        };
+    }
+    match &expr.kind {
+        ExprKind::Not { expr: inner } => {
+            let bounds = cond_bounds_inner(inner, subst, unloaded, inlined);
+            BoolBounds {
+                upper: bounds.lower.map(negate_bool),
+                lower: bounds.upper.map(negate_bool),
+            }
+        }
+        ExprKind::Binary {
+            op: BinaryOp::And,
+            lhs,
+            rhs,
+        } => {
+            let l = cond_bounds_inner(lhs, subst, unloaded, inlined);
+            let r = cond_bounds_inner(rhs, subst, unloaded, inlined);
+            let upper = combine_bool_bin(BinaryOp::And, l.upper, r.upper);
+            let lower = match (l.lower, r.lower) {
+                (Some(e), _) | (_, Some(e)) if is_bool_literal(&e, false) => Some(Expr {
+                    kind: ExprKind::Literal {
+                        value: Value::Bool(false),
+                    },
+                    ty: Type::Bool,
+                }),
+                (Some(a), Some(b)) => Some(fold_expr(Expr {
+                    kind: ExprKind::Binary {
+                        op: BinaryOp::And,
+                        lhs: Box::new(a),
+                        rhs: Box::new(b),
+                    },
+                    ty: Type::Bool,
+                })),
+                _ => None,
+            };
+            BoolBounds { upper, lower }
+        }
+        ExprKind::Binary {
+            op: BinaryOp::Or,
+            lhs,
+            rhs,
+        } => {
+            let l = cond_bounds_inner(lhs, subst, unloaded, inlined);
+            let r = cond_bounds_inner(rhs, subst, unloaded, inlined);
+            let upper = match (l.upper, r.upper) {
+                (Some(e), _) | (_, Some(e)) if is_bool_literal(&e, true) => Some(Expr {
+                    kind: ExprKind::Literal {
+                        value: Value::Bool(true),
+                    },
+                    ty: Type::Bool,
+                }),
+                (Some(a), Some(b)) => Some(fold_expr(Expr {
+                    kind: ExprKind::Binary {
+                        op: BinaryOp::Or,
+                        lhs: Box::new(a),
+                        rhs: Box::new(b),
+                    },
+                    ty: Type::Bool,
+                })),
+                _ => None,
+            };
+            let lower = combine_bool_bin(BinaryOp::Or, l.lower, r.lower);
+            BoolBounds { upper, lower }
+        }
+        ExprKind::If {
+            cond,
+            then,
+            otherwise,
+        } => {
+            let Some(c) = subst_expr_inner(cond, subst, unloaded, inlined).map(fold_expr) else {
+                return BoolBounds {
+                    upper: None,
+                    lower: None,
+                };
+            };
+            if is_bool_literal(&c, true) {
+                return cond_bounds_inner(then, subst, unloaded, inlined);
+            }
+            if is_bool_literal(&c, false) {
+                return cond_bounds_inner(otherwise, subst, unloaded, inlined);
+            }
+            let t = cond_bounds_inner(then, subst, unloaded, inlined);
+            let o = cond_bounds_inner(otherwise, subst, unloaded, inlined);
+            let upper = match (t.upper, o.upper) {
+                (Some(ut), Some(uo)) => Some(fold_expr(Expr {
+                    kind: ExprKind::If {
+                        cond: Box::new(c.clone()),
+                        then: Box::new(ut),
+                        otherwise: Box::new(uo),
+                    },
+                    ty: Type::Bool,
+                })),
+                (Some(ut), None) => Some(fold_expr(Expr {
+                    kind: ExprKind::Binary {
+                        op: BinaryOp::Or,
+                        lhs: Box::new(negate_bool(c.clone())),
+                        rhs: Box::new(ut),
+                    },
+                    ty: Type::Bool,
+                })),
+                (None, Some(uo)) => Some(fold_expr(Expr {
+                    kind: ExprKind::Binary {
+                        op: BinaryOp::Or,
+                        lhs: Box::new(c.clone()),
+                        rhs: Box::new(uo),
+                    },
+                    ty: Type::Bool,
+                })),
+                (None, None) => None,
+            };
+            let lower = match (t.lower, o.lower) {
+                (Some(lt), Some(lo)) => Some(fold_expr(Expr {
+                    kind: ExprKind::If {
+                        cond: Box::new(c),
+                        then: Box::new(lt),
+                        otherwise: Box::new(lo),
+                    },
+                    ty: Type::Bool,
+                })),
+                (Some(lt), None) => Some(fold_expr(Expr {
+                    kind: ExprKind::Binary {
+                        op: BinaryOp::And,
+                        lhs: Box::new(c),
+                        rhs: Box::new(lt),
+                    },
+                    ty: Type::Bool,
+                })),
+                (None, Some(lo)) => Some(fold_expr(Expr {
+                    kind: ExprKind::Binary {
+                        op: BinaryOp::And,
+                        lhs: Box::new(negate_bool(c)),
+                        rhs: Box::new(lo),
+                    },
+                    ty: Type::Bool,
+                })),
+                (None, None) => None,
+            };
+            BoolBounds { upper, lower }
+        }
+        _ => BoolBounds {
+            upper: None,
+            lower: None,
+        },
     }
 }
 
@@ -532,7 +755,8 @@ fn project_node(node: &Node, ctx: &mut ProjectCtx<'_>) -> Vec<Node> {
 
 fn project_if(if_node: &IfNode, ctx: &mut ProjectCtx<'_>) -> Vec<Node> {
     let mut runtime_branches: Vec<(Expr, Vec<Node>)> = Vec::new();
-    let mut static_fallback: Option<&[Node]> = None;
+    let mut guarded_fallbacks: Vec<(Expr, &[Node])> = Vec::new();
+    let mut unguarded_fallback: Option<&[Node]> = None;
     let base_text_slot = ctx.text_slot;
     let mut max_text_slot = base_text_slot;
 
@@ -575,9 +799,51 @@ fn project_if(if_node: &IfNode, ctx: &mut ProjectCtx<'_>) -> Vec<Node> {
             }
             None => {
                 // Condition depends on unloaded data (e.g. `song.id == current_id`,
-                // `song.downloaded`, `word.note != ""`). Defer selection below.
-                if static_fallback.is_none() && !is_minor_badge_branch(body) {
-                    static_fallback = Some(body);
+                // `song.downloaded`, or `item.featured && !window.watch`).
+                // Preserve any loaded/window guard bounds so target-pruning
+                // passes (`on_watch`, `on_television`, etc.) and responsive
+                // runtime checks never leak guarded branches into skeletons.
+                let bounds = ctx.cond_bounds(cond);
+                if bounds
+                    .upper
+                    .as_ref()
+                    .is_some_and(|e| is_bool_literal(e, false))
+                {
+                    continue;
+                }
+                if let Some(lb) = bounds.lower {
+                    if is_bool_literal(&lb, true) {
+                        if runtime_branches.is_empty() {
+                            return project_nodes(body, ctx);
+                        }
+                        let mut branch_ctx = ctx.clone();
+                        branch_ctx.text_slot = base_text_slot;
+                        let projected = project_nodes(body, &mut branch_ctx);
+                        ctx.next_id = branch_ctx.next_id;
+                        ctx.text_slot = max_text_slot.max(branch_ctx.text_slot);
+                        return vec![Node::If(IfNode {
+                            branches: runtime_branches,
+                            otherwise: projected,
+                        })];
+                    }
+                    if !is_bool_literal(&lb, false) {
+                        let mut branch_ctx = ctx.clone();
+                        branch_ctx.text_slot = base_text_slot;
+                        let projected = project_nodes(body, &mut branch_ctx);
+                        ctx.next_id = branch_ctx.next_id;
+                        max_text_slot = max_text_slot.max(branch_ctx.text_slot);
+                        runtime_branches.push((lb, projected));
+                    }
+                }
+                if unguarded_fallback.is_none() && !is_minor_badge_branch(body) {
+                    match bounds.upper {
+                        Some(guard) if !is_bool_literal(&guard, true) => {
+                            guarded_fallbacks.push((guard, body));
+                        }
+                        _ => {
+                            unguarded_fallback = Some(body);
+                        }
+                    }
                 }
             }
         }
@@ -586,13 +852,32 @@ fn project_if(if_node: &IfNode, ctx: &mut ProjectCtx<'_>) -> Vec<Node> {
     if !runtime_branches.is_empty() {
         let mut otherwise_ctx = ctx.clone();
         otherwise_ctx.text_slot = base_text_slot;
-        let otherwise = project_nodes(&if_node.otherwise, &mut otherwise_ctx);
-        ctx.next_id = otherwise_ctx.next_id;
+        let otherwise = if !if_node.otherwise.is_empty() {
+            project_nodes(&if_node.otherwise, &mut otherwise_ctx)
+        } else {
+            for (guard, body) in guarded_fallbacks {
+                let mut branch_ctx = ctx.clone();
+                branch_ctx.text_slot = base_text_slot;
+                let projected = project_nodes(body, &mut branch_ctx);
+                ctx.next_id = branch_ctx.next_id;
+                max_text_slot = max_text_slot.max(branch_ctx.text_slot);
+                if !projected.is_empty() {
+                    runtime_branches.push((guard, projected));
+                }
+            }
+            if let Some(body) = unguarded_fallback {
+                otherwise_ctx.next_id = ctx.next_id;
+                project_nodes(body, &mut otherwise_ctx)
+            } else {
+                Vec::new()
+            }
+        };
+        ctx.next_id = otherwise_ctx.next_id.max(ctx.next_id);
         ctx.text_slot = max_text_slot.max(otherwise_ctx.text_slot);
         // When every runtime branch and the fallback project to the exact same
         // skeleton geometry (e.g. different context menus per item kind), drop
         // the branch and emit the shared skeleton once.
-        if !if_node.otherwise.is_empty()
+        if !otherwise.is_empty()
             && runtime_branches
                 .iter()
                 .all(|(_, body)| nodes_equivalent(body, &otherwise))
@@ -607,11 +892,49 @@ fn project_if(if_node: &IfNode, ctx: &mut ProjectCtx<'_>) -> Vec<Node> {
 
     // All branches depended on unloaded data: prefer the `else` branch when it
     // has real content (e.g. normal non-highlighted song row vs active row),
-    // otherwise use the first substantive `then` branch.
+    // otherwise use the guarded/unguarded substantive `then` branches.
     if !if_node.otherwise.is_empty() && !is_minor_badge_branch(&if_node.otherwise) {
         return project_nodes(&if_node.otherwise, ctx);
     }
-    if let Some(body) = static_fallback {
+    if !guarded_fallbacks.is_empty() {
+        let mut branches = Vec::new();
+        for (guard, body) in guarded_fallbacks {
+            let mut branch_ctx = ctx.clone();
+            branch_ctx.text_slot = base_text_slot;
+            let projected = project_nodes(body, &mut branch_ctx);
+            ctx.next_id = branch_ctx.next_id;
+            max_text_slot = max_text_slot.max(branch_ctx.text_slot);
+            if !projected.is_empty() {
+                branches.push((guard, projected));
+            }
+        }
+        let otherwise = if let Some(body) = unguarded_fallback {
+            let mut otherwise_ctx = ctx.clone();
+            otherwise_ctx.text_slot = base_text_slot;
+            let projected = project_nodes(body, &mut otherwise_ctx);
+            ctx.next_id = otherwise_ctx.next_id;
+            max_text_slot = max_text_slot.max(otherwise_ctx.text_slot);
+            projected
+        } else {
+            Vec::new()
+        };
+        ctx.text_slot = max_text_slot;
+        if branches.is_empty() {
+            return otherwise;
+        }
+        if !otherwise.is_empty()
+            && branches
+                .iter()
+                .all(|(_, body)| nodes_equivalent(body, &otherwise))
+        {
+            return otherwise;
+        }
+        return vec![Node::If(IfNode {
+            branches,
+            otherwise,
+        })];
+    }
+    if let Some(body) = unguarded_fallback {
         return project_nodes(body, ctx);
     }
     Vec::new()
@@ -1031,6 +1354,9 @@ fn project_container(element: &Element, ctx: &mut ProjectCtx<'_>) -> Vec<Node> {
         "padding",
         "padding_x",
         "padding_y",
+        "x",
+        "y",
+        "bleed",
         "width",
         "max_width",
         "height",
@@ -1095,7 +1421,11 @@ fn project_container(element: &Element, ctx: &mut ProjectCtx<'_>) -> Vec<Node> {
     ctx.next_id = child_ctx.next_id;
     ctx.text_slot = child_ctx.text_slot;
 
-    if children.is_empty() && !props.contains_key("width") && !props.contains_key("height") {
+    if children.is_empty()
+        && !props.contains_key("width")
+        && !props.contains_key("height")
+        && !(element.kind == "Layout" && props.contains_key("size"))
+    {
         return Vec::new();
     }
 
@@ -1113,6 +1443,18 @@ fn project_container(element: &Element, ctx: &mut ProjectCtx<'_>) -> Vec<Node> {
         && !props.contains_key("corner")
         && !props.contains_key("variant")
         && !props.contains_key("appear")
+    {
+        return children;
+    }
+
+    if (element.kind == "Positioned"
+        && ["x", "y", "width", "height"]
+            .iter()
+            .any(|key| !props.contains_key(*key)))
+        || (element.kind == "ScaleBox"
+            && ["width", "height"]
+                .iter()
+                .any(|key| !props.contains_key(*key)))
     {
         return children;
     }
@@ -1901,7 +2243,7 @@ mod tests {
             .into_iter()
             .map(|c| (c.name.clone(), c))
             .collect();
-        lower_node(&mut root, &map);
+        lower_node(&mut root, &map, false);
         let Node::Element(e) = root else {
             panic!("expected Element root");
         };
@@ -2217,5 +2559,357 @@ mod tests {
         let mut kinds = Vec::new();
         collect_kinds(skel, &mut kinds);
         assert_eq!(kinds, vec!["Skeleton"]);
+    }
+
+    fn test_app(root: Node, components: Vec<ComponentDef>) -> Application {
+        Application {
+            ir_version: crate::IR_VERSION,
+            app: crate::AppInfo {
+                id: "demo".into(),
+                bundle_id: "dev.bern.demo".into(),
+                version: "0.1.0".into(),
+                name: LocalizedText {
+                    key: "app".into(),
+                    translations: [("en".into(), "Demo".into())].into(),
+                    params: Vec::new(),
+                },
+                icon: None,
+                platform_icons: BTreeMap::new(),
+                dark_icon: None,
+                dark_platform_icons: BTreeMap::new(),
+                titlebar_icon: None,
+                dark_titlebar_icon: None,
+                alternate_icons: BTreeMap::new(),
+                publisher: None,
+                files_folder: false,
+                cleartext_http: false,
+                background_audio: false,
+                overlays: false,
+                photos: false,
+                local_network: false,
+                opens: Vec::new(),
+            },
+            languages: crate::Languages {
+                supported: vec!["en".into()],
+                default: "en".into(),
+                strict: false,
+            },
+            theme: crate::Theme {
+                mode: crate::ThemeMode::System,
+                brand_seed: None,
+                dynamic_color: false,
+            },
+            protocol: bern_protocol::ProtocolDescriptor {
+                descriptor_version: bern_protocol::DESCRIPTOR_VERSION,
+                namespace: "demo".into(),
+                version: 1,
+                types: bern_protocol::TypeTable::default(),
+                state: Vec::new(),
+                commands: Vec::new(),
+                events: Vec::new(),
+                modules: Vec::new(),
+            },
+            types: bern_protocol::TypeTable::default(),
+            sessions: Vec::new(),
+            windows: crate::WindowCatalog {
+                handle: "Windows".into(),
+                primary: "main".into(),
+                windows: vec![crate::WindowDef {
+                    id: "main".into(),
+                    title: LocalizedText {
+                        key: "main".into(),
+                        translations: [("en".into(), "Main".into())].into(),
+                        params: Vec::new(),
+                    },
+                    initial: crate::WindowInitial::Open,
+                    presentation: crate::Presentation::Auto,
+                    role: crate::WindowRole::Standard,
+                    overlay: None,
+                    width: None,
+                    height: None,
+                    min_width: None,
+                    min_height: None,
+                    max_width: None,
+                    max_height: None,
+                    resizable: crate::WindowResizable::default(),
+                    content: root,
+                    sessions: Vec::new(),
+                    close: None,
+                    chrome: crate::WindowChrome::Standard,
+                    always_on_top: None,
+                    hide_on_deactivate: None,
+                    snap_to_edges: None,
+                    skip_taskbar: false,
+                    multi: false,
+                    backdrop: None,
+                    appearance: None,
+                    dynamic_height: None,
+                    persist_frame: false,
+                    hover_leave_delay: None,
+                    attach_to: None,
+                    attach_edge: None,
+                    attach_gap: 0.0,
+                    attach_inset: 0.0,
+                    pass_through: false,
+                    no_activate: false,
+                    shown: None,
+                    immersive: None,
+                    idle_after: None,
+                    idle_enabled: None,
+                    landscape: None,
+                    keep_screen_on: None,
+                }],
+                menu_bar: None,
+                status_item: None,
+                accent: None,
+                palette: None,
+                dynamic_color: None,
+                appearance: None,
+                icon: None,
+                font_family: None,
+            },
+            players: Vec::new(),
+            components,
+            texts: Vec::new(),
+            resources: Vec::new(),
+            layouts: None,
+            contracts: Vec::new(),
+            style: crate::style::StyleSheet::default(),
+            native_files: Vec::new(),
+        }
+    }
+
+    fn unloaded_local(name: &str) -> Expr {
+        Expr {
+            kind: ExprKind::Binding {
+                binding: Binding::Local {
+                    name: name.into(),
+                    root: Type::Bool,
+                    path: Vec::new(),
+                },
+            },
+            ty: Type::Bool,
+        }
+    }
+
+    fn not_expr(inner: Expr) -> Expr {
+        Expr {
+            kind: ExprKind::Not {
+                expr: Box::new(inner),
+            },
+            ty: Type::Bool,
+        }
+    }
+
+    fn bin_expr(op: BinaryOp, lhs: Expr, rhs: Expr) -> Expr {
+        Expr {
+            kind: ExprKind::Binary {
+                op,
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+            },
+            ty: Type::Bool,
+        }
+    }
+
+    fn has_variant(app: &Application, variant: &str) -> bool {
+        let mut found = false;
+        app.walk(&mut |node, _| {
+            if let Node::Element(e) = node
+                && e.keyword("variant") == Some(variant)
+            {
+                found = true;
+            }
+        });
+        found
+    }
+
+    #[test]
+    fn query_skeleton_preserves_watch_guard_in_conjunction_and_prunes_on_watch() {
+        let card = ComponentDef {
+            name: "item_card".into(),
+            module: Vec::new(),
+            params: vec![ParamDef {
+                name: "featured".into(),
+                kind: ParamKind::Value { ty: Type::Bool },
+                content: false,
+            }],
+            body: Node::Element(el(
+                "Row",
+                vec![("gap", Prop::Number { value: 8.0 })],
+                vec![
+                    Node::Element(el("Text", vec![], vec![])),
+                    Node::If(IfNode {
+                        branches: vec![(
+                            bin_expr(
+                                BinaryOp::And,
+                                unloaded_local("featured"),
+                                not_expr(window_flag("watch")),
+                            ),
+                            vec![Node::Element(el(
+                                "Stack",
+                                vec![(
+                                    "variant",
+                                    Prop::Keyword {
+                                        value: "badge_muted".into(),
+                                    },
+                                )],
+                                vec![Node::Element(el("Text", vec![], vec![]))],
+                            ))],
+                        )],
+                        otherwise: Vec::new(),
+                    }),
+                ],
+            )),
+            source: src(),
+            cached: false,
+        };
+
+        let mut query = el(
+            "Query",
+            vec![(
+                "query",
+                Prop::Query {
+                    query: QueryBinding {
+                        query: 0,
+                        args: vec![],
+                        result: Type::Bool,
+                    },
+                },
+            )],
+            vec![Node::Component(crate::ComponentRef {
+                component: "item_card".into(),
+                args: vec![(
+                    "featured".into(),
+                    ComponentArg::Value {
+                        expr: unloaded_local("entry"),
+                    },
+                )],
+                source: src(),
+            })],
+        );
+        query.template = Some(Template {
+            var: "entry".into(),
+            ty: Type::Bool,
+        });
+
+        let mut app = test_app(Node::Element(query), vec![card]);
+        lower_skeletons(&mut app);
+
+        // Before target pruning, the skeleton retains the `!window.watch` guard
+        // around the non-watch badge instead of emitting it unconditionally.
+        let Node::Element(q) = &app.windows.windows[0].content else {
+            panic!("expected Query");
+        };
+        let skel = q.skeleton.as_ref().expect("query skeleton");
+        let Node::Element(row) = &skel[0] else {
+            panic!("expected Row in skeleton");
+        };
+        assert!(
+            matches!(
+                row.children.get(1),
+                Some(Node::If(branch)) if branch.branches.len() == 1
+                    && branch.branches[0].0 == not_expr(window_flag("watch"))
+            ),
+            "expected !window.watch guard to remain in skeleton, got {:?}",
+            row.children
+        );
+
+        // On watch targets, the guarded badge disappears from both runtime tree
+        // and skeleton, and `app.walk()` reports zero references to it.
+        let watch = app.on_watch();
+        assert!(
+            !has_variant(&watch, "badge_muted"),
+            "watch app must not retain non-watch variant in children or skeleton"
+        );
+
+        // On non-watch targets, `!window.watch` folds to true and keeps the badge.
+        let phone = app.without_watch();
+        assert!(
+            has_variant(&phone, "badge_muted"),
+            "non-watch app should retain the badge variant"
+        );
+    }
+
+    #[test]
+    fn query_skeleton_preserves_tv_guard_and_disjunction_lower_bound() {
+        let mut query = el(
+            "Query",
+            vec![(
+                "query",
+                Prop::Query {
+                    query: QueryBinding {
+                        query: 0,
+                        args: vec![],
+                        result: Type::Bool,
+                    },
+                },
+            )],
+            vec![Node::Element(el(
+                "Column",
+                vec![("gap", Prop::Number { value: 6.0 })],
+                vec![
+                    Node::If(IfNode {
+                        branches: vec![(
+                            bin_expr(
+                                BinaryOp::And,
+                                unloaded_local("entry"),
+                                not_expr(window_flag("tv")),
+                            ),
+                            vec![Node::Element(el(
+                                "Stack",
+                                vec![(
+                                    "variant",
+                                    Prop::Keyword {
+                                        value: "pill".into(),
+                                    },
+                                )],
+                                vec![Node::Element(el("Text", vec![], vec![]))],
+                            ))],
+                        )],
+                        otherwise: Vec::new(),
+                    }),
+                    Node::If(IfNode {
+                        branches: vec![(
+                            bin_expr(BinaryOp::Or, unloaded_local("entry"), window_flag("watch")),
+                            vec![Node::Element(el("Text", vec![], vec![]))],
+                        )],
+                        otherwise: vec![Node::Element(el(
+                            "Stack",
+                            vec![(
+                                "variant",
+                                Prop::Keyword {
+                                    value: "desktop_only".into(),
+                                },
+                            )],
+                            vec![Node::Element(el("Text", vec![], vec![]))],
+                        ))],
+                    }),
+                ],
+            ))],
+        );
+        query.template = Some(Template {
+            var: "entry".into(),
+            ty: Type::Bool,
+        });
+
+        let mut app = test_app(Node::Element(query), vec![]);
+        lower_skeletons(&mut app);
+
+        let tv = app.on_television();
+        assert!(
+            !has_variant(&tv, "pill"),
+            "tvOS app must not retain !window.tv variant in skeleton"
+        );
+        assert!(
+            has_variant(&tv, "desktop_only"),
+            "tvOS app keeps the non-watch else branch"
+        );
+
+        let watch = app.on_watch();
+        assert!(
+            !has_variant(&watch, "desktop_only"),
+            "watch app must prune else branch when `unloaded || window.watch` holds"
+        );
     }
 }
