@@ -7670,6 +7670,11 @@ function normalizeMenuEntries(entries) {
   const out = [];
   for (const entry of entries ?? []) {
     if (!entry) continue;
+    if (entry.kind === "submenu") {
+      if (normalizeMenuEntries(entry.items?.() ?? []).length === 0) continue;
+      out.push(entry);
+      continue;
+    }
     if (entry.kind === "divider") {
       if (out.length === 0 || out[out.length - 1].kind === "divider") continue;
       out.push(entry);
@@ -7736,6 +7741,7 @@ export function mountMenuBar(nav, portal, ctx, menuBarFn) {
   let topTriggers = [];
   let activeTopIndex = -1;
   const openStack = [];
+  let rawScope = null;
   let topScope = null;
   let shortcutScope = null;
 
@@ -7944,71 +7950,85 @@ export function mountMenuBar(nav, portal, ctx, menuBarFn) {
     openPanel(0, () => collectMenuSources(menu.sources), trigger, trigger, focusMode);
   };
 
-  // Render top-level triggers reactively.
+  // Render top-level triggers reactively, omitting menus whose items are empty.
   effect(() => {
-    const nextMenus = resolveTopMenus(menuBarFn(barCtx));
-    closeAll();
-    topScope?.dispose();
-    topScope = new Scope(null);
-    nav.replaceChildren();
-    topMenus = nextMenus;
-    topTriggers = [];
-    within(topScope, () => {
-      nextMenus.forEach((menu, index) => {
-        const text = el("span");
-        bindText(text, menu.label);
-        const trigger = el("button", {
-          class: "bern-menubar-trigger",
-          type: "button",
-          role: "menuitem",
-          "aria-haspopup": "menu",
-          "aria-expanded": "false",
-          tabindex: index === 0 ? "0" : "-1",
-        }, text);
-        trigger.addEventListener("click", (event) => {
-          event.stopPropagation();
-          if (activeTopIndex === index) closeAll();
-          else openTop(index, "none");
+    const resolved = resolveTopMenus(menuBarFn(barCtx));
+    rawScope?.dispose();
+    rawScope = new Scope(null);
+    within(rawScope, () => {
+      const tracked = resolved.map((menu) => {
+        const nonEmpty = cell(false);
+        effect(() => {
+          nonEmpty.set(collectMenuSources(menu.sources).length > 0);
         });
-        trigger.addEventListener("pointerenter", () => {
-          if (activeTopIndex >= 0 && activeTopIndex !== index) openTop(index, "none");
+        return { menu, nonEmpty };
+      });
+      effect(() => {
+        const nextMenus = tracked.filter((entry) => entry.nonEmpty.get()).map((entry) => entry.menu);
+        closeAll();
+        topScope?.dispose();
+        topScope = new Scope(null);
+        nav.replaceChildren();
+        topMenus = nextMenus;
+        topTriggers = [];
+        within(topScope, () => {
+          nextMenus.forEach((menu, index) => {
+            const text = el("span");
+            bindText(text, menu.label);
+            const trigger = el("button", {
+              class: "bern-menubar-trigger",
+              type: "button",
+              role: "menuitem",
+              "aria-haspopup": "menu",
+              "aria-expanded": "false",
+              tabindex: index === 0 ? "0" : "-1",
+            }, text);
+            trigger.addEventListener("click", (event) => {
+              event.stopPropagation();
+              if (activeTopIndex === index) closeAll();
+              else openTop(index, "none");
+            });
+            trigger.addEventListener("pointerenter", () => {
+              if (activeTopIndex >= 0 && activeTopIndex !== index) openTop(index, "none");
+            });
+            trigger.addEventListener("keydown", (event) => {
+              const nextDir = isRtl() ? "ArrowLeft" : "ArrowRight";
+              const prevDir = isRtl() ? "ArrowRight" : "ArrowLeft";
+              if (event.key === "ArrowDown" || event.key === "Enter" || event.key === " ") {
+                event.preventDefault();
+                openTop(index, "first");
+              } else if (event.key === "ArrowUp") {
+                event.preventDefault();
+                openTop(index, "last");
+              } else if (event.key === nextDir) {
+                event.preventDefault();
+                const targetIndex = (index + 1) % topTriggers.length;
+                if (activeTopIndex >= 0) openTop(targetIndex, "first");
+                else topTriggers[targetIndex]?.focus();
+              } else if (event.key === prevDir) {
+                event.preventDefault();
+                const targetIndex = (index - 1 + topTriggers.length) % topTriggers.length;
+                if (activeTopIndex >= 0) openTop(targetIndex, "first");
+                else topTriggers[targetIndex]?.focus();
+              } else if (event.key === "Home") {
+                event.preventDefault();
+                if (activeTopIndex >= 0) openTop(0, "first");
+                else topTriggers[0]?.focus();
+              } else if (event.key === "End") {
+                event.preventDefault();
+                const last = topTriggers.length - 1;
+                if (activeTopIndex >= 0) openTop(last, "first");
+                else topTriggers[last]?.focus();
+              } else if (event.key === "Escape" && activeTopIndex >= 0) {
+                event.preventDefault();
+                event.stopImmediatePropagation?.();
+                closeAll(true);
+              }
+            });
+            nav.append(trigger);
+            topTriggers.push(trigger);
+          });
         });
-        trigger.addEventListener("keydown", (event) => {
-          const nextDir = isRtl() ? "ArrowLeft" : "ArrowRight";
-          const prevDir = isRtl() ? "ArrowRight" : "ArrowLeft";
-          if (event.key === "ArrowDown" || event.key === "Enter" || event.key === " ") {
-            event.preventDefault();
-            openTop(index, "first");
-          } else if (event.key === "ArrowUp") {
-            event.preventDefault();
-            openTop(index, "last");
-          } else if (event.key === nextDir) {
-            event.preventDefault();
-            const targetIndex = (index + 1) % topTriggers.length;
-            if (activeTopIndex >= 0) openTop(targetIndex, "first");
-            else topTriggers[targetIndex]?.focus();
-          } else if (event.key === prevDir) {
-            event.preventDefault();
-            const targetIndex = (index - 1 + topTriggers.length) % topTriggers.length;
-            if (activeTopIndex >= 0) openTop(targetIndex, "first");
-            else topTriggers[targetIndex]?.focus();
-          } else if (event.key === "Home") {
-            event.preventDefault();
-            if (activeTopIndex >= 0) openTop(0, "first");
-            else topTriggers[0]?.focus();
-          } else if (event.key === "End") {
-            event.preventDefault();
-            const last = topTriggers.length - 1;
-            if (activeTopIndex >= 0) openTop(last, "first");
-            else topTriggers[last]?.focus();
-          } else if (event.key === "Escape" && activeTopIndex >= 0) {
-            event.preventDefault();
-            event.stopImmediatePropagation?.();
-            closeAll(true);
-          }
-        });
-        nav.append(trigger);
-        topTriggers.push(trigger);
       });
     });
   });
@@ -8082,6 +8102,7 @@ export function mountMenuBar(nav, portal, ctx, menuBarFn) {
   globalThis.addEventListener?.("resize", onBlurOrResize);
   onCleanup(() => {
     closeAll();
+    rawScope?.dispose();
     topScope?.dispose();
     shortcutScope?.dispose();
     document.removeEventListener("pointerdown", onDocPointerDown, true);
