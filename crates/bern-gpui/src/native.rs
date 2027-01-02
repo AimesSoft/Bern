@@ -2040,6 +2040,20 @@ mod linux {
         monitor_info_next: unsafe extern "C" fn(*mut XcbRandrMonitorInfoIterator),
     }
 
+    unsafe fn load_sym<T: Copy>(lib: *mut c_void, name: &std::ffi::CStr) -> Option<T> {
+        const {
+            assert!(std::mem::size_of::<T>() == std::mem::size_of::<*mut c_void>());
+        }
+        unsafe {
+            let ptr = libc::dlsym(lib, name.as_ptr());
+            if ptr.is_null() {
+                None
+            } else {
+                Some(std::mem::transmute_copy(&ptr))
+            }
+        }
+    }
+
     fn xcb_fns() -> Option<&'static XcbFns> {
         static FNS: std::sync::OnceLock<Option<XcbFns>> = std::sync::OnceLock::new();
         FNS.get_or_init(|| unsafe {
@@ -2047,32 +2061,24 @@ mod linux {
             if lib.is_null() {
                 return None;
             }
-            let sym = |name: &std::ffi::CStr| {
-                let ptr = libc::dlsym(lib, name.as_ptr());
-                (!ptr.is_null()).then_some(ptr)
-            };
             Some(XcbFns {
-                get_setup: std::mem::transmute(sym(c"xcb_get_setup")?),
-                setup_roots_iterator: std::mem::transmute(sym(c"xcb_setup_roots_iterator")?),
-                screen_next: std::mem::transmute(sym(c"xcb_screen_next")?),
-                get_geometry: std::mem::transmute(sym(c"xcb_get_geometry")?),
-                get_geometry_reply: std::mem::transmute(sym(c"xcb_get_geometry_reply")?),
-                translate_coordinates: std::mem::transmute(sym(c"xcb_translate_coordinates")?),
-                translate_coordinates_reply: std::mem::transmute(sym(
-                    c"xcb_translate_coordinates_reply",
-                )?),
-                query_pointer: std::mem::transmute(sym(c"xcb_query_pointer")?),
-                query_pointer_reply: std::mem::transmute(sym(c"xcb_query_pointer_reply")?),
-                intern_atom: std::mem::transmute(sym(c"xcb_intern_atom")?),
-                intern_atom_reply: std::mem::transmute(sym(c"xcb_intern_atom_reply")?),
-                get_property: std::mem::transmute(sym(c"xcb_get_property")?),
-                get_property_reply: std::mem::transmute(sym(c"xcb_get_property_reply")?),
-                get_property_value: std::mem::transmute(sym(c"xcb_get_property_value")?),
-                get_property_value_length: std::mem::transmute(sym(
-                    c"xcb_get_property_value_length",
-                )?),
-                configure_window: std::mem::transmute(sym(c"xcb_configure_window")?),
-                flush: std::mem::transmute(sym(c"xcb_flush")?),
+                get_setup: load_sym(lib, c"xcb_get_setup")?,
+                setup_roots_iterator: load_sym(lib, c"xcb_setup_roots_iterator")?,
+                screen_next: load_sym(lib, c"xcb_screen_next")?,
+                get_geometry: load_sym(lib, c"xcb_get_geometry")?,
+                get_geometry_reply: load_sym(lib, c"xcb_get_geometry_reply")?,
+                translate_coordinates: load_sym(lib, c"xcb_translate_coordinates")?,
+                translate_coordinates_reply: load_sym(lib, c"xcb_translate_coordinates_reply")?,
+                query_pointer: load_sym(lib, c"xcb_query_pointer")?,
+                query_pointer_reply: load_sym(lib, c"xcb_query_pointer_reply")?,
+                intern_atom: load_sym(lib, c"xcb_intern_atom")?,
+                intern_atom_reply: load_sym(lib, c"xcb_intern_atom_reply")?,
+                get_property: load_sym(lib, c"xcb_get_property")?,
+                get_property_reply: load_sym(lib, c"xcb_get_property_reply")?,
+                get_property_value: load_sym(lib, c"xcb_get_property_value")?,
+                get_property_value_length: load_sym(lib, c"xcb_get_property_value_length")?,
+                configure_window: load_sym(lib, c"xcb_configure_window")?,
+                flush: load_sym(lib, c"xcb_flush")?,
             })
         })
         .as_ref()
@@ -2085,17 +2091,14 @@ mod linux {
             if lib.is_null() {
                 return None;
             }
-            let sym = |name: &std::ffi::CStr| {
-                let ptr = libc::dlsym(lib, name.as_ptr());
-                (!ptr.is_null()).then_some(ptr)
-            };
             Some(XcbRandrFns {
-                get_monitors: std::mem::transmute(sym(c"xcb_randr_get_monitors")?),
-                get_monitors_reply: std::mem::transmute(sym(c"xcb_randr_get_monitors_reply")?),
-                get_monitors_monitors_iterator: std::mem::transmute(sym(
+                get_monitors: load_sym(lib, c"xcb_randr_get_monitors")?,
+                get_monitors_reply: load_sym(lib, c"xcb_randr_get_monitors_reply")?,
+                get_monitors_monitors_iterator: load_sym(
+                    lib,
                     c"xcb_randr_get_monitors_monitors_iterator",
-                )?),
-                monitor_info_next: std::mem::transmute(sym(c"xcb_randr_monitor_info_next")?),
+                )?,
+                monitor_info_next: load_sym(lib, c"xcb_randr_monitor_info_next")?,
             })
         })
         .as_ref()
@@ -2117,25 +2120,27 @@ mod linux {
         conn: *mut c_void,
         screen_num: i32,
     ) -> Option<(u32, i32, i32)> {
-        let setup = (xcb.get_setup)(conn);
-        if setup.is_null() {
-            return None;
+        unsafe {
+            let setup = (xcb.get_setup)(conn);
+            if setup.is_null() {
+                return None;
+            }
+            let mut iter = (xcb.setup_roots_iterator)(setup);
+            let mut remaining = screen_num.max(0);
+            while iter.rem > 0 && remaining > 0 {
+                (xcb.screen_next)(&mut iter);
+                remaining -= 1;
+            }
+            if iter.rem <= 0 || iter.data.is_null() {
+                return None;
+            }
+            let screen = &*iter.data;
+            Some((
+                screen.root,
+                i32::from(screen.width_in_pixels),
+                i32::from(screen.height_in_pixels),
+            ))
         }
-        let mut iter = (xcb.setup_roots_iterator)(setup);
-        let mut remaining = screen_num.max(0);
-        while iter.rem > 0 && remaining > 0 {
-            (xcb.screen_next)(&mut iter);
-            remaining -= 1;
-        }
-        if iter.rem <= 0 || iter.data.is_null() {
-            return None;
-        }
-        let screen = &*iter.data;
-        Some((
-            screen.root,
-            i32::from(screen.width_in_pixels),
-            i32::from(screen.height_in_pixels),
-        ))
     }
 
     pub(super) fn current_window_origin(window: &gpui::Window) -> Option<(i32, i32)> {

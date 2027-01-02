@@ -68,6 +68,8 @@ impl Model {
     }
 }
 
+pub(crate) type WindowBoundsPair = ((i32, i32), (i32, i32));
+
 /// A window instance as content sees it: its drafts and its size.
 pub struct Win {
     pub(crate) kind: usize,
@@ -141,7 +143,7 @@ pub struct Win {
     /// Expiration timestamp of the async echo suppression window.
     pub(crate) snap_suppress_until: Cell<Option<std::time::Instant>>,
     /// Last observed `(origin, size)` pair so edge snapping only runs on pure moves.
-    pub(crate) last_window_bounds: Cell<Option<((i32, i32), (i32, i32))>>,
+    pub(crate) last_window_bounds: Cell<Option<WindowBoundsPair>>,
     /// Pending close confirmation dialog, if the window asked before closing.
     pub(crate) pending_close: RefCell<Option<crate::windows::PendingClose>>,
     pub(crate) close_decision_key: Cell<Option<&'static str>>,
